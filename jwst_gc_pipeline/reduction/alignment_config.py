@@ -534,7 +534,11 @@ ALIGNMENT_CONFIG = (
                        'tweakreg-shifted crf and are invalid on post-#986 '
                        'frames: remove every F770W row (o071 exp1-6, o078 '
                        'exp6, o114 exp4-6 as of 2026-09-27) before the first '
-                       'post-#986 regen.')),
+                       'post-#986 regen.  The 2026-09-24 differential was '
+                       'measured on frames without the field roll (#1102).  '
+                       'The roll moves MIRI by 26-53 mas per visit, so '
+                       'resolve_shift subtracts the translation each frame '
+                       'carries (#1402).')),
         },
     ),
     FieldAlignment(

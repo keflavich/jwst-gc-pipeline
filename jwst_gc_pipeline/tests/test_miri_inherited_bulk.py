@@ -8,14 +8,31 @@ in the served MIRI mosaics: tweakreg's 0.4" absolute search cannot reach them.
 """
 import numpy as np
 import pytest
+from astropy.io import fits
 from astropy.table import Table
 
 from jwst_gc_pipeline.reduction import alignment_config as AC
+from jwst_gc_pipeline.reduction.roll_correction import (
+    RollStateError, roll_translation_arcsec, rotation_about_pivot)
 from jwst_gc_pipeline.reduction.unified_alignment import resolve_shift
 
 PROP = '10678'
 FN = 'jw10678040001_02201_00001_mirimage_align.fits'
 VISIT = 'jw10678040001'
+
+
+def _frame(path, **cards):
+    """A frame reduced to what the inherited path reads: the SCI header."""
+    sci = fits.ImageHDU(name='SCI')
+    for key, value in cards.items():
+        sci.header[key] = value
+    fits.HDUList([fits.PrimaryHDU(), sci]).writeto(path, overwrite=True)
+
+
+@pytest.fixture(autouse=True)
+def _unrolled_frame(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    _frame(FN)
 
 
 def _row(filt, module, exposure, dra, ddec, visit=VISIT, dec=-28.5):
@@ -252,3 +269,85 @@ def test_m2_checkpoint_calls_the_guard_before_writing():
     i_guard = src.index('corrections = _drop_inherited_bulk_corrections(')
     i_write = src.index('seed_offsets_table_from_consensus(\n')
     assert i_guard < i_write
+
+
+# --- field roll (#1402) ----------------------------------------------------
+
+#: MIRI reference point ~7' from the NIRCam pivot, 30" roll.
+_REF = (266.500, -28.900)
+_PIVOT = (266.500, -28.783)
+_ROLL = 30.0
+
+
+def _roll_cards(shift=(0.0, 0.0), roll=_ROLL):
+    """Header cards of a rolled frame whose pivot was recorded while the frame
+    carried alignment ``shift`` (coordinate arcsec)."""
+    return dict(ROLLCORR=True, ROLLARC=roll, RA_REF=_REF[0], DEC_REF=_REF[1],
+                ROLLPVRA=_PIVOT[0] + shift[0] / 3600,
+                ROLLPVDE=_PIVOT[1] + shift[1] / 3600,
+                ROLLPVOR=shift[0], ROLLPVOD=shift[1])
+
+
+def _translation_onsky_mas(dra, ddec):
+    return dra * np.cos(np.deg2rad(_REF[1])) * 1e3, ddec * 1e3
+
+
+def test_roll_translation_is_roll_times_separation():
+    east, north = _translation_onsky_mas(*roll_translation_arcsec(_roll_cards()))
+    sep = (_PIVOT[1] - _REF[1]) * 3600                     # ref is due south
+    lever = np.deg2rad(_ROLL / 3600) * sep * 1e3           # mas
+    # +roll turns North toward East, so a point south of the pivot goes west
+    assert east == pytest.approx(-lever, rel=1e-3)
+    assert north == pytest.approx(0.0, abs=0.01)
+
+
+def test_roll_translation_matches_the_rotation_the_roll_applies():
+    dra, ddec = roll_translation_arcsec(_roll_cards())
+    ra, dec = rotation_about_pivot(*_REF, *_PIVOT, _ROLL)
+    assert (dra, ddec) == pytest.approx(
+        ((ra - _REF[0]) * 3600, (dec - _REF[1]) * 3600), abs=1e-9)
+
+
+def test_roll_translation_does_not_change_when_the_pivot_was_taken_shifted():
+    """A frame rolled after alignment records the shifted pivot."""
+    assert roll_translation_arcsec(_roll_cards(shift=(4.5, -19.9))) == \
+        pytest.approx(roll_translation_arcsec(_roll_cards()), abs=1e-6)
+
+
+@pytest.mark.parametrize('cards', [{}, {'ROLLCORR': True, 'ROLLARC': 0.0}])
+def test_roll_translation_is_zero_without_a_roll(cards):
+    assert roll_translation_arcsec(cards) == (0.0, 0.0)
+
+
+@pytest.mark.parametrize('cards', [
+    {'ROLLPEND': True},
+    {'ROLLCORR': True},
+    {'ROLLCORR': True, 'ROLLARC': 30.0},
+])
+def test_roll_translation_refuses_an_unknown_roll_state(cards):
+    with pytest.raises(RollStateError):
+        roll_translation_arcsec(cards)
+
+
+def test_inherited_shift_removes_the_roll_translation(tmp_path):
+    bp = _write(tmp_path, [_row('F212N', 'all', -1, 0.10, -0.20, dec=-28.9)])
+    unrolled = resolve_shift(FN, PROP, '040', 'F770W', 'mirimage', bp)
+    _frame(FN, **_roll_cards())
+    rolled = resolve_shift(FN, PROP, '040', 'F770W', 'mirimage', bp)
+    dra, ddec = roll_translation_arcsec(_roll_cards())
+    assert abs(dra) > 0.01
+    assert unrolled.roll_removed == (0.0, 0.0)
+    assert rolled.roll_removed == pytest.approx((dra, ddec))
+    assert (rolled.total_ra, rolled.total_dec) == pytest.approx(
+        (unrolled.total_ra - dra, unrolled.total_dec - ddec))
+    cards = inherited_header_cards(rolled)
+    assert (cards['ALIGNRRA'][0], cards['ALIGNRDE'][0]) == pytest.approx((dra, ddec))
+
+
+def test_no_donor_leaves_the_roll_alone(tmp_path):
+    _frame(FN, **_roll_cards())
+    bp = _write(tmp_path, [_row('F212N', 'all', -1, 1.0, 1.0,
+                                visit='jw10678041001')])
+    sh = resolve_shift(FN, PROP, '040', 'F770W', 'mirimage', bp)
+    assert sh.roll_removed is None
+    assert (sh.total_ra, sh.total_dec) == (0.0, 0.0)

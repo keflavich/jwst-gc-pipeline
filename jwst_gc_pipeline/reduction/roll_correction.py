@@ -102,6 +102,7 @@ from jwst_gc_pipeline.reduction.fits_wcs_sync import sync_header_to_gwcs
 __all__ = ['resolve_roll_arcsec', 'rotation_about_pivot', 'roll_correction_needed',
            'apply_roll_correction', 'nircam_pivot_sky', 'roll_correction_enabled',
            'roll_apply_plan', 'ensure_roll_correction', 'RollStateError',
+           'roll_translation_arcsec',
            'ROLL_APPLY_FULL', 'ROLL_APPLY_DELTA', 'ROLL_SKIP_CURRENT',
            'ROLL_SKIP_NO_ROW', 'ROLL_DEFER_LOCKED']
 
@@ -411,6 +412,43 @@ def roll_apply_plan(header, target_arcsec, locked_unready=False, fn=''):
             'roll_ready in its alignment_config entry once the table is rebuilt '
             'from rolled frames')
     return ROLL_APPLY_FULL, float(target_arcsec), 'first roll'
+
+
+def roll_translation_arcsec(header, fn=''):
+    """Translation the field roll gave this frame's reference point, as
+    (RA-coordinate arcsec, Dec arcsec): the ``adjust_wcs(delta_ra=...)``
+    convention.  ``(0.0, 0.0)`` for a frame that carries no roll.
+
+    A roll about a pivot far from the detector moves the whole frame by nearly
+    roll x separation (MIRI sits ~7' from the NIRCam pivot, tens of mas).
+
+    Computed from the frame's TOTAL roll and the first roll's pivot, so a delta
+    re-correction is included (rotations about one pivot add exactly).  The
+    pivot is taken back by the alignment shift it was recorded under
+    (``ROLLPVOR``/``ROLLPVOD``), which puts it in the frame of the unshifted
+    ``RA_REF``/``DEC_REF``; the result therefore does not change when the frame
+    is aligned afterwards.
+    """
+    if header.get(PENDING):
+        raise RollStateError(
+            f"{fn}: pending roll-correction marker without completion marker; "
+            f"the roll this frame carries is unknown. Regenerate the frame.")
+    if not header.get(MARKER):
+        return 0.0, 0.0
+    try:
+        roll = float(header['ROLLARC'])
+        if roll == 0:
+            return 0.0, 0.0
+        ra_ref, dec_ref = float(header['RA_REF']), float(header['DEC_REF'])
+        ra_p = float(header['ROLLPVRA']) - float(header.get('ROLLPVOR', 0.0)) / 3600.0
+        dec_p = float(header['ROLLPVDE']) - float(header.get('ROLLPVOD', 0.0)) / 3600.0
+    except (KeyError, TypeError, ValueError) as ex:
+        raise RollStateError(
+            f"{fn}: frame carries {MARKER} but its roll keywords are unreadable "
+            f"({ex!r}); cannot say how far the roll moved it.") from ex
+    ra_new, dec_new = rotation_about_pivot(ra_ref, dec_ref, ra_p, dec_p, roll)
+    dra = ((float(ra_new) - ra_ref + 180.0) % 360.0) - 180.0
+    return dra * 3600.0, (float(dec_new) - dec_ref) * 3600.0
 
 
 def _delta_pivot(hdr, delta_arcsec, fn='', why=''):
