@@ -71,7 +71,8 @@ def _build_chain(root, obs='040', ra0=266.30, dec0=-29.10, n_exp=2,
         (banddir / 'pipeline').mkdir(parents=True, exist_ok=True)
         for i in range(n_exp):
             key = (band, i)
-            frame = banddir / 'pipeline' / f'jw10678{obs}001_{i:05d}_o{obs}_crf.fits'
+            frame = banddir / 'pipeline' / (
+                f'jw10678{obs}001_02101_{i:05d}_nrca1_destreak_o{obs}_crf.fits')
             _write_frame(frame, frame_arcs.get(key, ARC), obs,
                          **(frame_cards or {}))
             name = f'{band}_o{obs}_exp{i:05d}_daophot_basic.fits'
@@ -155,7 +156,54 @@ def test_broken_link_is_not_verified(tmp_path, kwargs, match):
 def test_frames_of_another_observation_are_not_verified(tmp_path):
     state = FRL.tile_frame_roll_state(_build_chain(tmp_path), '041')
     assert not state.rolled
-    assert 'is not observation 041' in state.reason
+    assert 'is observation 040, not observation 041' in state.reason
+    assert state.inputs_arcsec == ARC
+
+
+@pytest.mark.parametrize('rollvis, match', [
+    ('10678-041-001', 'disagrees with the file name'),
+    ('9999-040-001', 'disagrees with the file name'),
+    ('forty', 'unreadable ROLLVIS'),
+])
+def test_rollvis_contradicting_the_file_name_is_not_verified(tmp_path, rollvis,
+                                                             match):
+    state = FRL.tile_frame_roll_state(
+        _build_chain(tmp_path, frame_cards={'ROLLVIS': rollvis}), '040')
+    assert not state.rolled
+    assert match in state.reason
+
+
+def test_frames_rolled_by_fix_alignment_are_verified(tmp_path, monkeypatch):
+    """``ensure_roll_correction`` (the in-pipeline writer) stamps neither
+    ``ROLLVIS`` nor ``ROLLTAB``."""
+    pytest.importorskip('jwst')
+    from jwst_gc_pipeline.reduction import roll_correction as rc
+    from jwst_gc_pipeline.reduction.tests.test_roll_correction import _synthetic_frame
+    monkeypatch.delenv('ROLL_CORRECTION_ARCSEC', raising=False)
+    arc = rc.resolve_roll_arcsec('10678', '040', '001')
+    tile = _build_chain(
+        tmp_path, catalog_arcs={(b, i): arc for b in BANDS for i in range(2)})
+    frames = sorted(tmp_path.glob('*/pipeline/*.fits'))
+    assert len(frames) == 4
+    for frame in frames:
+        frame.unlink()
+        _synthetic_frame(frame, program='10678', observation='040')
+        assert rc.ensure_roll_correction(str(frame), verbose=False) == rc.ROLL_APPLY_FULL
+    assert 'ROLLVIS' not in fits.getheader(frames[0], 'SCI')
+
+    state = FRL.tile_frame_roll_state(tile, '040')
+    assert state.rolled, state.reason
+    assert state.record['program'] == '10678'
+    assert state.record['roll_arcsec'] == arc
+    assert state.record['rolltab'] == []
+
+
+def test_a_full_input_list_is_not_verified(tmp_path):
+    """Past 100 inputs per band the merged header overwrites cards."""
+    state = FRL.tile_frame_roll_state(
+        _build_chain(tmp_path, n_exp=FRL.MAX_LISTED_INPUTS), '040')
+    assert not state.rolled
+    assert 'may have dropped some' in state.reason
 
 
 def test_exposure_catalog_rewritten_after_the_band_merge(tmp_path):
@@ -238,6 +286,16 @@ def test_builder_records_unverified_reason_for_a_raw_build(tmp_path):
 
 def test_builder_refuses_a_double_correction(tmp_path):
     twice = dict(tile_meta={'ROLLCCAT': True})
+    in_dir, _ = _two_tiles(tmp_path, first=twice, second=twice)
+    with pytest.raises(TJC.DoubleRollCorrectionError, match='applied\\s+twice'):
+        TJC.build_joint_catalog(in_dir)
+
+
+@pytest.mark.parametrize('frame_cards', [{'ROLLPEND': True},
+                                        {'ROLLVIS': 'forty'}])
+def test_builder_refuses_a_double_correction_with_unverified_frames(tmp_path,
+                                                                    frame_cards):
+    twice = dict(tile_meta={'ROLLCCAT': True}, frame_cards=frame_cards)
     in_dir, _ = _two_tiles(tmp_path, first=twice, second=twice)
     with pytest.raises(TJC.DoubleRollCorrectionError, match='applied\\s+twice'):
         TJC.build_joint_catalog(in_dir)

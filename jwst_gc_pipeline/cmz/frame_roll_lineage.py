@@ -14,7 +14,7 @@ records the chain it was built from::
 
     tile table header  (<band>FILE, <band>FN<i>, VERSION)
       -> per-exposure catalog  (ROLLCORR, ROLLARC, FILENAME)
-        -> exposure frame      (SCI ROLLCORR, ROLLARC, ROLLVIS)
+        -> exposure frame      (SCI ROLLCORR, ROLLARC)
 
 (``<band>`` is the three wavelength digits, e.g. ``212``.)  A tile counts as
 rolled at the frame level only if every link holds for every band the table
@@ -22,6 +22,10 @@ carries.  Frame headers alone are not enough: a frame rotated after its catalog
 was fit reads the same as one rotated before.  The stamp the fit copied into the
 per-exposure catalog is the evidence for the positions, and the modification
 times show that the files named are the ones that were merged.
+
+A frame's program and observation come from its file name, with ``ROLLVIS`` as
+a cross-check.  ``ROLLVIS`` and ``ROLLTAB`` are written by
+``image_roll_wcs`` only; frames rolled by ``fix_alignment`` carry neither.
 """
 import datetime
 import os
@@ -30,12 +34,17 @@ from dataclasses import dataclass
 
 from astropy.io import fits
 
+from jwst_gc_pipeline.reduction.image_roll_wcs import _prog_obs_from_name
+
 __all__ = ['FrameRollState', 'InconsistentFrameRollError', 'tile_frame_roll_state']
 
 #: Largest difference between two recordings of one roll angle.
 ARC_TOL_ARCSEC = 1e-6
 #: Slack on "an input is not newer than the product built from it".
 MTIME_SLACK_S = 2.0
+#: ``merge_catalogs`` keys each input card on ``<band>`` plus the first four
+#: characters of ``fn<i>``, so inputs past ``fn99`` overwrite earlier cards.
+MAX_LISTED_INPUTS = 100
 
 _INPUT_KEY_RE = re.compile(r'^(\d{3})FN(\d+)$')
 _FLUX_COL_RE = re.compile(r'^flux_jy_f(\d{3})')
@@ -50,10 +59,16 @@ class InconsistentFrameRollError(ValueError):
 
 @dataclass(frozen=True)
 class FrameRollState:
-    """``rolled`` with its ``record``, or not rolled with the ``reason``."""
+    """``rolled`` with its ``record``, or not rolled with the ``reason``.
+
+    ``inputs_arcsec`` is the angle stamped on every per-exposure catalog that
+    was merged into the table, set even when a later link (the frames) does not
+    hold; ``None`` when those catalogs carry no roll or cannot be tied to the
+    table."""
     rolled: bool
     reason: str = None
     record: dict = None
+    inputs_arcsec: float = None
 
 
 class _Unverified(Exception):
@@ -95,6 +110,11 @@ def _tile_inputs(tile_path):
     unlisted = sorted(bands - set(numbered))
     if unlisted:
         raise _Unverified(f'no per-exposure inputs listed for band(s) {unlisted}')
+    full = sorted(band for band, entries in numbered.items()
+                  if len(entries) >= MAX_LISTED_INPUTS)
+    if full:
+        raise _Unverified(f'band(s) {full} list {MAX_LISTED_INPUTS} or more '
+                          f'per-exposure inputs; the header may have dropped some')
     version = header.get('VERSION')
     if not version:
         raise _Unverified('the table header carries no VERSION (merge time)')
@@ -135,7 +155,8 @@ def _tile_inputs(tile_path):
 
 
 def _catalog_stamps(tile_path, inputs):
-    """``(arcsec, [frame paths])`` that every per-exposure catalog agrees on."""
+    """``(arcsec, [frame paths], [problems])``: the angle every per-exposure
+    catalog agrees on, the frames they name, and the catalogs naming none."""
     stamps, frames, problems = {}, [], []
     for paths in inputs.values():
         for path in paths:
@@ -161,9 +182,28 @@ def _catalog_stamps(tile_path, inputs):
         raise InconsistentFrameRollError(
             f'{tile_path}: per-exposure inputs carry different ROLLARC values '
             f'({low} to {high} arcsec)')
-    if problems:
-        raise _Unverified(_summary(problems))
-    return low, sorted(set(frames))
+    return low, sorted(set(frames)), problems
+
+
+def _frame_identity(path, header):
+    """``(program, observation)`` of a frame, or ``(None, why not)``."""
+    from_name = _prog_obs_from_name(os.path.basename(path))
+    if from_name is not None:
+        from_name = (str(int(from_name[0])), from_name[1])
+    rollvis = header.get('ROLLVIS')
+    from_card = None
+    if rollvis is not None:
+        m = _ROLLVIS_RE.match(str(rollvis))
+        if not m:
+            return None, f'{path}: unreadable ROLLVIS={rollvis!r}'
+        from_card = (str(int(m.group(1))), m.group(2))
+    if from_name is None and from_card is None:
+        return None, (f'{path}: neither the file name nor ROLLVIS gives the '
+                      f'program and observation')
+    if from_name and from_card and from_name != from_card:
+        return None, (f'{path}: ROLLVIS={rollvis!r} disagrees with the file '
+                      f'name {from_name}')
+    return from_name or from_card, None
 
 
 def _check_frames(frames, observation, arcsec):
@@ -184,12 +224,15 @@ def _check_frames(frames, observation, arcsec):
         if abs(float(arc) - arcsec) > ARC_TOL_ARCSEC:
             problems.append(f'{path}: ROLLARC={arc} now, the catalog was fit '
                             f'with {arcsec}')
-        m = _ROLLVIS_RE.match(str(header.get('ROLLVIS', '')))
-        if not m or m.group(2) != observation:
-            problems.append(f'{path}: ROLLVIS={header.get("ROLLVIS")!r} is not '
+        identity, why = _frame_identity(path, header)
+        if identity is None:
+            problems.append(why)
+            continue
+        if identity[1] != observation:
+            problems.append(f'{path} is observation {identity[1]}, not '
                             f'observation {observation}')
             continue
-        programs.add(str(int(m.group(1))))
+        programs.add(identity[0])
         if header.get('ROLLTAB'):
             tables.add(str(header['ROLLTAB']))
         if header.get('ROLLDATE'):
@@ -217,15 +260,19 @@ def tile_frame_roll_state(tile_path, observation):
     :class:`InconsistentFrameRollError` when the inputs that built the table
     disagree about the roll.
     """
+    arcsec = None
     try:
         header, inputs = _tile_inputs(tile_path)
-        arcsec, frames = _catalog_stamps(tile_path, inputs)
+        arcsec, frames, unnamed = _catalog_stamps(tile_path, inputs)
+        if unnamed:
+            raise _Unverified(_summary(unnamed))
         record = _check_frames(frames, observation, arcsec)
     except _Unverified as why:
-        return FrameRollState(rolled=False, reason=str(why))
+        return FrameRollState(rolled=False, reason=str(why),
+                              inputs_arcsec=arcsec)
     record.update(
         roll_arcsec=arcsec,
         n_catalogs=sum(len(p) for p in inputs.values()),
         inputs_per_band={f'f{band}': len(p) for band, p in inputs.items()},
         merge_version=str(header['VERSION']))
-    return FrameRollState(rolled=True, record=record)
+    return FrameRollState(rolled=True, record=record, inputs_arcsec=arcsec)

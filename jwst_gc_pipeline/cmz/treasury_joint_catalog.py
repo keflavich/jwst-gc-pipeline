@@ -452,15 +452,16 @@ def tile_roll(path, obsid):
     ``roll_source`` is ``'catalog'`` (``ROLLCCAT``), ``'frame'`` (verified
     chain to rolled exposure frames; ``frame_roll`` is that record) or ``None``
     (not verified rolled; ``roll_reason`` says why).  Raises
-    ``DoubleRollCorrectionError`` for a tile that has both, and
-    ``InconsistentFrameRollError`` for one whose inputs disagree."""
+    ``DoubleRollCorrectionError`` for a tile with ``ROLLCCAT`` whose merged
+    per-exposure catalogs carry a roll too (whether or not the frames still
+    verify), and ``InconsistentFrameRollError`` for one whose inputs
+    disagree."""
     by_catalog = _header_roll_corrected(path)
     frame = tile_frame_roll_state(path, obsid)
-    if by_catalog and frame.rolled:
+    if by_catalog and frame.inputs_arcsec is not None:
         raise DoubleRollCorrectionError(
             f'tile {obsid} ({path}) carries ROLLCCAT and was also fit on rolled '
-            f'frames ({frame.record["roll_arcsec"]} arcsec): the roll is applied '
-            f'twice')
+            f'frames ({frame.inputs_arcsec} arcsec): the roll is applied twice')
     if by_catalog:
         return dict(roll_corrected=True, roll_source='catalog',
                     frame_roll=None, roll_reason=None)
