@@ -1176,18 +1176,22 @@ def test_a_small_inherited_bulk_term_is_listed_and_does_not_refuse(
     out = capsys.readouterr().out
     assert 'INHERITED BULK NOT APPLIED m2/F770W/o066' in out, out
     assert '11.6 mas on-sky' in out, out
+    assert '1 inherited-bulk term(s) under 20 mas' in out, out
     assert 'CORRECTIONS NEVER APPLIED' not in out, out
 
 
-@pytest.mark.parametrize('dra, ddec', [(20.0, 0.0), (-40.0, 12.0)])
+@pytest.mark.parametrize('dra, ddec', [(20.0, 0.0), (-40.0, 12.0),
+                                       (14.2, 14.2)])
 def test_an_inherited_bulk_term_at_or_above_the_cap_refuses(
         gate, tmp_path, capsys, dra, ddec):
     _miri_field(tmp_path, [_inherited(dra, ddec)])
     assert gate.main(['--field', 'fld']) == 1
-    out = capsys.readouterr().out
+    out, err = capsys.readouterr()
     assert 'CORRECTIONS NEVER APPLIED' in out, out
     assert 'a table row is not the remedy' in out, out
     assert 'INHERITED BULK NOT APPLIED' not in out, out
+    assert 'do NOT write those to an offsets table' in err, err
+    assert 'Apply the corrections' not in err, err
 
 
 @pytest.mark.parametrize('kw', [
@@ -1195,14 +1199,44 @@ def test_an_inherited_bulk_term_at_or_above_the_cap_refuses(
     dict(filtername='F212N'),                        # NIRCam band of 10678
     dict(visit='not-a-visit-id'),
     dict(exposure=5, module='mirimage'),             # per-exposure term
+    dict(exposure=5),
+    dict(module='mirimage'),                         # per-module term
 ])
-def test_other_corrections_under_the_cap_still_refuse(gate, tmp_path, kw):
+def test_other_corrections_under_the_cap_still_refuse(gate, tmp_path, capsys,
+                                                      kw):
     _miri_field(tmp_path, [_inherited(-10.4, 5.1, **kw)])
+    assert gate.main(['--field', 'fld']) == 1
+    out, err = capsys.readouterr()
+    assert 'a table row is not the remedy' not in out, out
+    assert 'Apply the corrections' in err, err
+    assert 'do NOT write those' not in err, err
+
+
+@pytest.mark.parametrize('source', ['m2 visit-consensus', ''])
+def test_only_a_reference_tie_term_is_tolerated(gate, tmp_path, source):
+    corr = _inherited(-10.4, 5.1)
+    corr['source'] = source
+    _miri_field(tmp_path, [corr])
     assert gate.main(['--field', 'fld']) == 1
 
 
-def test_an_unreadable_inherited_bulk_term_refuses(gate, tmp_path):
-    _miri_field(tmp_path, [_inherited(None, 5.1)])
+def test_a_numeric_string_magnitude_is_listed(gate, tmp_path, capsys):
+    _miri_field(tmp_path, [_inherited('-10.4', '5.1')])
+    assert gate.main(['--field', 'fld']) == 0
+    assert '(-10.4, +5.1) mas' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('dra', [None, float('nan'), float('inf'), 'junk'])
+def test_an_unreadable_inherited_bulk_term_refuses(gate, tmp_path, dra):
+    _miri_field(tmp_path, [_inherited(dra, 5.1)])
+    assert gate.main(['--field', 'fld']) == 1
+
+
+@pytest.mark.parametrize('key', ['source', 'visit', 'filtername'])
+def test_a_term_that_cannot_be_identified_refuses(gate, tmp_path, key):
+    corr = _inherited(-10.4, 5.1)
+    del corr[key]
+    _miri_field(tmp_path, [corr])
     assert gate.main(['--field', 'fld']) == 1
 
 

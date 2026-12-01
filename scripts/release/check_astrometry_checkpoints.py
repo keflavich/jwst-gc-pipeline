@@ -226,6 +226,7 @@ def _is_inherited_bulk(corr):
     applies.  Anything that cannot be identified answers False."""
     visit = _VISIT_ID_RE.match(str(corr.get("visit") or ""))
     if (visit is None or not _is_bulk_correction(corr)
+            or REFERENCE_TIE_SOURCE_SUFFIX not in str(corr.get("source", ""))
             or str(corr.get("filtername") or "").lower() not in MIRI_FILTERS):
         return False
     return inherited_bulk(visit["proposal"].lstrip("0"), visit["obs"],
@@ -704,8 +705,9 @@ def main(argv=None):
     for path, info, rec, corr in inherited_notes:
         print(f"INHERITED BULK NOT APPLIED {_who(info)} visit "
               f"{corr.get('visit')}  ({os.path.basename(path)}, "
-              f"{rec.get('date')}): ({corr.get('dra_onsky_mas'):+.1f}, "
-              f"{corr.get('ddec_onsky_mas'):+.1f}) mas, "
+              f"{rec.get('date')}): "
+              f"({_as_float(corr.get('dra_onsky_mas')):+.1f}, "
+              f"{_as_float(corr.get('ddec_onsky_mas')):+.1f}) mas, "
               f"{_magnitude(corr):.1f} mas on-sky against the reference "
               f"catalog.  This band inherits its bulk, so the run does not "
               f"apply the term; under the {INHERITED_BULK_CAP_MAS:g} mas cap "
@@ -853,15 +855,28 @@ def main(argv=None):
               f"checkpoint passes.", file=sys.stderr)
     if unapplied:
         n = sum(len(c) for _p, _i, _r, c, _w in unapplied)
+        n_inherited = sum(1 for _p, _i, _r, c, _w in unapplied
+                          for corr in c if _is_inherited_bulk(corr))
+        remedy = []
+        if n > n_inherited:
+            remedy.append(
+                "Apply the corrections "
+                "(scripts/reduction/apply_m2_checkpoint_corrections.py), "
+                "REGENERATE the affected frames from _cal, and re-run "
+                "cataloging from m2 so a post-regeneration record exists.")
+        if n_inherited:
+            remedy.append(
+                f"{n_inherited} of them are inherited-bulk term(s): do NOT "
+                f"write those to an offsets table (that script does not drop "
+                f"them, and the row would add to the donor bulk).  Fix what "
+                f"the band inherits (donor row, fixed differential, field "
+                f"roll), regenerate from _cal and re-run cataloging from m2.")
         print(f"\nREFUSING TO STAGE '{args.field}': {n} astrometry "
               f"correction(s) across {len(unapplied)} correcting-stage record(s) "
               f"were MEASURED and never applied -- the frozen stages ran on top "
               f"of them.  A frozen stage asks only whether the solution still "
               f"matches the m2 freeze, so it passes while the freeze itself is "
-              f"the misaligned one.  Apply the corrections "
-              f"(scripts/reduction/apply_m2_checkpoint_corrections.py), "
-              f"REGENERATE the affected frames from _cal, and re-run cataloging "
-              f"from m2 so a post-regeneration record exists.", file=sys.stderr)
+              f"the misaligned one.  {'  '.join(remedy)}", file=sys.stderr)
     if region_unverified:
         print(f"\nREFUSING TO STAGE '{args.field}': {len(region_unverified)} "
               f"same-star region-map demotion(s) (issue #965 item 2) do not "
