@@ -52,8 +52,12 @@ match exact values or ``*``; the most specific row wins.
 ``ROLL_CORRECTION_ARCSEC`` in the environment overrides the table with one
 value for every frame (for tests / a global-constant run).
 
-``fix_alignment`` calls :func:`ensure_roll_correction` on every frame unless
-``ROLL_CORRECTION=0``.  It makes the frame carry the CURRENT table value,
+The NIRCam ``fix_alignment`` calls :func:`ensure_roll_correction` on every
+frame unless ``ROLL_CORRECTION=0``.  The MIRI one calls it, through
+:func:`ensure_roll_before_shift`, only for a field whose MIRI inherits its
+bulk (#1402).
+
+:func:`ensure_roll_correction` makes the frame carry the CURRENT table value,
 whatever the frame already holds (:func:`roll_apply_plan`):
 
 * no roll and no table row: nothing to do (an explicit 0.0 row stamps
@@ -102,7 +106,7 @@ from jwst_gc_pipeline.reduction.fits_wcs_sync import sync_header_to_gwcs
 __all__ = ['resolve_roll_arcsec', 'rotation_about_pivot', 'roll_correction_needed',
            'apply_roll_correction', 'nircam_pivot_sky', 'roll_correction_enabled',
            'roll_apply_plan', 'ensure_roll_correction', 'RollStateError',
-           'roll_translation_arcsec',
+           'roll_translation_arcsec', 'ensure_roll_before_shift',
            'ROLL_APPLY_FULL', 'ROLL_APPLY_DELTA', 'ROLL_SKIP_CURRENT',
            'ROLL_SKIP_NO_ROW', 'ROLL_DEFER_LOCKED']
 
@@ -427,7 +431,9 @@ def roll_translation_arcsec(header, fn=''):
     pivot is taken back by the alignment shift it was recorded under
     (``ROLLPVOR``/``ROLLPVOD``), which puts it in the frame of the unshifted
     ``RA_REF``/``DEC_REF``; the result therefore does not change when the frame
-    is aligned afterwards.
+    is aligned afterwards.  A frame that predates those two keywords and was
+    rolled after alignment is off by about roll x shift (2 mas for a 20"
+    shift); the reducer reads a fresh copy of ``_cal``, which is never shifted.
     """
     if header.get(PENDING):
         raise RollStateError(
@@ -446,6 +452,10 @@ def roll_translation_arcsec(header, fn=''):
         raise RollStateError(
             f"{fn}: frame carries {MARKER} but its roll keywords are unreadable "
             f"({ex!r}); cannot say how far the roll moved it.") from ex
+    if not np.all(np.isfinite([roll, ra_ref, dec_ref, ra_p, dec_p])):
+        raise RollStateError(
+            f"{fn}: frame carries {MARKER} but a roll keyword is not finite; "
+            f"cannot say how far the roll moved it.")
     ra_new, dec_new = rotation_about_pivot(ra_ref, dec_ref, ra_p, dec_p, roll)
     dra = ((float(ra_new) - ra_ref + 180.0) % 360.0) - 180.0
     return dra * 3600.0, (float(dec_new) - dec_ref) * 3600.0
@@ -484,6 +494,26 @@ def _delta_pivot(hdr, delta_arcsec, fn='', why=''):
 
 
 _DEFERRED_REPORTED = set()
+
+
+def ensure_roll_before_shift(fn, verbose=True):
+    """Roll a frame that has not been shifted yet, for a reducer whose shift
+    depends on the roll the frame carries (an inherited bulk, #1402).
+
+    Rolling after such a shift would move the frame by the roll translation
+    again.  A frame that already has ``RAOFFSET`` is left alone: its shift was
+    resolved against the roll it carried then, so regenerate it from ``_cal``
+    instead.  ``ROLL_CORRECTION=0`` skips the roll, and the shift then matches
+    the frame as it stands.  Returns the :func:`ensure_roll_correction`
+    verdict, or ``None`` if skipped.
+    """
+    if 'RAOFFSET' in fits.getheader(fn, ext=('SCI', 1)):
+        return None
+    if not roll_correction_enabled():
+        print(f"ROLL_CORRECTION=0: {fn} keeps whatever roll it carries; the "
+              f"table's per-visit roll is NOT enforced on this run.", flush=True)
+        return None
+    return ensure_roll_correction(fn, verbose=verbose)
 
 
 def ensure_roll_correction(fn, verbose=True):

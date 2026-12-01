@@ -323,6 +323,8 @@ def test_roll_translation_is_zero_without_a_roll(cards):
     {'ROLLPEND': True},
     {'ROLLCORR': True},
     {'ROLLCORR': True, 'ROLLARC': 30.0},
+    {'ROLLCORR': True, 'ROLLARC': 30.0, 'RA_REF': 'NaN', 'DEC_REF': -28.9,
+     'ROLLPVRA': 266.5, 'ROLLPVDE': -28.8},
 ])
 def test_roll_translation_refuses_an_unknown_roll_state(cards):
     with pytest.raises(RollStateError):
@@ -351,3 +353,37 @@ def test_no_donor_leaves_the_roll_alone(tmp_path):
     sh = resolve_shift(FN, PROP, '040', 'F770W', 'mirimage', bp)
     assert sh.roll_removed is None
     assert (sh.total_ra, sh.total_dec) == (0.0, 0.0)
+
+
+@pytest.mark.parametrize('cal_is_rolled', [False, True])
+def test_miri_reducer_lands_on_the_inherited_position_rolled_cal_or_not(
+        tmp_path, monkeypatch, cal_is_rolled):
+    """Through the real ``fix_alignment``: the final reference point is the
+    unrolled one plus donor bulk plus differential, i.e. the roll translation
+    cancels whether the ``_cal`` arrived rolled or the reducer rolls it."""
+    from jwst.datamodels import ImageModel
+    from jwst_gc_pipeline.reduction import roll_correction as rc
+    from jwst_gc_pipeline.reduction.PipelineMIRI import fix_alignment
+    from jwst_gc_pipeline.reduction.tests.test_roll_correction import (
+        _MIRI_V, _ref_point, _synthetic_frame)
+
+    monkeypatch.setenv('ROLL_CORRECTION_ARCSEC', '30.0')
+    monkeypatch.delenv('ROLL_CORRECTION', raising=False)
+    fn = _synthetic_frame(tmp_path / FN, program=PROP, observation='040',
+                          **_MIRI_V)
+    ra0, dec0 = _ref_point(fn)
+    if cal_is_rolled:
+        rc.ensure_roll_correction(fn, verbose=False)
+    bp = _write(tmp_path, [_row('F212N', 'all', -1, 0.10, -0.20, dec=dec0)])
+
+    fix_alignment(fn, proposal_id=PROP, field='040', basepath=bp,
+                  regionname='gc-treasury', filtername='F770W', visit='001')
+
+    dra, ddec = _expected(0.10, -0.20, 'F212N', dec0)
+    ra1, dec1 = _ref_point(fn)
+    miss_mas = np.hypot((ra1 - ra0 - dra / 3600) * np.cos(np.deg2rad(dec0)),
+                        dec1 - dec0 - ddec / 3600) * 3.6e6
+    assert miss_mas < 0.1
+    header = fits.getheader(fn, ('SCI', 1))
+    assert header[rc.MARKER] is True
+    assert np.hypot(header['ALIGNRRA'], header['ALIGNRDE']) > 0.03
