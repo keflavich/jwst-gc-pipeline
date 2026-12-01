@@ -588,7 +588,20 @@ def _is_bulk_correction(corr):
     return corr.get("exposure") is None and corr.get("module") is None
 
 
-def _assert_correction_magnitudes(corrections, offsets_path):
+def _declared_large_shift(visit, filtername, exposure, module, vgroup,
+                          dra_onsky_arcsec, ddec_onsky_arcsec, tolerance_arcsec):
+    """The reviewed shift (``reduction/declared_shifts.py``) that this
+    per-exposure value agrees with, else ``None``."""
+    from ..reduction.declared_shifts import within_declared_shift
+    if exposure is None or module is None:
+        return None
+    return within_declared_shift(visit, filtername, exposure, module, vgroup,
+                                 dra_onsky_arcsec, ddec_onsky_arcsec,
+                                 tolerance_arcsec)
+
+
+def _assert_correction_magnitudes(corrections, offsets_path,
+                                  allow_declared=False):
     """Bound each correction by its KIND.
 
     Per-exposure jitter is mas-scale by construction, so it is held to
@@ -602,6 +615,11 @@ def _assert_correction_magnitudes(corrections, offsets_path):
     Both limits can be overridden with ``ASTROM_MAX_CORRECTION_ARCSEC`` /
     ``ASTROM_MAX_BULK_CORRECTION_ARCSEC`` when a deliberate re-authoring needs
     to go further.
+
+    ``allow_declared`` additionally accepts a per-exposure correction that
+    agrees with a reviewed shift in ``reduction/declared_exposure_shifts.csv``.
+    Only a caller that also bounds the ACCUMULATED row may set it, or applying
+    the declared shift twice would pass.
     """
     limit = _positive_env_float("ASTROM_MAX_CORRECTION_ARCSEC",
                                 MAX_CORRECTION_ARCSEC)
@@ -625,6 +643,16 @@ def _assert_correction_magnitudes(corrections, offsets_path):
             continue
         lim = bulk_limit if is_bulk else limit
         if abs(dra_as) > lim or abs(ddec_as) > lim:
+            shift = (_declared_large_shift(
+                corr.get("visit"), corr.get("filtername"),
+                corr.get("exposure"), corr.get("module"), corr.get("vgroup"),
+                dra_as, ddec_as, lim)
+                if allow_declared and not is_bulk else None)
+            if shift is not None:
+                print(f"[declared-shift] {shift.identity}: ({dra_as:+.4f}, "
+                      f"{ddec_as:+.4f})\" on-sky accepted past the {lim}\" "
+                      f"per-exposure ceiling -- {shift.reason}", flush=True)
+                continue
             big.append(ident + (round(dra_as, 4), round(ddec_as, 4),
                                 f"limit={lim}\""))
     if nonfinite:
@@ -2770,7 +2798,8 @@ def seed_offsets_table_from_consensus(basepath, proposal_id, field, corrections,
     # The resulting-row check below bounds the ACCUMULATED value; this bounds
     # each individual correction, so a large shift cannot slip through by
     # partially cancelling an existing row.
-    _assert_correction_magnitudes(corrections, out_path or "consensus table")
+    _assert_correction_magnitudes(corrections, out_path or "consensus table",
+                                  allow_declared=True)
     out_path = out_path or os.path.join(
         basepath, "offsets",
         f"Offsets_JWST_Brick{proposal_id}_consensus.csv")
@@ -3102,6 +3131,10 @@ def seed_offsets_table_from_consensus(basepath, proposal_id, field, corrections,
             cosd = float(np.cos(np.radians(dec))) if np.isfinite(dec) else 1.0
             onsky_ra = abs(a) * cosd
             if onsky_ra > cap or abs(d) > cap:
+                if (not is_bulk and _declared_large_shift(
+                        k[0], k[1], k[2], k[3], k[4], a * cosd, d, cap)
+                        is not None):
+                    continue
                 big.append((k, "bulk" if is_bulk else "per-exposure",
                             round(onsky_ra, 6), round(abs(d), 6), cap))
         if big:
