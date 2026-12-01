@@ -264,6 +264,86 @@ def test_i2d_single_roll_exact_header_and_gwcs(tmp_path):
     assert _dev_mas(*_i2d_sky(fn, header=True), ra0, dec0).max() < 1e-6
 
 
+def _with_inputs(fn, inputs, dated=True):
+    """Give the synthetic mosaic ``fn`` the HDRTAB ``resample`` writes.
+
+    ``inputs`` is ``(name, date when resampled, SCI cards or None if the file
+    is gone)``.
+    """
+    columns = [fits.Column(name='FILENAME', format='80A',
+                           array=[n for n, _, _ in inputs])]
+    if dated:
+        columns.append(fits.Column(name='DATE', format='23A',
+                                   array=[d for _, d, _ in inputs]))
+    with fits.open(fn, mode='update') as hdul:
+        hdul.insert(len(hdul) - 1, fits.BinTableHDU.from_columns(columns, name='HDRTAB'))
+    for name, _, cards in inputs:
+        if cards is None:
+            continue
+        sci = fits.ImageHDU(np.zeros((4, 4), dtype='f4'), name='SCI')
+        sci.header.update(cards)
+        fits.HDUList([fits.PrimaryHDU(), sci]).writeto(fn.rsplit('/', 1)[0] + '/' + name)
+
+
+def _rolled(date, mode='posthoc-visit-pivot', **extra):
+    return {'ROLLCORR': True, 'ROLLMODE': mode, 'ROLLDATE': date, **extra}
+
+
+BEFORE, ROLL, AFTER = ('2026-09-27T17:53:24.071', '2026-10-06T09:53:16Z',
+                       '2026-11-09T19:18:11.272')
+JUST_BEFORE = '2026-10-06T09:53:15.596'      # the roll's own save
+
+
+@pytest.mark.parametrize('inputs, expected', [
+    ([('a.fits', AFTER, _rolled(ROLL)), ('b.fits', AFTER, _rolled(ROLL, 'x'))],
+     'born-rolled'),
+    ([('a.fits', JUST_BEFORE, _rolled(ROLL))], 'born-rolled'),
+    ([('a.fits', AFTER, {'ROLLCORR': True})], 'born-rolled'),
+    ([('a.fits', AFTER, _rolled(ROLL)), ('b.fits', AFTER, None)], 'born-rolled'),
+    ([('a.fits', BEFORE, _rolled(ROLL))], 'rotated'),
+    ([('a.fits', BEFORE, {})], 'rotated'),
+    ([('a.fits', BEFORE, _rolled(ROLL, 'pre-shift-nrcall'))], 'rebuild the mosaic'),
+    ([('a.fits', JUST_BEFORE, _rolled(ROLL, ROLLDDAT=AFTER.split('.')[0] + 'Z')),
+      ], 'rebuild the mosaic'),
+    ([('a.fits', AFTER, _rolled(ROLL)), ('b.fits', AFTER, {})], 'rebuild the mosaic'),
+    ([('a.fits', AFTER, None)], 'cannot be told'),
+], ids=['born', 'born-from-posthoc-frame', 'born-no-date-card', 'born-one-gone',
+        'posthoc-order', 'unrolled', 'stale', 're-rolled', 'mixed', 'inputs-gone'])
+def test_i2d_is_not_rolled_twice(tmp_path, inputs, expected):
+    fn = _synthetic_i2d(tmp_path / 'jw10678-o040_t001_miri_f770w_i2d.fits')
+    _with_inputs(fn, inputs)
+    # rolling a mosaic rewrites its DATE, so that must not decide
+    fits.setval(fn, 'DATE', value='2999-01-01T00:00:00')
+    model = _model([('001', 21.97, 266.395, -29.154, [])])
+    before = open(fn, 'rb').read()
+    for dry_run in (True, False):
+        if expected in ('born-rolled', 'rotated'):
+            status = irw.rotate_i2d(fn, model, dry_run=dry_run)['status']
+            assert status == ('dry-run' if dry_run and expected == 'rotated' else expected)
+        else:
+            with pytest.raises(irw.ImageRollError, match=expected):
+                irw.rotate_i2d(fn, model, dry_run=dry_run)
+    assert (open(fn, 'rb').read() == before) == (expected != 'rotated')
+
+
+def test_i2d_without_recorded_input_dates_is_refused(tmp_path):
+    fn = _synthetic_i2d(tmp_path / 'jw10678-o040_t001_miri_f770w_i2d.fits')
+    _with_inputs(fn, [('a.fits', AFTER, _rolled(ROLL))], dated=False)
+    with pytest.raises(irw.ImageRollError, match='cannot be told'):
+        irw.rotate_i2d(fn, _model([('001', 21.97, 266.395, -29.154, [])]))
+
+
+def test_refuses_inherited_shift_on_an_unrolled_frame(tmp_path):
+    fn = _synthetic_frame(tmp_path / 'x_align.fits')
+    fits.setval(fn, 'ALIGNINH', value='F212N', ext=('SCI', 1))
+    before = open(fn, 'rb').read()
+    with pytest.raises(irw.ImageRollError, match='inherited'):
+        irw.rotate_frame(fn, 10.0, PIVOT)
+    assert open(fn, 'rb').read() == before
+    fits.setval(fn, 'ALIGNINH', value='none', ext=('SCI', 1))
+    assert irw.rotate_frame(fn, 10.0, PIVOT)['status'] == 'rotated'
+
+
 def test_i2d_multi_visit_reports_residual_and_needs_opt_in(tmp_path):
     fn = _synthetic_i2d(tmp_path / 'jw01182-o004_t001_nircam_clear-f200w-merged_i2d.fits')
     c = (266.39150399, -29.15138395)

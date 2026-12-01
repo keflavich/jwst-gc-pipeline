@@ -387,3 +387,30 @@ def test_miri_reducer_lands_on_the_inherited_position_rolled_cal_or_not(
     header = fits.getheader(fn, ('SCI', 1))
     assert header[rc.MARKER] is True
     assert np.hypot(header['ALIGNRRA'], header['ALIGNRDE']) > 0.03
+
+
+def test_miri_reducer_does_not_roll_a_band_that_inherits_nothing(
+        tmp_path, monkeypatch):
+    """The roll-before-shift hook is for inheriting bands only."""
+    from jwst_gc_pipeline.reduction import alignment_config
+    from jwst_gc_pipeline.reduction import roll_correction as rc
+    from jwst_gc_pipeline.reduction.PipelineMIRI import fix_alignment
+    from jwst_gc_pipeline.reduction.tests.test_roll_correction import (
+        _MIRI_V, _ref_point, _synthetic_frame)
+
+    monkeypatch.setenv('ROLL_CORRECTION_ARCSEC', '30.0')
+    monkeypatch.delenv('ROLL_CORRECTION', raising=False)
+    monkeypatch.setattr(alignment_config, 'inherited_bulk',
+                        lambda *args, **kwargs: None)
+    fn = _synthetic_frame(tmp_path / FN, program=PROP, observation='040',
+                          **_MIRI_V)
+    ra0, dec0 = _ref_point(fn)
+    with fits.open(fn, mode='update') as hdul:     # a real _cal carries these
+        hdul['SCI'].header['CRVAL1'] = ra0
+        hdul['SCI'].header['CRVAL2'] = dec0
+    bp = _write(tmp_path, [_row('F212N', 'all', -1, 0.10, -0.20, dec=dec0)])
+
+    fix_alignment(fn, proposal_id=PROP, field='040', basepath=bp,
+                  regionname='gc-treasury', filtername='F770W', visit='001')
+
+    assert rc.MARKER not in fits.getheader(fn, ('SCI', 1))
