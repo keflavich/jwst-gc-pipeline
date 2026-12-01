@@ -1072,10 +1072,12 @@ and the rule in CLAUDE.md is unchanged until then.
   rest of its visit (a guide star re-acquired part-way through) is listed in
   `reduction/declared_exposure_shifts.csv`, one row per exposure, with a reason.
   The consensus-table writer (`seed_offsets_table_from_consensus`) then accepts a
-  value for exactly that (visit, filter, exposure, module, vgroup) when it is
-  within the per-exposure ceiling of the declared shift, both for the incoming
-  correction and for the resulting row. A doubled, sign-flipped or undeclared
-  shift is refused as before, and `update_offsets_table` ignores the list.
+  value past the ceiling for exactly that (visit, filter, exposure, module,
+  vgroup) when each axis is within 50 mas of the declared shift and its
+  declination within 0.1 deg of the declared one, both for the incoming
+  correction and for the resulting row. The 50 mas does not follow
+  `ASTROM_MAX_CORRECTION_ARCSEC`. A doubled, sign-flipped or undeclared shift is
+  refused as before, and `update_offsets_table` ignores the list.
   Without a declaration, one such row makes every later write to the table fail,
   because the resulting-row check covers all rows. Write declared rows with
   `scripts/reduction/apply_declared_shifts.py`.

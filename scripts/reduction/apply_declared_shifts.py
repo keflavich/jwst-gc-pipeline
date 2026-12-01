@@ -19,17 +19,23 @@ import numpy as np
 from astropy.table import Table
 
 from jwst_gc_pipeline.photometry.astrometry_checkpoint import (
-    MAX_CORRECTION_ARCSEC, seed_offsets_table_from_consensus, vgroup_key)
-from jwst_gc_pipeline.reduction.declared_shifts import load_declared_shifts
+    seed_offsets_table_from_consensus, vgroup_key)
+from jwst_gc_pipeline.reduction.declared_shifts import (TOLERANCE_ARCSEC,
+                                                        load_declared_shifts)
 
 SOURCE = 'declared_exposure_shifts.csv'
+
+
+def _vgroup(row):
+    return vgroup_key(row['Vgroup']) if 'Vgroup' in row.colnames else ''
 
 
 def plan_rows(table, shifts):
     """Split ``shifts`` into those to insert and those already in ``table``.
 
     Raises ``SystemExit`` if a row exists with a value other than the declared
-    one: adding to it would sum two shifts.
+    one, or a row for the exposure records no visit group (the writer would
+    adopt it): adding to either would sum two shifts.
     """
     missing, present = [], []
     for shift in shifts:
@@ -39,16 +45,16 @@ def plan_rows(table, shifts):
                 and str(row['Filter']).upper() == filtername
                 and int(row['Exposure']) == exposure
                 and str(row['Module']) == module
-                and vgroup_key(row['Vgroup']) == vgroup]
+                and _vgroup(row) in (vgroup, '')]
         if not rows:
             missing.append(shift)
             continue
         cosd = np.cos(np.radians(shift.dec_deg))
         dra = float(rows[0]['dra (arcsec)']) * cosd
         ddec = float(rows[0]['ddec (arcsec)'])
-        if (len(rows) > 1
-                or abs(dra - shift.dra_onsky_arcsec) > MAX_CORRECTION_ARCSEC
-                or abs(ddec - shift.ddec_onsky_arcsec) > MAX_CORRECTION_ARCSEC):
+        if (len(rows) > 1 or _vgroup(rows[0]) != vgroup
+                or not abs(dra - shift.dra_onsky_arcsec) <= TOLERANCE_ARCSEC
+                or not abs(ddec - shift.ddec_onsky_arcsec) <= TOLERANCE_ARCSEC):
             raise SystemExit(
                 f"{shift.identity}: the table already holds {len(rows)} row(s), "
                 f"first ({dra:+.4f}, {ddec:+.4f})\" on-sky, declared "

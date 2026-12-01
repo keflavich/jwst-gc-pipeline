@@ -589,15 +589,14 @@ def _is_bulk_correction(corr):
 
 
 def _declared_large_shift(visit, filtername, exposure, module, vgroup,
-                          dra_onsky_arcsec, ddec_onsky_arcsec, tolerance_arcsec):
+                          dra_onsky_arcsec, ddec_onsky_arcsec, dec_deg):
     """The reviewed shift (``reduction/declared_shifts.py``) that this
     per-exposure value agrees with, else ``None``."""
     from ..reduction.declared_shifts import within_declared_shift
     if exposure is None or module is None:
         return None
     return within_declared_shift(visit, filtername, exposure, module, vgroup,
-                                 dra_onsky_arcsec, ddec_onsky_arcsec,
-                                 tolerance_arcsec)
+                                 dra_onsky_arcsec, ddec_onsky_arcsec, dec_deg)
 
 
 def _assert_correction_magnitudes(corrections, offsets_path,
@@ -646,7 +645,7 @@ def _assert_correction_magnitudes(corrections, offsets_path,
             shift = (_declared_large_shift(
                 corr.get("visit"), corr.get("filtername"),
                 corr.get("exposure"), corr.get("module"), corr.get("vgroup"),
-                dra_as, ddec_as, lim)
+                dra_as, ddec_as, corr.get("dec_deg"))
                 if allow_declared and not is_bulk else None)
             if shift is not None:
                 print(f"[declared-shift] {shift.identity}: ({dra_as:+.4f}, "
@@ -3132,7 +3131,7 @@ def seed_offsets_table_from_consensus(basepath, proposal_id, field, corrections,
             onsky_ra = abs(a) * cosd
             if onsky_ra > cap or abs(d) > cap:
                 if (not is_bulk and _declared_large_shift(
-                        k[0], k[1], k[2], k[3], k[4], a * cosd, d, cap)
+                        k[0], k[1], k[2], k[3], k[4], a * cosd, d, dec)
                         is not None):
                     continue
                 big.append((k, "bulk" if is_bulk else "per-exposure",

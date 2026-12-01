@@ -6,9 +6,9 @@ A per-exposure row of an offsets table is mas-scale jitter, so
 through has exposures that really are arcseconds apart (gc-treasury o113 F770W
 exposures 4-6).  Such a shift is declared in
 ``declared_exposure_shifts.csv`` next to this module, where it is reviewed like
-code.  A consensus-table write then accepts a value for that exact exposure when
-it is within the ceiling of the declared shift.  A doubled, sign-flipped or
-undeclared shift is still refused.
+code.  A consensus-table write then accepts a value past the ceiling for that
+exact exposure when it is within :data:`TOLERANCE_ARCSEC` of the declared shift
+on each axis.  A doubled, sign-flipped or undeclared shift is still refused.
 
 Columns: ``Visit`` (``jw<program><obs><visit>``), ``Filter``, ``Exposure``,
 ``Module``, ``Vgroup``, ``dra_onsky_arcsec``, ``ddec_onsky_arcsec``,
@@ -23,8 +23,17 @@ from typing import NamedTuple
 TABLE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                      'declared_exposure_shifts.csv')
 
-__all__ = ['TABLE', 'DeclaredShift', 'DeclaredShiftError',
-           'load_declared_shifts', 'within_declared_shift']
+#: How far a value may sit from its declaration, per axis, on sky.  The declared
+#: shifts are measured to about 10 mas.  Deliberately independent of the table
+#: writer's ceiling and of its environment override.
+TOLERANCE_ARCSEC = 0.05
+
+#: How far a value's declination may sit from the declared one.  The table stores
+#: RA coordinate offsets, so a wrong declination changes the shift applied on sky.
+DEC_TOLERANCE_DEG = 0.1
+
+__all__ = ['TABLE', 'TOLERANCE_ARCSEC', 'DEC_TOLERANCE_DEG', 'DeclaredShift',
+           'DeclaredShiftError', 'load_declared_shifts', 'within_declared_shift']
 
 
 class DeclaredShiftError(ValueError):
@@ -93,19 +102,24 @@ def load_declared_shifts(path=None):
 
 
 def within_declared_shift(visit, filtername, exposure, module, vgroup,
-                          dra_onsky_arcsec, ddec_onsky_arcsec,
-                          tolerance_arcsec, path=None):
+                          dra_onsky_arcsec, ddec_onsky_arcsec, dec_deg,
+                          path=None):
     """The :class:`DeclaredShift` this value agrees with, or ``None``.
 
-    Agreement means each axis is within ``tolerance_arcsec`` of the declared
-    shift for exactly this exposure.
+    Agreement means that, for exactly this exposure, each axis is within
+    :data:`TOLERANCE_ARCSEC` of the declared shift and ``dec_deg`` (the
+    declination used to convert the value to on-sky) is within
+    :data:`DEC_TOLERANCE_DEG` of the declared one.  A missing or non-finite
+    ``dec_deg`` does not agree.
     """
     shift = load_declared_shifts(path).get(
         _identity(visit, filtername, exposure, module, vgroup))
-    if shift is None:
+    if shift is None or dec_deg is None:
         return None
-    if (abs(dra_onsky_arcsec - shift.dra_onsky_arcsec) <= tolerance_arcsec
+    if (abs(float(dec_deg) - shift.dec_deg) <= DEC_TOLERANCE_DEG
+            and abs(dra_onsky_arcsec - shift.dra_onsky_arcsec)
+            <= TOLERANCE_ARCSEC
             and abs(ddec_onsky_arcsec - shift.ddec_onsky_arcsec)
-            <= tolerance_arcsec):
+            <= TOLERANCE_ARCSEC):
         return shift
     return None
