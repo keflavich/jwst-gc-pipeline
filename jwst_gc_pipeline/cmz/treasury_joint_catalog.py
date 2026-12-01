@@ -53,14 +53,14 @@ Schema (from inspecting a real tile,
   DN-like columns).  Bands are discovered at runtime from the column names
   (``discover_bands``), not hardcoded, so a schema change is visible rather than
   silently mismatched.
-* roll correction: detected via the ``ROLLCCAT`` FITS header card (PR #1006,
-  not yet merged at the time this module was written, so no on-disk tile
-  carries it yet -- every tile here reads ``roll_corrected=False``, which is
-  recorded in the provenance so a later re-run against the rolled copies is
-  distinguishable).  As of 2026-10-02, 50 of the 66 ``basic_merged`` pointings
-  have a roll-corrected copy; the maintainer is holding the PRODUCTION run
-  until all 66 do (do not run it before then -- see ``--obsids`` for a smoke
-  test on a handful of real pointings instead).
+* roll correction (data-qa#346): a tile can carry the field roll two ways.
+  Catalog-level: ``catalog_roll_correction`` rotated the tile table and stamped
+  ``ROLLCCAT`` (PR #1006).  Frame-level: the exposure frames' image WCS was
+  rotated before the catalogs were fit, which
+  ``frame_roll_lineage.tile_frame_roll_state`` verifies from the tile table's
+  per-exposure input list.  Each tile records ``roll_source`` (``catalog``,
+  ``frame``, or ``None`` with ``roll_reason``) in the provenance.  A build whose
+  tiles mix rolled and raw is refused, as is a tile that carries both.
 
 Astrometric gate (REQUIRED, before any dedup decision): every pair of tiles
 whose footprints overlap is checked reference-free, pairwise, with
@@ -149,6 +149,7 @@ from astropy.table import Table, vstack
 from scipy.spatial import cKDTree
 
 from jwst_gc_pipeline.cmz import catalog_assembly as CA
+from jwst_gc_pipeline.cmz.frame_roll_lineage import tile_frame_roll_state
 from jwst_gc_pipeline.photometry.interframe_overlap import (
     DEFAULT_OVERLAP_TOL_MAS, pairwise_overlap_offsets)
 from jwst_gc_pipeline.versioning.tags import get_pipeline_tag
@@ -324,6 +325,10 @@ class MixedRollCorrectionError(ValueError):
     """Raised when the input tiles mix roll-corrected and raw catalogs."""
 
 
+class DoubleRollCorrectionError(ValueError):
+    """A tile carries the roll twice: catalog-level and frame-level."""
+
+
 class OverlapGateError(RuntimeError):
     """Raised when a cross-tile overlap pair fails the astrometric gate."""
 
@@ -440,6 +445,32 @@ def _header_roll_upstream_provenance(path):
     return (None, None)
 
 
+def tile_roll(path, obsid):
+    """How the tile at ``path`` carries the field roll.
+
+    Returns ``dict(roll_corrected, roll_source, frame_roll, roll_reason)``.
+    ``roll_source`` is ``'catalog'`` (``ROLLCCAT``), ``'frame'`` (verified
+    chain to rolled exposure frames; ``frame_roll`` is that record) or ``None``
+    (not verified rolled; ``roll_reason`` says why).  Raises
+    ``DoubleRollCorrectionError`` for a tile that has both, and
+    ``InconsistentFrameRollError`` for one whose inputs disagree."""
+    by_catalog = _header_roll_corrected(path)
+    frame = tile_frame_roll_state(path, obsid)
+    if by_catalog and frame.rolled:
+        raise DoubleRollCorrectionError(
+            f'tile {obsid} ({path}) carries ROLLCCAT and was also fit on rolled '
+            f'frames ({frame.record["roll_arcsec"]} arcsec): the roll is applied '
+            f'twice')
+    if by_catalog:
+        return dict(roll_corrected=True, roll_source='catalog',
+                    frame_roll=None, roll_reason=None)
+    if frame.rolled:
+        return dict(roll_corrected=True, roll_source='frame',
+                    frame_roll=frame.record, roll_reason=None)
+    return dict(roll_corrected=False, roll_source=None, frame_roll=None,
+                roll_reason=frame.reason)
+
+
 def discover_bands(colnames):
     """Bands present in a tile's schema, discovered from ``flux_jy_<band>``
     column names (NOT hardcoded -- a schema change becomes visible instead of
@@ -452,21 +483,24 @@ def discover_bands(colnames):
     return bands
 
 
-def assert_no_mixed_roll_correction(tile_roll_flags):
+def assert_no_mixed_roll_correction(tile_roll_flags, reasons=None):
     """``tile_roll_flags``: ``{obsid: bool}``. Raise if the set mixes True/False
     -- either every tile in this run comes from the roll-corrected directory,
     or none does; a silent mix would merge a corrected tile against a raw one
-    as though they shared a frame."""
+    as though they shared a frame.  ``reasons`` (``{obsid: str}``) says why a
+    tile was not verified as rolled."""
     values = set(tile_roll_flags.values())
     if len(values) > 1:
         corrected = sorted(o for o, v in tile_roll_flags.items() if v)
         raw = sorted(o for o, v in tile_roll_flags.items() if not v)
+        why = ''.join(f'\n  tile {o}: {reasons[o]}' for o in raw[:10]
+                      if reasons and reasons.get(o))
         raise MixedRollCorrectionError(
             f'mixed roll-corrected input: {len(corrected)} tile(s) '
             f'roll-corrected ({corrected[:10]}{"..." if len(corrected) > 10 else ""}), '
             f'{len(raw)} tile(s) raw ({raw[:10]}{"..." if len(raw) > 10 else ""}). '
             f'Point --input-dir at either an all-corrected or an all-raw '
-            f'directory, never a mix.')
+            f'directory, never a mix.{why}')
 
 
 # ---------------------------------------------------------------------------
@@ -724,9 +758,15 @@ def build_joint_catalog(input_dir, obsids=None,
     _check_tile_kind(tile_kind)
     tile_paths = discover_tile_paths(input_dir, obsids=obsids,
                                      tile_kind=tile_kind)
-    roll_flags = {o: _header_roll_corrected(p) for o, p in tile_paths.items()}
-    assert_no_mixed_roll_correction(roll_flags)
+    rolls = {o: tile_roll(p, o) for o, p in tile_paths.items()}
+    roll_flags = {o: r['roll_corrected'] for o, r in rolls.items()}
+    assert_no_mixed_roll_correction(
+        roll_flags, reasons={o: r['roll_reason'] for o, r in rolls.items()})
     roll_corrected = next(iter(roll_flags.values())) if roll_flags else False
+    for o, r in rolls.items():
+        how = (f"{r['roll_source']}-level" if r['roll_corrected']
+               else f"not verified ({r['roll_reason']})")
+        print(f'roll: tile {o}: {how}', flush=True)
     roll_table_prov = {o: _header_roll_table_provenance(p)
                        for o, p in tile_paths.items()}
     roll_upstream_prov = {o: _header_roll_upstream_provenance(p)
@@ -777,7 +817,7 @@ def build_joint_catalog(input_dir, obsids=None,
             o: dict(
                 path=p,
                 sha1=_sha1_file(p),
-                roll_corrected=roll_flags[o],
+                **rolls[o],
                 tile_pipeline_tag=_tile_pipeline_tag(p),
                 rollctab=roll_table_prov[o][0],
                 rollcver=roll_table_prov[o][1],
