@@ -97,10 +97,8 @@ LAYERS = {
     # The quicklook builder renders a tile once its chain reaches the final
     # residual stage (resbgsub_m7 NIRCam, resbgsub_m6 MIRI), with the same
     # cuts as the image flavour so the two can be toggled on the same sky;
-    # pct has no residual twin.  The RGB composite
-    # (gctreasury_mosaic_RGB_770-480-212_residual_hips) is NOT registered:
-    # only five MIRI tiles have residuals yet and the NIRCam residuals do not
-    # cover them, so it renders as F770W alone.
+    # pct has no residual twin.  The residual RGB composites are registered
+    # below, beside their image twins.
     'jwst_gc_treasury_residual_vminmax_hips':
         f'{BUILD_ROOT}/jwst_gc_treasury_residual_vminmax_hips',
     'jwst_gc_treasury_residual_log_hips':
@@ -140,6 +138,18 @@ LAYERS = {
         f'{MOSAIC_BUILD}/gctreasury_mosaic_RGB_480-mean-212_hips',
     'gctreasury_mosaic_RGB_480-mean-212_residual_hips':
         f'{MOSAIC_BUILD}/gctreasury_mosaic_RGB_480-mean-212_residual_hips',
+    # Residual twin of the 770-480-212 composite, on F770W's grid, built from
+    # the residual mosaics (make_residual_mosaics.py).  It covers only the MIRI
+    # tiles that have residuals: 20 of the image composite's 64 as of the
+    # 2026-11-14 residual mosaics.  Within that area the NIRCam residuals add
+    # F480M and F212N under about 27% of the F770W pixels (measured on the
+    # Norder9 tiles on 2026-12-01; 48% for the image composite), so most of
+    # the layer shows F770W alone; its obs_title says only that F770W covers
+    # part of the field (jwst_scripts jwst_rgb/hips_naming.py).  It stayed
+    # unregistered while only five MIRI tiles had residuals and that overlap
+    # was 6%.  The maintainer approved registering it on 2026-12-01.
+    'gctreasury_mosaic_RGB_770-480-212_residual_hips':
+        f'{MOSAIC_BUILD}/gctreasury_mosaic_RGB_770-480-212_residual_hips',
     # The CMZ overview coadds are rebuilt IN PLACE in the docroot by
     # `rebuild_jwst_cmz_hips.py`, so for these the docroot is the build
     # location and the local step is a no-op by construction: `needs_publish`
