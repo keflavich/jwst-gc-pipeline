@@ -144,7 +144,8 @@ LAYERS = {
     # 2026-11-14 residual mosaics.  Within that area the NIRCam residuals add
     # F480M and F212N under about 27% of the F770W pixels (measured on the
     # Norder9 tiles on 2026-12-01; 48% for the image composite), so most of
-    # the layer shows F770W alone.  Its obs_title says so.  It stayed
+    # the layer shows F770W alone; its obs_title says only that F770W covers
+    # part of the field (jwst_scripts jwst_rgb/hips_naming.py).  It stayed
     # unregistered while only five MIRI tiles had residuals and that overlap
     # was 6%.  The maintainer approved registering it on 2026-12-01.
     'gctreasury_mosaic_RGB_770-480-212_residual_hips':
