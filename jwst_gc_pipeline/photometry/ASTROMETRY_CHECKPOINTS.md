@@ -1297,6 +1297,18 @@ Set an override to record a decision you have already justified by other
 means. A red gate stays red: the override is the record, not the justification (same policy as
 `ALLOW_REGISTRATION_FAIL`).
 
+### Inherited bulk terms at the release gate
+
+A band that inherits its bulk (`alignment_config.InheritedBulk`; 10678 MIRI
+F770W from F212N) is still measured against the reference catalog at m2. The
+checkpoint writes that bulk term into the record and then drops it
+(`cataloging._drop_inherited_bulk_corrections`), so no later run clears it.
+`check_astrometry_checkpoints.py` lists such a MIRI term and does not refuse
+while it is under `INHERITED_BULK_CAP_MAS` = 20 mas. At 20 mas or more, or with
+an unreadable size, it refuses like any other unapplied correction; the remedy is
+to check the inheritance, not to write a table row. Per-exposure corrections
+are not affected.
+
 ## Merge-time registration onto the m2 consensus (m3+ merges)
 
 m2 measures every exposure x detector catalog against its (visit, filter)

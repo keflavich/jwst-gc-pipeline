@@ -1148,3 +1148,71 @@ def test_a_legacy_record_with_unparseable_context_is_always_graded(
         _dated(tmp_path, f'checkpoint_m7_crossfilter_{mod}_o002_latest.json',
                True, '2026-10-30T00:00:00Z')
     assert gate.main(['--field', 'fld']) == 1
+
+
+# --------------------------------------------------------------------------
+# Inherited bulk terms (10678 MIRI, issue #1402): dropped by the run on
+# purpose, so listed rather than refused while small.
+
+def _inherited(dra, ddec, **kw):
+    kw.setdefault('visit', 'jw10678066001')
+    kw.setdefault('filtername', 'F770W')
+    kw.setdefault('exposure', None)
+    kw.setdefault('module', None)
+    return _corr(dra, ddec, source='m2 consensus->reference', **kw)
+
+
+def _miri_field(tmp_path, corrections, floor_mas=4.0):
+    _m2(tmp_path, 'checkpoint_m2_F770W_o066_latest.json', '2026-09-27T19:05:37Z',
+        corrections, floor_mas=floor_mas)
+    _dated(tmp_path, 'checkpoint_m3_F770W_o066_latest.json', True,
+           '2026-09-28T00:00:00Z')
+
+
+def test_a_small_inherited_bulk_term_is_listed_and_does_not_refuse(
+        gate, tmp_path, capsys):
+    _miri_field(tmp_path, [_inherited(-10.4, 5.1)])
+    assert gate.main(['--field', 'fld']) == 0
+    out = capsys.readouterr().out
+    assert 'INHERITED BULK NOT APPLIED m2/F770W/o066' in out, out
+    assert '11.6 mas on-sky' in out, out
+    assert 'CORRECTIONS NEVER APPLIED' not in out, out
+
+
+@pytest.mark.parametrize('dra, ddec', [(20.0, 0.0), (-40.0, 12.0)])
+def test_an_inherited_bulk_term_at_or_above_the_cap_refuses(
+        gate, tmp_path, capsys, dra, ddec):
+    _miri_field(tmp_path, [_inherited(dra, ddec)])
+    assert gate.main(['--field', 'fld']) == 1
+    out = capsys.readouterr().out
+    assert 'CORRECTIONS NEVER APPLIED' in out, out
+    assert 'a table row is not the remedy' in out, out
+    assert 'INHERITED BULK NOT APPLIED' not in out, out
+
+
+@pytest.mark.parametrize('kw', [
+    dict(visit='jw02221001001'),                     # program without inheritance
+    dict(filtername='F212N'),                        # NIRCam band of 10678
+    dict(visit='not-a-visit-id'),
+    dict(exposure=5, module='mirimage'),             # per-exposure term
+])
+def test_other_corrections_under_the_cap_still_refuse(gate, tmp_path, kw):
+    _miri_field(tmp_path, [_inherited(-10.4, 5.1, **kw)])
+    assert gate.main(['--field', 'fld']) == 1
+
+
+def test_an_unreadable_inherited_bulk_term_refuses(gate, tmp_path):
+    _miri_field(tmp_path, [_inherited(None, 5.1)])
+    assert gate.main(['--field', 'fld']) == 1
+
+
+def test_a_tolerated_term_does_not_hide_a_per_exposure_one(gate, tmp_path,
+                                                           capsys):
+    _miri_field(tmp_path, [
+        _inherited(-10.4, 5.1),
+        _corr(4.5, 0.0, visit='jw10678066001', filtername='F770W',
+              module='mirimage', exposure=5)])
+    assert gate.main(['--field', 'fld']) == 1
+    out = capsys.readouterr().out
+    assert '1 correction(s) at or above' in out, out
+    assert 'INHERITED BULK NOT APPLIED' in out, out

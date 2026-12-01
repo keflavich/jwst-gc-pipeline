@@ -17,6 +17,13 @@ against the m2 freeze and finding it unmoved, which is true and beside the
 point, because the freeze is the misaligned thing.  Reading only the frozen
 records, this gate called that field clean.
 
+One kind of m2 correction is not a demand: the bulk consensus->reference term of
+a MIRI band whose bulk is inherited from another band
+(``alignment_config.InheritedBulk``).  The checkpoint drops it by design, so it
+stays in the record forever.  It is listed, and does not refuse while it is
+smaller than ``INHERITED_BULK_CAP_MAS``.  At or above that size it refuses like
+any other correction, as do that band's per-exposure corrections.
+
 Why the stop moved.  m3 and later cannot CHANGE the astrometry -- the solution
 is frozen, which is what makes a shift there a defect -- so the check is a
 measurement wired up as a control.  Raising inside the stage discarded every
@@ -60,10 +67,13 @@ import re
 import sys
 
 from jwst_gc_pipeline.photometry.astrometry_checkpoint import (
-    REFERENCE_TIE_SOURCE_SUFFIX, parse_record_name, prefer_tokenised)
+    REFERENCE_TIE_SOURCE_SUFFIX, _is_bulk_correction, parse_record_name,
+    prefer_tokenised)
+from jwst_gc_pipeline.photometry.naming import MIRI_FILTERS
 from jwst_gc_pipeline.photometry.visit_consensus import (
     REGION_SMALL_BULK_MAX_FLAGGED_FRACTION, REGION_SMALL_BULK_SIGMA_TOL_MAS,
     REGION_SMALL_BULK_WORST_SIG_CAP_MAS)
+from jwst_gc_pipeline.reduction.alignment_config import inherited_bulk
 
 BASE = os.environ.get("GC_BASEPATH_OVERRIDE",
                       os.environ.get("JWST_BASE", "/orange/adamginsburg/jwst"))
@@ -76,6 +86,13 @@ BASE = os.environ.get("GC_BASEPATH_OVERRIDE",
 #: and their ``corrections`` (``_unapplied_correcting``, which refuses a field
 #: whose chain went on without applying them).
 CORRECTING_STAGES = ("m1", "m2", "m12")
+
+#: On-sky size (mas) below which an inherited-bulk term that the run dropped by
+#: design is reported without refusing the field (issue #1402).
+INHERITED_BULK_CAP_MAS = 20.0
+
+#: ``jw<5-digit program><3-digit observation><3-digit visit>``
+_VISIT_ID_RE = re.compile(r"^jw(?P<proposal>\d{5})(?P<obs>\d{3})\d{3}$")
 
 
 def _stage_index(stage):
@@ -203,6 +220,29 @@ def _magnitude(corr):
     return None if dra is None or ddec is None else math.hypot(dra, ddec)
 
 
+def _is_inherited_bulk(corr):
+    """True for a bulk consensus->reference term of a MIRI band that inherits
+    its bulk, which ``cataloging._drop_inherited_bulk_corrections`` never
+    applies.  Anything that cannot be identified answers False."""
+    visit = _VISIT_ID_RE.match(str(corr.get("visit") or ""))
+    if (visit is None or not _is_bulk_correction(corr)
+            or str(corr.get("filtername") or "").lower() not in MIRI_FILTERS):
+        return False
+    return inherited_bulk(visit["proposal"].lstrip("0"), visit["obs"],
+                          "mirimage") is not None
+
+
+def _tolerated_inherited_bulk(rec):
+    """The inherited-bulk terms of ``rec`` that are under the cap."""
+    out = []
+    for corr in rec.get("corrections") or []:
+        mag = _magnitude(corr)
+        if (mag is not None and mag < INHERITED_BULK_CAP_MAS
+                and _is_inherited_bulk(corr)):
+            out.append(corr)
+    return out
+
+
 def _actionable_corrections(rec):
     """The corrections in an m2 record that the run was obliged to APPLY.
 
@@ -223,11 +263,17 @@ def _actionable_corrections(rec):
     A record with no ``tolerances`` block predates the floor being written down,
     and 0.0 -- every correction actionable -- is the reading that does not
     invent a floor the run may never have had.
+
+    The exception is ``_tolerated_inherited_bulk``: the run never applies an
+    inherited-bulk term, so one under the cap is not a demand.
     """
     floor = _as_float((rec.get("tolerances") or {}).get("correction_floor_mas"))
     floor = 0.0 if floor is None else floor
+    tolerated = _tolerated_inherited_bulk(rec)
     out = []
     for corr in rec.get("corrections") or []:
+        if corr in tolerated:
+            continue
         mag = _magnitude(corr)
         if (REFERENCE_TIE_SOURCE_SUFFIX in str(corr.get("source", ""))
                 or mag is None or mag >= floor):
@@ -632,6 +678,9 @@ def main(argv=None):
                 region_clean_notes.append((path, info, rec, visit, detail))
             else:
                 region_unverified.append((path, info, rec, visit, status, detail))
+    inherited_notes = [(path, info, rec, corr)
+                       for path, info, rec in _region_records
+                       for corr in _tolerated_inherited_bulk(rec)]
 
     n_frozen = len(current) + len(stale)
     # Summary FIRST.  It goes to stdout and the verdict goes to stderr, so on a
@@ -642,6 +691,9 @@ def main(argv=None):
           + (f", {len(answered)} answered by a later stage" if answered else "")
           + (f", {len(unapplied)} m2 record(s) with corrections nothing applied"
              if unapplied else "")
+          + (f", {len(inherited_notes)} inherited-bulk term(s) under "
+             f"{INHERITED_BULK_CAP_MAS:g} mas not applied by design"
+             if inherited_notes else "")
           + (f", {len(region_demoted_verified)} region-map demotion(s) "
              f"verified" if region_demoted_verified else "")
           + (f", {len(region_clean_notes)} region-map geometry note(s)"
@@ -649,6 +701,15 @@ def main(argv=None):
           + (f", {len(region_unverified)} region-map demotion(s) UNVERIFIED"
              if region_unverified else ""))
     sys.stdout.flush()
+    for path, info, rec, corr in inherited_notes:
+        print(f"INHERITED BULK NOT APPLIED {_who(info)} visit "
+              f"{corr.get('visit')}  ({os.path.basename(path)}, "
+              f"{rec.get('date')}): ({corr.get('dra_onsky_mas'):+.1f}, "
+              f"{corr.get('ddec_onsky_mas'):+.1f}) mas, "
+              f"{_magnitude(corr):.1f} mas on-sky against the reference "
+              f"catalog.  This band inherits its bulk, so the run does not "
+              f"apply the term; under the {INHERITED_BULK_CAP_MAS:g} mas cap "
+              f"it does not block.")
     for path, info, rec, visit, detail in region_demoted_verified:
         print(f"REGION MAP DEMOTED (verified) {_who(info)} visit {visit}  "
               f"({os.path.basename(path)}, {rec.get('date')}): {detail} -- "
@@ -753,6 +814,13 @@ def main(argv=None):
                   f"{corr.get('exposure')} {corr.get('module')} "
                   f"({corr.get('dra_onsky_mas')}, {corr.get('ddec_onsky_mas')}) "
                   f"mas [{corr.get('source')}]")
+        large = [c for c in corrections if _is_inherited_bulk(c)]
+        if large:
+            print(f"    {len(large)} of these are inherited-bulk term(s) at or "
+                  f"above the {INHERITED_BULK_CAP_MAS:g} mas cap (or "
+                  f"unreadable).  The run never applies them, so a table row "
+                  f"is not the remedy: check the donor band's row, the fixed "
+                  f"differential, and the field roll on these frames.")
     if not failed and not current:
         # rc 3 covers two states and the remedy is the same for both, but they
         # are different situations for whoever picks the field up, so they get
