@@ -35,7 +35,8 @@ Products
   cloudef 2092 o002) gets the best single similarity to the per-pixel
   catalog model; the residual is measured and stored (``ROLLIRES``) and the
   write is refused above ``--i2d-tol-mas``.  A mosaic resampled from frames
-  that were already rolled is reported ``born-rolled`` and left alone
+  that were already rolled is reported ``born-rolled`` and left alone, and one
+  whose frames cannot say which it is, is refused
   (:func:`built_from_rolled_frames`).
 
 MIRI imager
@@ -71,7 +72,8 @@ whose locked offsets table predates the roll
 ``locked-table`` and left unrolled, as ``fix_alignment`` leaves it.  The
 original WCS cards are kept in a header-only ``ROLLWBAK`` extension and the
 original GWCS under ``meta.roll_backup_wcs``; :func:`restore_product`
-reverts exactly.  Writes go to a temporary file in the same directory and
+reverts the WCS exactly and records ``ROLLWAS`` (first roll since undone) and
+``ROLLUNDO`` (last restore) for the double-roll check.  Writes go to a temporary file in the same directory and
 ``os.replace`` it over the original, so a crash leaves the original intact.
 Symlinks are refused.
 
@@ -599,9 +601,12 @@ def built_from_rolled_frames(fn):
 
     Returns False when there is no input list or no input carries a roll.
     Raises ``ImageRollError`` when the answer cannot be told (no listed input
-    is beside the mosaic, or no input date is recorded), when the inputs
-    disagree, or when the reducer rolled an input after it was resampled (the
-    mosaic is older than its frames).
+    is beside the mosaic; no input date is recorded; an input was restored and
+    the mosaic was resampled between that input's first roll and its restore;
+    an input records a roll without its date and was saved again since), when
+    the inputs disagree, when the reducer rolled an input after it was
+    resampled (the mosaic is older than its frames), or when an unrolled input
+    inherited its shift (``ALIGNINH``), which no roll applied now can correct.
     """
     with fits.open(fn) as hdul:
         if 'HDRTAB' not in hdul or 'FILENAME' not in hdul['HDRTAB'].columns.names:
@@ -620,21 +625,50 @@ def built_from_rolled_frames(fn):
     born, other = [], []
     for path, resampled in present:
         with fits.open(path) as hdul:
+            saved = str(hdul[0].header.get('DATE', ''))
             h = hdul['SCI' if 'SCI' in hdul else 0].header
-        if not h.get(MARKER):
-            other.append(path)
-            continue
         name = os.path.basename(path)
+        first, undone = h.get('ROLLWAS'), h.get('ROLLUNDO')
         rolled, redone = h.get('ROLLDATE'), h.get('ROLLDDAT')
-        if (rolled or redone) and not resampled.strip():
+        marked = bool(h.get(MARKER))
+        if (first or (marked and (rolled or redone))) and not resampled.strip():
             raise ImageRollError(
                 f"{fn}: HDRTAB records no DATE for the rolled input {name}, so "
                 f"whether it was resampled from rolled frames cannot be told")
+        # a restore saves the frame seconds before ROLLUNDO, as a roll does
+        if (first and undone
+                and _seconds_after(resampled, first) >= -ROLL_STAMP_SLACK_S
+                and _seconds_after(resampled, undone) < -ROLL_STAMP_SLACK_S):
+            raise ImageRollError(
+                f"{fn}: its input {name} was rolled ({first}) and restored "
+                f"({undone}), and the mosaic was resampled in between "
+                f"({resampled}), so whether it holds the roll cannot be told; "
+                f"rebuild the mosaic")
+        if not marked:
+            donor = str(h.get('ALIGNINH', 'none'))
+            if donor != 'none':
+                raise ImageRollError(
+                    f"{fn}: its input {name} inherited its bulk shift from "
+                    f"{donor} and carries no {MARKER}; re-create the frames from "
+                    f"_cal and rebuild the mosaic")
+            other.append(path)
+            continue
         if redone and _seconds_after(resampled, redone) < -ROLL_STAMP_SLACK_S:
             raise ImageRollError(
                 f"{fn}: its input {name} was re-rolled ({redone}) after being "
                 f"resampled ({resampled}); rebuild the mosaic")
-        if rolled is None or _seconds_after(resampled, rolled) >= -ROLL_STAMP_SLACK_S:
+        if rolled is None:
+            # without a roll date, only a frame re-rolled before the resample, or
+            # untouched since it, is known to have been rolled then
+            if not (resampled.strip() and (redone or (
+                    saved and abs(_seconds_after(resampled, saved))
+                    <= ROLL_STAMP_SLACK_S))):
+                raise ImageRollError(
+                    f"{fn}: its input {name} records no ROLLDATE and was saved "
+                    f"again after being resampled, so whether it was rolled then "
+                    f"cannot be told; rebuild the mosaic")
+            born.append(path)
+        elif _seconds_after(resampled, rolled) >= -ROLL_STAMP_SLACK_S:
             born.append(path)
         elif h.get('ROLLMODE') == MODE:
             other.append(path)
@@ -813,6 +847,11 @@ def restore_product(fn):
             for k in _ROLL_KEYS:
                 if k in h:
                     del h[k]
+            first = h.get('ROLLWAS') or sci.get('ROLLDATE')
+            if first:
+                h['ROLLWAS'] = (first, 'UTC of the first roll since undone')
+            h['ROLLUNDO'] = (time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                             'UTC of the last roll restore')
             if fname_card is not None:
                 hl[0].header['FILENAME'] = fname_card
             keep = fits.HDUList([x for x in hl if x.name != BACKUP_EXT])
@@ -962,7 +1001,7 @@ def main(argv=None):
             c[0] += 1
             c[1] += rec['size_gb']
             manifest['files'].append(rec)
-            if st in ('rotated', 'restored', 'refused') or (st == 'dry-run'):
+            if st in ('rotated', 'restored', 'refused', 'born-rolled', 'dry-run'):
                 print(f"  {st:9s} {os.path.basename(p)} "
                       + ' '.join(f"{k}={rec[k]:.3f}" for k in ('verify_mas', 'max_mas',
                                                                 'gwcs_max_mas', 'seconds')
