@@ -314,6 +314,18 @@ def test_roll_translation_does_not_change_when_the_pivot_was_taken_shifted():
         pytest.approx(roll_translation_arcsec(_roll_cards()), abs=1e-6)
 
 
+def test_roll_translation_across_the_ra_wrap():
+    """A frame at RA ~360 whose roll carries it past RA 0 moves by arcseconds,
+    not by 360 degrees."""
+    def cards(ra, roll):
+        return dict(_roll_cards(roll=roll), RA_REF=ra, ROLLPVRA=ra)
+    dra, ddec = roll_translation_arcsec(cards(359.99999, -_ROLL))
+    ref_dra, ref_ddec = roll_translation_arcsec(cards(_REF[0], -_ROLL))
+    assert dra == pytest.approx(ref_dra, rel=1e-3)
+    assert ddec == pytest.approx(ref_ddec, abs=1e-6)
+    assert 0 < dra < 1
+
+
 @pytest.mark.parametrize('cards', [{}, {'ROLLCORR': True, 'ROLLARC': 0.0}])
 def test_roll_translation_is_zero_without_a_roll(cards):
     assert roll_translation_arcsec(cards) == (0.0, 0.0)

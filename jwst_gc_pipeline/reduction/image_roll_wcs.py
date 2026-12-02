@@ -72,10 +72,11 @@ whose locked offsets table predates the roll
 ``locked-table`` and left unrolled, as ``fix_alignment`` leaves it.  The
 original WCS cards are kept in a header-only ``ROLLWBAK`` extension and the
 original GWCS under ``meta.roll_backup_wcs``; :func:`restore_product`
-reverts the WCS exactly and records ``ROLLWAS`` (first roll since undone) and
-``ROLLUNDO`` (last restore) for the double-roll check.  Writes go to a temporary file in the same directory and
-``os.replace`` it over the original, so a crash leaves the original intact.
-Symlinks are refused.
+reverts the WCS exactly and records ``ROLLWAS`` (first roll recorded, kept
+across undo/re-roll cycles) and ``ROLLUNDO`` (last restore) for the double-roll
+check.  Writes go to a temporary file in the same directory and ``os.replace``
+it over the original, so a crash leaves the original intact.  Symlinks are
+refused.
 
 Interaction with the rest of the pipeline
 -----------------------------------------
@@ -849,7 +850,7 @@ def restore_product(fn):
                     del h[k]
             first = h.get('ROLLWAS') or sci.get('ROLLDATE')
             if first:
-                h['ROLLWAS'] = (first, 'UTC of the first roll since undone')
+                h['ROLLWAS'] = (first, 'UTC of the first roll recorded')
             h['ROLLUNDO'] = (time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
                              'UTC of the last roll restore')
             if fname_card is not None:
