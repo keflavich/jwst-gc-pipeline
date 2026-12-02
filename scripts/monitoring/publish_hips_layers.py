@@ -133,8 +133,9 @@ LAYERS = {
     'jwst_gc_treasury_f480m_peppar_residual_hips':
         f'{BUILD_ROOT}/jwst_gc_treasury_f480m_peppar_residual_hips',
     # PEPPAR v3.0 twins of the two layers above (PEPPAR's NaN-blanking fix, rerun on
-    # every tile; data-qa combine_peppar_residuals.py --peppar-version v3 --restore-sky),
-    # on the jicama zero point.  Diagnostic; same maintainer OK as the layers above.
+    # every tile; data-qa combine_peppar_residuals.py --peppar-version v3 --restore-sky,
+    # JWST-GC/data-qa#385), on the jicama zero point.  Diagnostic; same maintainer OK
+    # as the layers above.
     'jwst_gc_treasury_f212n_peppar3_residual_hips':
         f'{BUILD_ROOT}/jwst_gc_treasury_f212n_peppar3_residual_hips',
     'jwst_gc_treasury_f480m_peppar3_residual_hips':
