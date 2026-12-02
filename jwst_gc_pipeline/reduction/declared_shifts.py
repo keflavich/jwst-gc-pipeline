@@ -2,11 +2,10 @@
 
 A per-exposure row of an offsets table is mas-scale jitter, so
 ``photometry.astrometry_checkpoint`` refuses one past
-``MAX_CORRECTION_ARCSEC``.  A visit that re-acquired its guide star part-way
-through has exposures that really are arcseconds apart (gc-treasury o113 F770W
-exposures 4-6).  Such a shift is declared in
-``declared_exposure_shifts.csv`` next to this module, where it is reviewed like
-code.  A consensus-table write then accepts a value past the ceiling for that
+``MAX_CORRECTION_ARCSEC``.  A visit can have exposures that really are
+arcseconds apart (gc-treasury o113 F770W exposures 4-6, flagged UNSUCCESSFUL).
+Such a shift is declared in ``declared_exposure_shifts.csv`` next to this
+module, where it is reviewed like code.  A consensus-table write then accepts a value past the ceiling for that
 exact exposure when it is within :data:`TOLERANCE_ARCSEC` of the declared shift
 on each axis.  A doubled, sign-flipped or undeclared shift is still refused.
 

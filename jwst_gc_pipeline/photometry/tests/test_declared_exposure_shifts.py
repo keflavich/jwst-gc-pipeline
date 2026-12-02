@@ -1,6 +1,6 @@
 """Declared large per-exposure shifts and the consensus table's ceiling (#1402).
 
-A visit that re-acquired its guide star has exposures arcseconds apart.  Written
+A visit can have exposures arcseconds apart (o113 F770W 4-6).  Written
 without a declaration, one such row makes every later write to the shared table
 fail.  A declaration admits exactly that exposure at that value.
 """
