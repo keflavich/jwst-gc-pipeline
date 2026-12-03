@@ -67,6 +67,7 @@ from jwst_gc_pipeline.photometry.satstar_wcs_refresh import (
     satstar_frame_state_signature)
 from jwst_gc_pipeline.photometry.satstar_columns import finalize_satstar_columns
 from jwst_gc_pipeline.photometry import satstar_dao_restore
+from jwst_gc_pipeline.photometry import satstar_snowball_veto
 from jwst_gc_pipeline.photometry.satstar_zf_status import (
     satstar_zf_status, satstar_zf_summary, zf_fit_fraction)
 from jwst_gc_pipeline.photometry.satstar_phase_selection import (
@@ -5410,6 +5411,29 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
             idx_cat = idx_cat[_keep1]
             idx_sat = idx_sat[_keep1]
 
+    # SNOWBALL VETO (opt-in, SATSTAR_SNOWBALL_VETO_FRAC; satstar_snowball_veto):
+    # a single-exposure satstar row that the other exposures of the band do
+    # not see (a cosmic-ray snowball) overwrites nothing and is not appended,
+    # so the daophot row it was paired with keeps its own photometry and goes
+    # through the m7 vetting as a daophot row.  The pairing above ran with the
+    # vetoed rows present, so every other row pairs as without the switch.
+    _snow_sat = np.array([], dtype=int)
+    _snow_cat = np.array([], dtype=int)
+    _snow, _snow_summary = satstar_snowball_veto.veto_mask(
+        satstar_cat, filtername, basepath, target=target,
+        proposal_id=proposal_id, field=field, phase=phase,
+        frame_variants=frame_variants)
+    if _snow is not None:
+        _paired = (_snow[idx_sat] if len(idx_sat)
+                   else np.zeros(0, dtype=bool))
+        _snow_cat = idx_cat[_paired]
+        _snow_sat = np.nonzero(_snow)[0]
+        idx_cat = idx_cat[~_paired]
+        idx_sat = idx_sat[~_paired]
+        print(satstar_snowball_veto.format_summary(
+            filtername, _snow_summary, len(_snow_cat),
+            len(_snow_sat) - len(_snow_cat)), flush=True)
+
     # FAINT-REPLACEMENT GUARD (2026-07-10): a satstar flux must EXCEED the
     # daophot flux it overwrites.  A truly saturated core CLIPS the daophot
     # flux low, so satstar >= daophot always holds for a genuine saturated
@@ -5438,11 +5462,14 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
             _vetoed_cat = idx_cat[_fainter]
             idx_cat = idx_cat[~_fainter]
             idx_sat = idx_sat[~_fainter]
+    # a snowball-vetoed satstar is left out of the add list like a
+    # faint-guarded one (its daophot row, if any, stays as it is)
+    _vetoed_sat = np.concatenate([_vetoed_sat, _snow_sat]).astype(int)
 
     # rows that lost their satstar to a nearer row whose replacement goes
     # ahead: duplicates of that row, removed after every index-based write
     _dup_rows = np.setdiff1d(_lost_cat[np.isin(_lost_sat, idx_sat)],
-                             np.concatenate([idx_cat, _vetoed_cat]))
+                             np.concatenate([idx_cat, _vetoed_cat, _snow_cat]))
 
     replaced_sat = np.zeros(len(cat), dtype='bool')
     replaced_sat[idx_cat] = True
