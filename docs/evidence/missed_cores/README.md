@@ -10,9 +10,9 @@ The footprint mask of the e7 recipe (PR #1396) hides residual events of the four
 - **Upper bounds of the candidate fixes.** Fixes A to C could clear at most 79 of the 149 events (53.0 %), and A to D at most 82 (55.0 %). These are bounds from event lists, a one-frame proxy and one-frame replays; the study rendered no fix. The 37 edge events stay with the edge band of the mask. The 22 unexplained events are 3.1 % of the 711 hidden events of the e7 run.
 - **Tests made after the study, on 2026-12-02 and 2026-12-03.**
   - Fix A, rendered on o130 and o118 F212N, leaves the K = 4 masked residual unchanged and removes the snowball dips of the data i2d: at N = 5 the median dip at the 40 S1 events of the two tiles falls from 109 to 3 MJy/sr. N = 5 goes into the F212N recipe (section "Fix A render").
-  - The 9 accepted satstar rows beside snowball-like components are all fits to snowballs. One of them, row 6, replaced the DAO row of a real star, which production lacks as well. The chosen veto is rule (a) at 5 % in both bands with a restore of the replaced DAO row; its code has no result yet (section "Vetting of the snowball-like satstar rows").
-  - Of the 16 NO_ROW_NEAR_HOST events, 10 are classed STAR, 1 PSF_STRUCTURE and 5 UNCLEAR. All of them lie inside the K = 4 mask, so the STAR events are missed stars that the mask hides. A seed pass at residual peaks near satstar hosts is to be tested on o105 (section "Completeness inside the K = 4 mask").
-  - The tests of fix B and fix C are still running.
+  - The 9 accepted satstar rows beside snowball-like components are all fits to snowballs. One of them, row 6, replaced the DAO row of a real star, which production lacks as well. The veto of rule (a) at 5 % with a restore of the replaced DAO row ran on the four tiles: it removes 289 F212N and 12 F480M rows, among them the 9, restores 81 F212N and 7 F480M DAO rows, the star of row 6 among them, and adds no leftover or crater to the unmasked renders. The recipe sets it at 0.05, with the code default off (sections "Vetting of the snowball-like satstar rows" and "Snowball veto run").
+  - Of the 16 NO_ROW_NEAR_HOST events, 10 are classed STAR, 1 PSF_STRUCTURE and 5 UNCLEAR. All of them lie inside the K = 4 mask, so the STAR events are missed stars that the mask hides. A seed pass at residual peaks near satstar hosts is draft PR #1412, and its results are pending (section "Completeness inside the K = 4 mask").
+  - On o105, fix C clears its 10 targets and fix B its 5 targets and 1 unexplained event in the unmasked render. An independent visit confirms the rows that fix C adds near saturated hosts at 0.24 ± 0.03, against 0.84 ± 0.03 for the rows that the exemption already keeps. Fix B adds 104 F212N and 8 F480M rows of unmeasured purity and 3 new craters. Both stay opt-in switches, off by default (section "Fix B and fix C on o105").
 
 ## Terms
 
@@ -335,7 +335,7 @@ A class is unexplained when it states what the catalogue chain shows at the even
 
 **HOST_CORE_RESIDUAL.** The event lies 0.09 to 1.63 r_sat from an accepted satstar host row, at or beside its core. The host row is in the catalogue, and the residual remains; the cause was not diagnosed.
 
-**ROW_LOST_AFTER_PERFRAME_DAO.** The event has a seed row and a per-frame DAO row and no m7 raw row, and a SATURATED core of the event has an accepted satstar row; the host row lies 1.10 to 1.56 r_sat from the event. The step between the per-frame fit and the m7 raw catalogue that drops the row was not traced.
+**ROW_LOST_AFTER_PERFRAME_DAO.** The event has a seed row and a per-frame DAO row and no m7 raw row, and a SATURATED core of the event has an accepted satstar row; the host row lies 1.10 to 1.56 r_sat from the event. The study did not trace the step between the per-frame fit and the m7 raw catalogue that drops the row. After the study, fix B and the snowball veto each clear o105 F212N (8509, 3543), and the fix B run places its loss at the second pass of replace_saturated in the merge; the vetting places the loss of o130 F212N (5817, 3135) in the merge as well.
 
 | set | tile | band | mosaic pixel | class | value | data peak | model peak | NaN at peak | host flux | host sep over r_sat | note |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -384,7 +384,7 @@ One of them bears on the vetting of the section "Vetting of the snowball-like sa
 
 ## Candidate fixes
 
-An upper bound counts an event as cleared when the fix repairs the stage at which the event loses its row. The bounds come from the event lists, the proxy and the one-frame replays; the study made no render with any fix. The section "Fix A render" reports the render of fix A made after the study; fixes B to D have no render result. Bound D counts the rejected o130 star and its two neighbours.
+An upper bound counts an event as cleared when the fix repairs the stage at which the event loses its row. The bounds come from the event lists, the proxy and the one-frame replays; the study made no render with any fix. The sections "Fix A render" and "Fix B and fix C on o105" report the renders of fixes A to C made after the study; fix D has no render result. Bound D counts the rejected o130 star and its two neighbours.
 
 | fix | change | scope | upper bound | basis | side effects measured | side effects not measured |
 |---|---|---|---|---|---|---|
@@ -456,6 +456,51 @@ Fix A was written after the study as the opt-in switch NEGATIVE_PIXEL_MASK_SATUR
 
 **Decision of 2026-12-03.** N = 5 goes into the F212N recipe; the code default stays off. Fix A leaves the K = 4 masked residual of the e7 recipe as it is and changes the data i2d and the unmasked residual.
 
+## Fix B and fix C on o105
+
+Fixes B and C were tested on o105 after the study; `results/fix_b_c_test.md` holds the arms and all tables. Fix C is the opt-in switch M7_SEED_KEEP_SATURATED_HOST of draft PR #1407, run with a companion keep S/N of 45 in F212N and the keep off in F480M. Fix B sets SATSTAR_SECOND_PASS_NEIGHBOUR_FRAC_MIN to 0.05 and was run as finalize only. The arm CB runs both. All 60 o105 events of this study are features of e7nm that e7fin hides, so the clearing is judged on the unmasked renders.
+
+- **Fix C** clears 10 of its 10 targets, leftovers of 104 to 235 MJy/sr, and 0 other events. The unmasked F212N leftovers of 50 MJy/sr or more fall from 604 to 578, and the masked ones from 471 to 456; leftovers of 500 MJy/sr or more and craters of 200 MJy/sr or more do not change. The merged seed keeps 441 far companions against 51 in e7, and the F212N catalogue gains 80 rows without an e7 row within 1 px.
+- **Purity of the C rows.** An independent visit of the Brick confirms the population that the switch adds, rows near a saturated host at S/N 45 or more, at 0.24 ± 0.03 against local chance, n = 236. The rows that the exemption already keeps reach 0.84 ± 0.03 at S/N 40 or more and 0.76 ± 0.07 at S/N 50 or more. By this test about three in four of the rows that the switch adds are unconfirmed, although they absorb residual flux. The test is in another filter and field, and the completeness of the other visit next to a heavily saturated star was not measured, so the purity may be a lower bound.
+- **Fix B** clears the 5 B targets and 1 other event, the ROW_LOST_AFTER_PERFRAME_DAO leftover o105 F212N (8509, 3543). The unmasked F212N leftovers of 200 MJy/sr or more fall from 35 to 29, and the masked counts do not change. The guard is not band-scoped, and B adds 104 F212N and 8 F480M rows and 3 new craters, which the box rule misses. Of the 102 F212N rows that B keeps, 10 over-subtract in Bnm, with a mean residual of the 3 × 3 px below −50 MJy/sr, against 3 in e7nm. No other visit holds the B rows, so their purity is not measured.
+- **CB** adds the two results. It clears 16 of the 60 o105 events and leaves 571, 93 and 28 unmasked F212N leftovers of 50, 100 and 200 MJy/sr or more, against 604, 114 and 35 in e7nm.
+- **Residual rotation test.** In e7nm it passes 0.939 of the C seed rows without an e7 row that have an unsaturated host and 0.810 of those with a saturated host, and 0.921 and 0.917 of the cut rows of S/N 20 to 45 without an e7 row. The independent visit confirms unsaturated-host rows at 0.76 to 0.84 and saturated-host rows at 0.07 to 0.29. The rotation test therefore does not tell a companion from a host-PSF error without six-fold symmetry, and the purity above does not rest on it.
+
+| fix | mosaic (x, y) | event | ratio or S/N | e7nm | Bnm | Cnm | row in e7 | row in B | row in C |
+|---|---|---|---|---|---|---|---|---|---|
+| B | (3036, 1374) | 775 | ratio 0.159 | 775 (783) | 0 (12) | 775 (783) | - | 9460 at 0.8 px | - |
+| B | (9916, 1649) | 403 | ratio 0.073 | 403 (410) | 0 (31) | 403 (410) | - | 4423 at 0.3 px | - |
+| B | (3457, 2275) | 302 | ratio 0.158 | 301 (309) | 0 (59) | 301 (309) | - | 3907 at 0.8 px | - |
+| B | (5008, 2692) | 473 | ratio 0.150 | 473 (481) | 0 (39) | 473 (481) | - | 5557 at 0.4 px | - |
+| B | (7712, 3098) | 353 | ratio 0.111 | 353 (361) | 0 (39) | 353 (361) | - | 4204 at 0.4 px | - |
+| C | (8644, 356) | 104 | S/N 48.3, host unsaturated | 104 (112) | 104 (112) | 0 (89) | - | - | 1191 at 0.3 px |
+| C | (9051, 596) | 145 | S/N 60.5, host saturated | 145 (153) | 145 (153) | 0 (42) | - | - | 1651 at 0.2 px |
+| C | (10394, 1768) | 235 | S/N 70.4, host saturated | 235 (242) | 235 (242) | 0 (40) | - | - | 2528 at 0.2 px |
+| C | (7050, 1891) | 137 | S/N 64.1, host saturated | 137 (145) | 137 (145) | 0 (24) | - | - | 1606 at 0.2 px |
+| C | (6520, 2806) | 130 | S/N 54.5, host saturated | 130 (139) | 130 (139) | 0 (22) | - | - | 1341 at 0.2 px |
+| C | (8298, 3299) | 109 | S/N 45.5, host unsaturated | 109 (118) | 109 (118) | 0 (53) | - | - | 1205 at 0.2 px |
+| C | (5914, 3588) | 150 | S/N 57.2, host saturated | 150 (158) | 150 (158) | 0 (20) | - | - | 1677 at 0.4 px |
+| C | (5918, 3597) | 115 | S/N 54.1, host saturated | 115 (123) | 115 (123) | 0 (71) | - | - | 1479 at 0.5 px |
+| C | (3311, 4136) | 118 | S/N 52.4, host saturated | 118 (125) | 118 (125) | 0 (11) | - | - | 1321 at 0.3 px |
+| C | (2178, 4408) | 139 | S/N 58.6, host saturated | 139 (145) | 139 (145) | 0 (13) | - | - | 1572 at 0.2 px |
+
+| group | n | matched | field chance | purity, field chance | local chance | purity, local chance | PA m2 / m6 (isotropic) |
+|---|---|---|---|---|---|---|---|
+| unsaturated host, kept in e7, S/N ≥ 40 | 133 | 0.850 | 0.137 | 0.83 | 0.039 | 0.84 ± 0.03 | 0.07 / 0.05 (0.08) |
+| unsaturated host, kept in e7, S/N ≥ 50 | 43 | 0.767 | 0.099 | 0.74 | 0.023 | 0.76 ± 0.07 | 0.09 / 0.11 (0.14) |
+| saturated host, far, S/N ≥ 40 | 278 | 0.223 | 0.135 | 0.10 | 0.020 | 0.21 ± 0.03 | 0.24 / 0.16 (0.05) |
+| saturated host, far, S/N ≥ 45, what the switch adds | 236 | 0.250 | 0.135 | 0.13 | 0.018 | 0.24 ± 0.03 | 0.23 / 0.17 (0.06) |
+| saturated host, far, S/N 45 to 50 | 49 | 0.082 | 0.133 | −0.06 | 0.010 | 0.07 ± 0.04 | 0.48 / 0.34 (0.13) |
+| saturated host, far, S/N ≥ 50 | 187 | 0.294 | 0.135 | 0.18 | 0.020 | 0.28 ± 0.03 | 0.17 / 0.15 (0.07) |
+| saturated host, far, S/N ≥ 60 | 132 | 0.303 | 0.140 | 0.19 | 0.023 | 0.29 ± 0.04 | 0.11 / 0.13 (0.08) |
+| saturated host, far, S/N ≥ 80 | 64 | 0.359 | 0.145 | 0.25 | - | - | 0.15 / 0.29 (0.11) |
+| switch on at S/N 45, all hosts | 317 | 0.401 | 0.129 | 0.31 | - | - | 0.19 / 0.13 (0.05) |
+| cut: closer than 1.5 FWHM or saturated host | 7553 | 0.493 | 0.139 | 0.41 | 0.193 | 0.37 ± 0.01 | 0.05 / 0.04 (0.01) |
+| undominated, 1.5 to 2.5 FWHM from a saturated row | 55 | 0.818 | 0.132 | 0.79 | - | - | - |
+| control: rows that no brighter row dominates | 372882 | 0.955 | 0.139 | 0.95 | - | - | - |
+
+**Decisions of 2026-12-03.** Fix C stays an opt-in switch, off by default and outside the recipe, with no test of a higher S/N floor. The evidence README of PR #1377 now notes that a pass of the residual rotation test near bright stars is not evidence that a row is real. Fix B stays opt-in and is not adopted, with no further test.
+
 ## Vetting of the snowball-like satstar rows
 
 After the study, the 9 accepted satstar rows beside the snowball-like components of the k = 20 table were vetted on the opt arm; `results/snowball_row_vetting.md` holds the method and the tables. All of them are fits to snowballs: 9 rows are of class SNOWBALL, 0 of class STAR and 0 of class UNCLEAR. They share one signature:
@@ -508,7 +553,33 @@ This star is the event o130 F212N (5817, 3135) of the section "Unexplained event
 - Rule (c) removes 1724 F212N and 393 F480M rows of m7 vetted. Of the 1703 F212N rows that only rule (c) removes, 1595 have an F480M m7 vetted row with nmatch 2 or more within 0.06 arcsec, and their other covering frames show a median excess of 102.7 to 103.7 % of 0.1 × flux_fit per tile; these rows look like stars that saturated in one exposure.
 - Rule (a) also removes the 36 rows of class U, under which a real fainter star lies: 30 at 5 % and 6 more at 10 %. In 33 of them the satstar row replaced the DAO row of that star, with flux_fit 10 to 992 times the DAO flux. Removing such a row corrects the flux, and it loses the star unless the DAO row comes back.
 
-**Decision of 2026-12-03.** The veto is rule (a) at 5 % in both bands, together with a restore of the replaced DAO row when a row is vetoed. The code is being written; no result exists yet.
+**Decision of 2026-12-03.** The veto is rule (a) at 5 % in both bands, together with a restore of the replaced DAO row when a row is vetoed. The section "Snowball veto run" reports its run.
+
+## Snowball veto run
+
+The veto chosen on 2026-12-03 ran after the study on all four tiles at FRAC 0.05; `results/snowball_veto_run.md` holds the method and the tables. Draft PR #1410 holds the veto, the restore of the replaced DAO row, the restored-row test and the change to flag_near_saturated; draft PR #1411 holds the footprint mask that leaves the vetoed rows out.
+
+- **Rows.** The run vetoes 289 F212N and 12 F480M rows, among them every row that rule (a) at 5 % removes in the veto counts and all 9 vetted rows. It restores 81 F212N and 7 F480M DAO rows. Of the 30 class U rows at 5 %, 27 come back as DAO rows with their flux before the overwrite, and 26 of those are in m7 vetted; 28 of the 30 were absent from the m7 vetted table of e7. At o130 the DAO row of flux 1188.4 that row 6 had replaced comes back, with nmatch 1. One o138 F212N row that is not vetoed is lost to a regrouping of the in-field dedup.
+- **Unmasked renders.** The F212N leftovers of 50 MJy/sr or more fall on every tile, on o105 from 604 to 597, and F480M does not change. The run adds 0 leftovers and 0 craters, and the box scans find 0 regressions. It clears the ROW_LOST_AFTER_PERFRAME_DAO leftover o105 F212N (8509, 3543), whose box maximum falls from 234 to 42 MJy/sr, and the crater of depth 252 at o130 F212N (1971, 2061) beside vetted row 4, which falls to 6.
+- **Masked renders.** onfin equals e7fin, because its mask still reads the vetoed rows. With the mask of PR #1411 the F212N leftovers of 50 MJy/sr or more of the four tiles go from 841 to 842, and the freed area is 0.026 to 0.056 % of the finite F212N pixels. The added leftover, o105 F212N (9812, 2701) with a peak of 51 MJy/sr, is a faint unmodelled source 0.091 arcsec from an m7 star, also present in e7nm.
+- **Landing-frame model.** Of the 301 vetoed rows, 32 have an unmasked crater of 50 MJy/sr or more within 5 px. At 31 of them the landing exposure has a residual of −144 to −6248 MJy/sr: the per-frame satstar model of the landing exposure still subtracts the vetoed fit. The DQ_SAT dilation keeps these pixels NaN in the masked renders.
+- **flag_near_saturated.** Skipping the vetoed rows removes the flag from 1551 of 135947 flagged F212N rows and 31 of 5530 flagged F480M rows, and gives it to none.
+- **Restored-row test.** At FRAC 0.05 it drops 1 of the 89 new DAO rows that it reads, an o138 F480M row of flux 8.3. Its power is low: the threshold lies below the annulus sigma for 82 of the 89 rows.
+
+| tile | band | rows of (a) at 5 % in the counts, in m7 vetted | DAO overwrites among them | rows vetoed in the run | replaced rows gone from m7 | DAO rows restored | restored at an overwrite of the counts | new DAO rows in m7 raw, in m7 vetted |
+|---|---|---|---|---|---|---|---|---|
+| o105 | F212N | 69 (5) | 24 | 96 | 69 | 34 | 24 | 34 (25) |
+| o118 | F212N | 36 (5) | 9 | 41 | 36 | 9 | 9 | 9 (7) |
+| o130 | F212N | 49 (6) | 12 | 58 | 49 | 14 | 12 | 14 (11) |
+| o138 | F212N | 80 (3) | 16 | 94 | 81 | 24 | 16 | 25 (20) |
+| o105 | F480M | 5 (3) | 4 | 6 | 5 | 4 | 4 | 4 (4) |
+| o118 | F480M | 2 (1) | 0 | 2 | 2 | 0 | 0 | 0 (0) |
+| o130 | F480M | 3 (2) | 2 | 3 | 3 | 2 | 2 | 2 (2) |
+| o138 | F480M | 1 (1) | 1 | 1 | 1 | 1 | 1 | 1 (1) |
+| all | F212N | 234 (19) | 61 | 289 | 235 | 81 | 61 | 82 (63) |
+| all | F480M | 11 (7) | 7 | 12 | 11 | 7 | 7 | 7 (7) |
+
+**Decisions of 2026-12-03.** The recipe sets SATSTAR_SNOWBALL_VETO_FRAC = 0.05, and the code default stays off. The restored-row test stays at 5 %. The leftover at o105 F212N (9812, 2701) is accepted. A change that leaves the vetoed fits out of the per-frame model is running, with no result yet.
 
 ## Completeness inside the K = 4 mask
 
@@ -554,7 +625,7 @@ The count covers the events of this study alone: F212N leftovers on o105 and o13
 
 *Figure: per-frame e7nm residual of the 16 NO_ROW_NEAR_HOST events, one line per event, o105 first and then o138, each in order of mosaic y; one panel per covering frame, 17 × 17 detector px centred on the residual peak at the event. The colour scale is symmetric at 1.2 times the event peak, red positive and blue negative, with NaN in grey; the arrow points toward the host. Panel titles give the FWHM along the major and minor axes in px, the axis ratio q and rel, the angle of the major axis from the direction to the host in deg. Blank slots are covering frames without a stamp. The event is the red spot at the centre of every panel. At o105 (2204, 4146), the PSF_STRUCTURE event, red and blue lobes as strong as the event or stronger lie toward the host. At o105 (3232, 4128), exposures 2 and 6 show a large positive host residual where the other frames show a negative one; these two frames fit a different host row.*
 
-**Decisions of 2026-12-03.** The K = 4 mask stays the remover of the host misfit at o105 F212N (2204, 4146). A seed pass at residual peaks near satstar hosts is to be tested on o105 first, which holds 13 of the 16 events; no result exists yet.
+**Decisions of 2026-12-03.** The K = 4 mask stays the remover of the host misfit at o105 F212N (2204, 4146). A seed pass at residual peaks near satstar hosts is to be tested on o105 first, which holds 13 of the 16 events. It is draft PR #1412, and its results are pending.
 
 ## Limits
 
@@ -563,8 +634,10 @@ The count covers the events of this study alone: F212N leftovers on o105 and o13
 - The seed cut was re-evaluated on the m6 vetted rows; no seed was rebuilt and no per-frame fit was run with a changed rule.
 - The replays cover one frame of each star. Other frames, the merged catalogue and the render were not replayed.
 - The snowball reading of S1 rests on the DQ flags and SCI values of the landing frames. The ramps were not read, and other origins of negative SATURATED pixels were not tested.
-- The vetting covers the 9 rows of the k = 20 table. The veto counts apply the rules to measured rows; no veto ran in the pipeline, and no render was made with one. Row 6 is the only replaced star that was traced into production.
-- The PSF-structure test cannot use presence in each exposure, because the position angle is the same in every covering frame; its classes rest on the rotated residuals, the F480M residual, the shape and the catalogue rows. Only the F212N events on o105 and o138 were tested. D3 subtracts the F480M residual at the rotations, so a strong F480M host misfit lowers it: at o105 (3232, 4128) D3 is −43.7.
+- The vetting covers the 9 rows of the k = 20 table. Row 6 is the only replaced star that was traced into production.
+- The veto ran at FRAC 0.05 alone, as finalize on copies of the e7 trees with the change merged by hand. Its restored-row test has little power at that fraction. The per-frame satstar model still subtracts the vetoed fits in their landing exposures.
+- Fixes B and C were tested on o105 alone. The purity of the C rows comes from another field and filter, the Brick in F182M against F200W, and the completeness of the second visit next to a heavily saturated star was not measured. The purity of the B rows was not measured.
+- The PSF-structure test cannot use presence in each exposure, because the position angle is the same in every covering frame; its classes rest on the rotated residuals, the F480M residual, the shape and the catalogue rows. Only the F212N events on o105 and o138 were tested. D3 subtracts the F480M residual at the rotations, so a strong F480M host misfit lowers it: at o105 (3232, 4128) D3 is −43.7. D1 compares the residual with the same offset rotated about the host, as the residual rotation test of the section "Fix B and fix C on o105" does. That test passes 0.917 of the cut rows with a saturated host and 0.921 of those with an unsaturated host, while the independent visit confirms saturated-host rows at 0.07 to 0.29 and unsaturated-host rows at 0.76 to 0.84, so a rotation criterion by itself may not tell a star from a host-PSF error without six-fold symmetry; D1 asks for a ratio of 2 or more to the largest rotation, which is stricter than that test. Of the 10 STAR events, 8 also have F480M support, and 2 rest on D1 and the shape.
 - Fix A was rendered on two tiles in F212N, with the change merged by hand onto the code of the e7 run. The residual arms are scored against the production data i2d, which holds the snowball dips, so the residual over data values above 2 are inflated by the dips. o105, o138 and F480M were not rendered.
 - The edge classes use dE of 12 mosaic px or less, wider than the edge band of 8 px. The component of e7fin that hides o105 F212N (23, 17) was not identified.
 - The 3 edge events with a seed row and a per-frame DAO row and no m7 raw row, the ROW_LOST_AT_VETTING event and the 2 ROW_LOST_AFTER_PERFRAME_DAO events were not traced through the merge and vetting code.
@@ -576,11 +649,11 @@ The count covers the events of this study alone: F212N leftovers on o105 and o13
 
 The follow-up of the study, as decided on 2026-12-02 and 2026-12-03, with its status.
 
-- **Fix A.** Rendered on o130 and o118, which hold 40 of the 57 S1 events (section "Fix A render"). Decision of 2026-12-03: N = 5 in the F212N recipe.
-- **Fix B.** Test of the guard window with MIN 0.05 on o105, which holds 5 of the 9 events of its bound. The runs are still going, and no result is in this folder.
-- **Fix C.** Test of the seed-companion keep exemption for a saturated dominating source on o105, which holds 10 of the 13 F212N events of its bound. The runs are still going, and no result is in this folder.
-- **Snowball veto.** The vetting and the counts are done (section "Vetting of the snowball-like satstar rows"). Decision of 2026-12-03: rule (a) at 5 % in both bands, with a restore of the replaced DAO row; the code is being written, and no result exists yet.
-- **Missed stars inside the K = 4 mask.** The PSF-structure test is done (section "Completeness inside the K = 4 mask"). Decisions of 2026-12-03: the K = 4 mask stays the remover of the host misfit at o105 F212N (2204, 4146), and a seed pass at residual peaks near satstar hosts is to be tested on o105 first; no result exists yet.
+- **Fix A.** Rendered on o130 and o118, which hold 40 of the 57 S1 events (section "Fix A render"). Decision: N = 5 in the F212N recipe.
+- **Fix B.** Tested on o105, which holds 5 of the 9 events of its bound (section "Fix B and fix C on o105"). Decision: B stays opt-in and is not adopted, with no further test.
+- **Fix C.** Tested on o105, which holds 10 of the 13 F212N events of its bound (section "Fix B and fix C on o105"). Decision: C stays an opt-in switch, off by default and outside the recipe, with no test of a higher S/N floor; the note on the residual rotation test is in the evidence README of PR #1377.
+- **Snowball veto.** Run on the four tiles (section "Snowball veto run"). Decisions: SATSTAR_SNOWBALL_VETO_FRAC = 0.05 in the recipe with the code default off, the restored-row test kept at 5 %, and the o105 F212N (9812, 2701) leftover accepted. Running: a change that leaves the vetoed fits out of the per-frame model; no result yet.
+- **Missed stars inside the K = 4 mask.** The PSF-structure test is done (section "Completeness inside the K = 4 mask"), and the K = 4 mask stays the remover of the host misfit at o105 F212N (2204, 4146). Open: the seed pass at residual peaks near satstar hosts, draft PR #1412, tested on o105 first; its results are pending.
 - **Fix D** is not pursued.
 - **Edge events.** The 8 px edge band of the mask stays the treatment of the 37 edge events.
 - **Unexplained events.** The 22 unexplained events are accepted as the floor for now.
@@ -605,6 +678,8 @@ The follow-up of the study, as decided on 2026-12-02 and 2026-12-03, with its st
 | `results/fix_a_render.md` | Fix A render on o130 and o118 F212N: arms, counts, pixel comparisons, S1 events, data i2d dips, new leftovers, side effects and area. |
 | `results/snowball_row_vetting.md` | Vetting of the accepted satstar rows beside snowball-like components: signature, rows, other-frame light, row 6 and the star it replaced. |
 | `results/snowball_veto_counts.md` | Rows that candidate snowball-veto rules remove over all accepted satstar rows of the four tiles, their classes and the class-S and class-U rows. |
+| `results/fix_b_c_test.md` | Fix B and fix C test on o105: arms, counts, catalogue and seed changes, target events, new features, over-subtraction, residual rotation test and independent-visit test. |
+| `results/snowball_veto_run.md` | Snowball veto run on the four tiles: counts, class U rows, the vetted rows, scores, the mask without the vetoed rows, flag_near_saturated and the restored-row test. |
 | `results/no_row_near_host_test.md` | PSF-structure test of the NO_ROW_NEAR_HOST events: method, classes, checks and the per-event table. |
 | `figures/cause_classes.png` | Cause classes by set. |
 | `figures/stamp_<tile>_<band>_<x>_<y>.png` | Stamp figures of the events, laid out as the section "Classes" describes. |
