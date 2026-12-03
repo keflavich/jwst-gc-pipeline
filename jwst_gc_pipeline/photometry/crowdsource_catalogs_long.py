@@ -4506,14 +4506,21 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
     # residual i2d (residual_footprint_mask); off by default, and in the passes
     # of MERGEDCAT_FOOTPRINT_MASK_PASSES (m7) when on.  Read here so a typo in a
     # variable fails before the renders, not after them.
-    _fp_kfac, _fp_margin = _residual_footprint_mask.mask_params()
+    _fp_kfac, _fp_margin = _residual_footprint_mask.mask_params(filtername)
     _fp_ring_flux, _fp_ring_px = _residual_footprint_mask.ring_params()
     _fp_ring2_flux, _fp_ring2_px = _residual_footprint_mask.ring2_params()
     _fp_need_flux = _fp_ring_flux is not None or _fp_ring2_flux is not None
     _fp_rej_on = _residual_footprint_mask.rejected_enabled()
     _fp_dq_px, _fp_dq_min = _residual_footprint_mask.dqsat_params()
     _fp_edge_px = _residual_footprint_mask.edge_params()
-    _fp_on = _residual_footprint_mask.applies_to(iteration_label)
+    _fp_on = _residual_footprint_mask.applies_to(iteration_label, filtername)
+    _fp_kfac_set = _residual_footprint_mask.kfac_values()
+    if isinstance(_fp_kfac_set, dict):
+        print(f"mergedcat: {_residual_footprint_mask.ENV_KFAC} "
+              + ','.join(f"{band}={value:g}" for band, value in _fp_kfac_set.items())
+              + f": {filtername} uses {_fp_kfac:g}"
+              + ("" if str(filtername).strip().upper() in _fp_kfac_set
+                 else " (no pair names it: the mask is off)"), flush=True)
     if _fp_on:
         print(f"mergedcat: the {iteration_label} residual i2d is NaN inside "
               f"{_fp_kfac:g} x the saturated-area radius + {_fp_margin:g} px of "
