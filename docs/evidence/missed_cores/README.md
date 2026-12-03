@@ -7,7 +7,12 @@ The footprint mask of the e7 recipe (PR #1396) hides residual events of the four
 - **S1, the 57 F212N craters, are consistent with single-exposure cosmic-ray snowballs.** Each event has exactly one landing frame. The landing component is a SATURATED disc of 9 to 171 px with JUMP_DET pixels in all 57 events, and its lowest pixel lies 28.2 to 118.8 ERR below zero. The satstar finder accepts no row on them: 38 events have a severity-dropped row on the landing component, 19 a row rejected after the fit and 0 an accepted row. The negative-pixel mask of PR #1360 leaves SATURATED pixels in place, so these pixels reach the mosaic. In e7fin the DQ_SAT dilation is the only mask component that covers their peak pixel.
 - **S2 and S3, the 32 NOT_IN_M7_CATALOG leftovers, lose their row at several stages.** Of them, 19 are EDGE_NO_M7_ROW events at the footprint edge without an m7 raw row. Of the others, 2 sit on satstar rows that the finder drops at the severity gate and 4 on satstar rows rejected after the fit; 3 are removed by the seed-companion cut, 1 lies in the wing of a rejected satstar fit and 3 are unexplained.
 - **S4, the 60 F212N leftovers with a host fainter than flux_fit 1e5, lose their row mostly at the footprint edge, in the seed build and in the merge.** Of them, 16 lie at the footprint edge, 13 are removed by the seed-companion cut, 10 have a per-frame DAO row that the merge overwrites with a satstar row, 1 loses its m7 raw row at vetting, 1 lies in the wing of a rejected satstar fit and 19 are unexplained.
-- **Upper bounds of the candidate fixes.** Fixes A to C could clear at most 79 of the 149 events (53.0 %), and A to D at most 82 (55.0 %). These are bounds from event lists, a one-frame proxy and one-frame replays; no fix was rendered. The 37 edge events stay with the edge band of the mask. The 22 unexplained events are 3.1 % of the 711 hidden events of the e7 run.
+- **Upper bounds of the candidate fixes.** Fixes A to C could clear at most 79 of the 149 events (53.0 %), and A to D at most 82 (55.0 %). These are bounds from event lists, a one-frame proxy and one-frame replays; the study rendered no fix. The 37 edge events stay with the edge band of the mask. The 22 unexplained events are 3.1 % of the 711 hidden events of the e7 run.
+- **Tests made after the study, on 2026-12-02 and 2026-12-03.**
+  - Fix A, rendered on o130 and o118 F212N, leaves the K = 4 masked residual unchanged and removes the snowball dips of the data i2d: at N = 5 the median dip at the 40 S1 events of the two tiles falls from 109 to 3 MJy/sr. N = 5 goes into the F212N recipe (section "Fix A render").
+  - The 9 accepted satstar rows beside snowball-like components are all fits to snowballs. One of them, row 6, replaced the DAO row of a real star, which production lacks as well. The chosen veto is rule (a) at 5 % in both bands with a restore of the replaced DAO row; its code has no result yet (section "Vetting of the snowball-like satstar rows").
+  - Of the 16 NO_ROW_NEAR_HOST events, 10 are classed STAR, 1 PSF_STRUCTURE and 5 UNCLEAR. All of them lie inside the K = 4 mask, so the STAR events are missed stars that the mask hides. A seed pass at residual peaks near satstar hosts is to be tested on o105 (section "Completeness inside the K = 4 mask").
+  - The tests of fix B and fix C are still running.
 
 ## Terms
 
@@ -52,7 +57,7 @@ The footprint mask of the e7 recipe (PR #1396) hides residual events of the four
 | ROW_LOST_AT_VETTING | An m7 raw row at the event that the m7 vetted catalogue lacks. |
 | ROW_LOST_AFTER_PERFRAME_DAO | A seed row and a per-frame DAO row at the event, no m7 raw row at the event, and a SATURATED core with an accepted satstar row; the stage between the per-frame fit and the m7 raw catalogue is not pinned. Unexplained. |
 | HOST_CORE_RESIDUAL | The event lies at or beside the core of an accepted satstar host row, at 0.09 to 1.63 r_sat; the cause of the residual was not diagnosed. Unexplained. |
-| NO_ROW_NEAR_HOST | No m6 vetted, seed or m7 raw row at the event, and a host row at 1.50 to 3.93 r_sat. Whether the residual is a faint star or PSF structure was not tested. Unexplained. |
+| NO_ROW_NEAR_HOST | No m6 vetted, seed or m7 raw row at the event, and a host row at 1.50 to 3.93 r_sat. The section "Completeness inside the K = 4 mask" tests whether the residual is a faint star or PSF structure. Unexplained. |
 
 The section "Unexplained events" defines the three unexplained classes in more detail.
 
@@ -155,7 +160,7 @@ At k = 50, the NSIGMA of the opt arm, 23 events stay deeper than 50 MJy/sr in th
 | F480M | 20 | 634 | 532 | 68 | 1 | 600 | 195 | 0.58 | 1605 | 269636 |
 | F480M | 50 | 359 | 287 | 52 | 0 | 338 | 197 | 0.58 | 663 | 152241 |
 
-At k = 5 the 57 landing components are among the 158 flagged F212N components, and the other 101 lie elsewhere in the F212N frames. In F212N, 13 flagged components lie beside an accepted satstar row at k = 20: 4 components classed star-like with a highest SCI of 13687 to 136497 MJy/sr and 9 components classed snowball-like with 39 to 480 MJy/sr (`results/negative_pixel_sweep.md` lists them). The accepted rows beside the snowball-like components were not vetted. In F480M, 747 of the 869 flagged components at k = 5 lie beside an accepted satstar row, so fix A of the section "Candidate fixes" is scoped to F212N.
+At k = 5 the 57 landing components are among the 158 flagged F212N components, and the other 101 lie elsewhere in the F212N frames. In F212N, 13 flagged components lie beside an accepted satstar row at k = 20: 4 components classed star-like with a highest SCI of 13687 to 136497 MJy/sr and 9 components classed snowball-like with 39 to 480 MJy/sr (`results/negative_pixel_sweep.md` lists them). The section "Vetting of the snowball-like satstar rows" vets the accepted rows beside the snowball-like components. In F480M, 747 of the 869 flagged components at k = 5 lie beside an accepted satstar row, so fix A of the section "Candidate fixes" is scoped to F212N.
 
 ![S1 crater o130 F212N (6515, 1068)](figures/stamp_o130_F212N_6515_1068.png)
 
@@ -317,7 +322,7 @@ A class is unexplained when it states what the catalogue chain shows at the even
 | ROW_LOST_AFTER_PERFRAME_DAO | 2 |
 | all | 22 |
 
-**NO_ROW_NEAR_HOST.** No m6 vetted, seed or m7 raw row lies at the event, and the event lies 1.50 to 3.93 r_sat from its host row, with a median of 2.29. A residual of this kind can be a faint star that no stage of the chain found, or PSF structure of the host that the model leaves behind; the two were not told apart.
+**NO_ROW_NEAR_HOST.** No m6 vetted, seed or m7 raw row lies at the event, and the event lies 1.50 to 3.93 r_sat from its host row, with a median of 2.29. A residual of this kind can be a faint star that no stage of the chain found, or PSF structure of the host that the model leaves behind; the study did not tell the two apart. The test of the section "Completeness inside the K = 4 mask", made after the study, classes 10 of them as stars, 1 as PSF structure and 5 as unclear.
 
 | quantity | value |
 |---|---|
@@ -367,7 +372,7 @@ The landing components on the unexplained events, as `results/unexplained.md` li
 | o130 F212N (2101, 848) | HOST_CORE_RESIDUAL | nrca1 exposure 6 | (1315.5, 484.5) | (1316, 484) | 23 | no |
 | o130 F212N (5817, 3135) | ROW_LOST_AFTER_PERFRAME_DAO | nrcb3 exposure 5 | (213.6, 485.9) | (217, 488) | 45 | yes, snowball-like, accepted flux 8130 |
 
-One of them bears on the vetting item of the section "Open items". The covering frame nrcb3 exposure 5 of o130 F212N (5817, 3135) holds a landing component of 45 px that the k = 20 table lists as snowball-like, with an accepted satstar row of flux_fit 8130 beside it. The host row of the event has flux_fit 8063. Whether this accepted row is a fit to a snowball was not checked.
+One of them bears on the vetting of the section "Vetting of the snowball-like satstar rows". The covering frame nrcb3 exposure 5 of o130 F212N (5817, 3135) holds a landing component of 45 px that the k = 20 table lists as snowball-like, with an accepted satstar row of flux_fit 8130 beside it. The host row of the event has flux_fit 8063. The vetting made after the study shows that this accepted row, row 6 there, is a fit to a snowball that replaced the DAO row of the star at the event, and that the host row of the event is that row.
 
 ![HOST_CORE_RESIDUAL o105 F212N (9239, 3286)](figures/stamp_o105_F212N_9239_3286.png)
 
@@ -379,7 +384,7 @@ One of them bears on the vetting item of the section "Open items". The covering 
 
 ## Candidate fixes
 
-An upper bound counts an event as cleared when the fix repairs the stage at which the event loses its row. The bounds come from the event lists, the proxy and the one-frame replays; no render was made with any fix, so the counts that a render would clear are not known. Bound D counts the rejected o130 star and its two neighbours.
+An upper bound counts an event as cleared when the fix repairs the stage at which the event loses its row. The bounds come from the event lists, the proxy and the one-frame replays; the study made no render with any fix. The section "Fix A render" reports the render of fix A made after the study; fixes B to D have no render result. Bound D counts the rejected o130 star and its two neighbours.
 
 | fix | change | scope | upper bound | basis | side effects measured | side effects not measured |
 |---|---|---|---|---|---|---|
@@ -417,6 +422,140 @@ The values of the opt arm of the e7 run that this study refers to, from `results
 | satstar severity floor, F212N | 4000 |
 | satstar severity floor, F480M | 5000 |
 
+## Fix A render
+
+Fix A was written after the study as the opt-in switch NEGATIVE_PIXEL_MASK_SATURATED_NSIGMA = N of draft PR #1408, which is stacked on PR #1360. With N set, the F212N single-exposure event masks also drop the SATURATED pixels whose SCI lies below −N ERR. It was rendered on o130 and o118 F212N, which hold 40 of the 57 S1 events, at N = 10 and N = 5, with the code of the e7 run and the change merged in by hand. m7 photometry and the satstar finder do not read this mask, so the catalogues do not change. `results/fix_a_render.md` holds the arms and all tables.
+
+- **Masked residual.** The K = 4 masked residual does not change: e7fin and the masked arms differ in 0 px on o130 and 0 px on o118. The K = 4 mask already blanks the box of 7 × 7 px around each of the 40 S1 events of the two tiles.
+- **Data i2d.** The rebuilt F212N data i2d loses the snowball dips. At the 40 S1 events the median dip is 109 MJy/sr with the switch off, 5 MJy/sr at N = 10 and 3 MJy/sr at N = 5; the dips above 50 MJy/sr number 39, 1 and 0. The footprint mask does not act on the data i2d, so this change reaches the data product of a full run.
+- **Unmasked residual.** The S1 events with a listed crater within 3 px number 40 in e7nm, 1 at N = 10 and 0 at N = 5. Over both tiles the craters deeper than 50 MJy/sr fall from 129 to 89 and 88. The leftovers of 100 MJy/sr or more stay at 31, and those of 50 MJy/sr or more rise from 162 to 165 and 166. Each new leftover lies within 1 mosaic px of a changed pixel, with a residual peak of 51 to 56 MJy/sr.
+- **Side effect.** In the data i2d the core of the accepted row of flux_fit 1.54e6 at o118 (6122, 1676) rises by up to 1468 MJy/sr on a core of 18 501 MJy/sr, because the mask drops a SATURATED core pixel of one frame at −14 ERR. That core lies inside the footprint mask of the masked residual. N = 5 adds a rise of 7 to 78 MJy/sr in 4 px at o118 (7592, 964), the core of a row of flux_fit 2.46e6.
+- **Area.** The switch sets 309 and 276 detector px to DO_NOT_USE on o130 and o118 at N = 10, and 351 and 317 at N = 5.
+
+| tile | tag | leftovers >=50 | >=100 | >=200 | >=500 | >=1000 | craters >=50 | >=200 | >=500 |
+|---|---|---|---|---|---|---|---|---|---|
+| o130 | e7nm | 70 | 13 | 11 | 4 | 2 | 56 | 14 | 3 |
+| o130 | s10nm | 71 | 13 | 11 | 4 | 2 | 33 | 11 | 3 |
+| o130 | s5nm | 71 | 13 | 11 | 4 | 2 | 33 | 11 | 3 |
+| o130 | e7fin = b0fin = s10fin = s5fin | 50 | 1 | 0 | 0 | 0 | 5 | 0 | 0 |
+| o118 | e7nm | 92 | 18 | 7 | 3 | 1 | 73 | 26 | 2 |
+| o118 | s10nm | 94 | 18 | 7 | 3 | 1 | 56 | 24 | 2 |
+| o118 | s5nm | 95 | 18 | 7 | 3 | 1 | 55 | 24 | 2 |
+| o118 | e7fin = b0fin = s10fin = s5fin | 79 | 16 | 4 | 1 | 0 | 5 | 0 | 0 |
+| both | e7nm | 162 | 31 | 18 | 7 | 3 | 129 | 40 | 5 |
+| both | s10nm | 165 | 31 | 18 | 7 | 3 | 89 | 35 | 5 |
+| both | s5nm | 166 | 31 | 18 | 7 | 3 | 88 | 35 | 5 |
+| both | masked arms | 129 | 17 | 4 | 1 | 0 | 10 | 0 | 0 |
+
+| statistic | production | d0 | d10 | d5 |
+|---|---|---|---|---|
+| median dip | 111 | 109 | 5 | 3 |
+| max dip | 489 | 489 | 81 | 16 |
+| dips > 50 (of 40) | 39 | 39 | 1 | 0 |
+| dips > 20 (of 40) | 40 | 40 | 4 | 0 |
+
+**Decision of 2026-12-03.** N = 5 goes into the F212N recipe; the code default stays off. Fix A leaves the K = 4 masked residual of the e7 recipe as it is and changes the data i2d and the unmasked residual.
+
+## Vetting of the snowball-like satstar rows
+
+After the study, the 9 accepted satstar rows beside the snowball-like components of the k = 20 table were vetted on the opt arm; `results/snowball_row_vetting.md` holds the method and the tables. All of them are fits to snowballs: 9 rows are of class SNOWBALL, 0 of class STAR and 0 of class UNCLEAR. They share one signature:
+
+- n_frames_fit 1 and seed_kind dqsat, in 9 of the 9 rows;
+- in the landing frame, a SATURATED component of 45 to 93 px with a negative lowest SCI, inside a ring of JUMP_DET pixels: the JUMP_DET ring fraction is 1.00 in 9 rows;
+- in the other covering frames, a largest excess of 0.4 to 2.2 % of the peak that a star of the fitted flux would give.
+
+In 3 rows another frame reaches an S/N above 5, and in each of them a catalogued neighbour lies 0.11 to 0.14 arcsec from the row. Of the 9 rows, 5 are in the m7 vetted catalogue. e7fin masks all of them: the 29 pixels within 3 mosaic px of each row are NaN.
+
+| row | tile | landing frame | detector pixel | flux_fit | qfit | SATURATED area px | lowest SCI | highest SCI | JUMP_DET ring fraction | other covering frames | largest other-frame excess | expected peak | excess over expected peak % | largest other-frame S/N | in m7 vetted |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | o105 | nrca4 exposure 2 | (1376, 1349) | 13269 | 3.41 | 45 | −138 | 65 | 1.00 | 1 | 6 | 1360 | 0.4 | 2.6 | no |
+| 1 | o118 | nrcb1 exposure 4 | (1137, 1781) | 10314 | 4.54 | 45 | −602 | 480 | 1.00 | 5 | 22 | 1020 | 2.2 | 7.4 | yes |
+| 2 | o118 | nrca4 exposure 5 | (1707, 1320) | 7804 | 2.33 | 45 | −678 | 111 | 1.00 | 5 | 3 | 782 | 0.4 | 1.3 | no |
+| 3 | o118 | nrcb2 exposure 6 | (1468, 1486) | 14616 | 3.86 | 45 | −639 | 39 | 1.00 | 3 | 9 | 1619 | 0.6 | 3.5 | no |
+| 4 | o130 | nrca1 exposure 2 | (394, 2034) | 23082 | 1.32 | 45 | −525 | 75 | 1.00 | 4 | 54 | 2478 | 2.2 | 19.1 | yes |
+| 5 | o130 | nrcb3 exposure 5 | (210, 482) | 8167 | 2.32 | 45 | −921 | 388 | 1.00 | 1 | 8 | 826 | 0.9 | 3.0 | yes |
+| 6 | o130 | nrcb3 exposure 5 | (217, 488) | 8130 | 2.90 | 45 | −640 | 391 | 1.00 | 1 | 8 | 845 | 1.0 | 3.2 | yes |
+| 7 | o130 | nrcb1 exposure 6 | (1092, 997) | 4813 | 3.99 | 45 | −107 | 286 | 1.00 | 5 | 7 | 505 | 1.4 | 2.6 | yes |
+| 8 | o138 | nrca1 exposure 1 | (1434, 1838) | 24180 | 2.73 | 93 | −1652 | 170 | 1.00 | 5 | 25 | 2583 | 1.0 | 10.4 | no |
+
+![The 9 vetted satstar rows](figures/vet9_sheet.png)
+
+*Figure: the 9 vetted rows, one per line in the order of the table above. The first three columns are the e7nm data, model and residual of the F212N mosaic, 41 × 41 mosaic px; the residual title gives its minimum within 3 mosaic px. The last two columns are the SCI of the landing frame and of the other covering frame with the largest S/N, 21 × 21 detector px, with SATURATED contours in red and JUMP_DET contours in cyan, which look grey where the two coincide. The green cross marks the row. The grey-scale panels use an arcsinh stretch on which bright pixels are white. In the data, black pixels lie at or next to the cross. In each landing frame the SATURATED contour holds a mix of black and white pixels, with black at the cross, and S/N None marks a frame whose pixels within 1.5 px are all SATURATED or DO_NOT_USE. No other frame shows a source at the cross; in rows 1, 4, 5, 6 and 8 a neighbouring source lies a few px from it. Rows 5 and 6 lie in the same frame, and their e7nm residual is strongly positive between them, at the star that row 6 replaced.*
+
+**Row 6 replaced a real star.** The m7 raw row 6, on o130 nrcb3 exposure 5, carries replaced_saturated: the merge swapped the DAO row of a star at mosaic (5817, 3135), with satstar_dao_flux 1188 at 0.106 arcsec, for the snowball fit. The star has an F212N m6 vetted row of flux 2096, an F480M m6 vetted row of flux 4951 and an F480M m7 vetted row of flux 5022. F212N m7 vetted has 0 rows near the star, in the opt arm and in production. Production carries the same single-frame row with flux 9346.4, against 8063 in the opt arm, and its nearest unsaturated F212N row lies 0.393 arcsec from the star, so production loses the star as well. The production render prod5 lists no leftover there because its residual over data peak, 0.682, is under the cut of 0.7: the brighter production model puts 52 MJy/sr of model light on the star, against 24 MJy/sr in e7nm.
+
+| render | residual over data peak | residual peak | model at the star |
+|---|---|---|---|
+| prod5 | 0.682 | 109.7 | 52 |
+| c7fin | 0.729 | 117.1 | 46 |
+| e7nm | 0.915 | 147.0 | 24 |
+
+This star is the event o130 F212N (5817, 3135) of the section "Unexplained events", whose host row of flux_fit 8063 is row 6. The vetting thus names the stage at which this event loses its row: the merge, where row 6 replaced its DAO row. The cause classes of this folder are kept as the study made them.
+
+**Veto counts.** `results/snowball_veto_counts.md` counts the accepted satstar rows of the four tiles, in both bands, that candidate veto rules would remove. Rule (a) removes a single-frame row when other frames cover it and their largest excess stays under a fraction T of the expected peak; rule (b) reads the snowball signature of the landing frame; rule (c) removes every single-frame row with two or more covering frames. The file defines the rules exactly.
+
+| rule | F212N rows | F212N in m7 vetted | F480M rows | F480M in m7 vetted |
+|---|---|---|---|---|
+| (a) at 2 % | 210 | 12 | 6 | 4 |
+| (a) at 5 % | 234 | 19 | 11 | 7 |
+| (a) at 10 % | 242 | 23 | 13 | 9 |
+| (b) | 10 | 6 | 28 | 28 |
+| (b1) | 9 | 5 | 2 | 2 |
+| (c) | 1931 | 1724 | 397 | 393 |
+
+- Rule (a) at 5 % removes all 9 vetted rows; at 2 % it keeps row 1, whose excess is 2.2 %. It removes 0 rows of class S, a real saturated star, at any threshold.
+- Rule (b) removes the 9 vetted rows and 29 rows of class S, 29 of them in m7 vetted.
+- Rule (c) removes 1724 F212N and 393 F480M rows of m7 vetted. Of the 1703 F212N rows that only rule (c) removes, 1595 have an F480M m7 vetted row with nmatch 2 or more within 0.06 arcsec, and their other covering frames show a median excess of 102.7 to 103.7 % of 0.1 × flux_fit per tile; these rows look like stars that saturated in one exposure.
+- Rule (a) also removes the 36 rows of class U, under which a real fainter star lies: 30 at 5 % and 6 more at 10 %. In 33 of them the satstar row replaced the DAO row of that star, with flux_fit 10 to 992 times the DAO flux. Removing such a row corrects the flux, and it loses the star unless the DAO row comes back.
+
+**Decision of 2026-12-03.** The veto is rule (a) at 5 % in both bands, together with a restore of the replaced DAO row when a row is vetoed. The code is being written; no result exists yet.
+
+## Completeness inside the K = 4 mask
+
+The K = 4 mask removes residual events from the render and adds no catalogue row. A star that the chain misses inside a K disc is therefore absent from the catalogue and hidden in e7fin. After the study, the 16 NO_ROW_NEAR_HOST events were tested for this case; `results/no_row_near_host_test.md` holds the method and the tables. The position angle is the same in every covering frame, so presence in every exposure cannot tell a star from PSF structure of the host. The test uses the residual at the offset rotated about the host by multiples of 60 deg, the F480M residual, the shape of the residual and the catalogue rows near the event.
+
+| class | events |
+|---|---|
+| STAR with F480M support | 8 |
+| STAR, F212N only | 2 |
+| STAR, all | 10 |
+| PSF_STRUCTURE | 1 |
+| UNCLEAR, leaning STAR | 2 |
+| UNCLEAR, other | 3 |
+| UNCLEAR, all | 5 |
+| all | 16 |
+
+- The K disc of e7fin covers the peak pixel of all 16 events. The 10 STAR events are therefore missed stars inside the mask. No per-frame m7 DAO row lies within 1.5 px of any of the events; the nearest lies 3.0 to 10.4 px away. Of the STAR events, 3 have an F480M m6 vetted row within 0.051 arcsec that F480M m7 lacks as well.
+- The PSF_STRUCTURE event, o105 F212N (2204, 4146), has a D1 of 0.74: the host leaves residuals as large as the event or larger at other rotations, with a misfit ring at 4.4 px from the host. Its F480M D3 of 4.1 leaves room for a companion inside the ring.
+- The 5 UNCLEAR events include 2 that lean toward STAR.
+
+The count covers the events of this study alone: F212N leftovers on o105 and o138 near hosts fainter than flux_fit 1e5. Missed stars under the leftover cut, near brighter hosts or in F480M were not counted.
+
+| event | class | D1 | D3 | basis | what would remove it |
+|---|---|---|---|---|---|
+| o105 F212N (6277, 2286) | STAR | 7.05 | 9.0 | D1 7.05, D3 9.0; 1 frame only; q 0.71 (5 %), possibly blended | seed (residual-peak pass) + joint host/companion fit |
+| o105 F212N (9462, 3528) | STAR | 4.98 | 7.0 | D1 4.98, D3 7.0, 6/6 frames; tangential elongation (81 deg), q 0.71 | seed + joint fit |
+| o105 F212N (6767, 3763) | STAR | 2.88 | 2.3 | D1 2.88; F480M m6 vetted 250 at 0.051 arcsec, lost in F480M m7 | seed from F480M m6vet (crossband) + joint fit |
+| o105 F212N (9439, 3883) | STAR | 4.98 | 7.6 | D1 4.98, D3 7.6; F480M m6 vetted 369 at 0.003 arcsec, lost in F480M m7; q 0.62 tangential (possible pair) | seed from F480M m6vet + joint fit |
+| o105 F212N (5440, 3989) | STAR | 4.04 | 6.3 | D1 4.04, D3 6.3, round (q 43 %) | seed + joint fit |
+| o105 F212N (8146, 4218) | STAR | 8.93 | 16.7 | D1 8.93, D3 16.7; F480M m6 vetted 369 at 0.002 arcsec, lost in F480M m7 | seed from F480M m6vet + joint fit |
+| o138 F212N (4353, 1838) | STAR | 10.12 | 3.1 | on a spike at r = 58 of a 1.8e7 host; D1 10.12, D3 3.1; F480M i2dseed at 0.032 arcsec vetted out | seed (keep the vetted-out F480M seed) + fit |
+| o138 F212N (4354, 3624) | STAR | 10.23 | 35.7 | D1 10.23, D3 35.7, round (q 0.89) | seed + joint fit |
+| o105 F212N (10074, 2350) | STAR (F212N only) | 4.88 | 0.7 | D1 4.88, round (q 33 %); F480M 27.1 at the event with 25.6 at the 300 deg rotation (D3 0.7) | seed + joint fit |
+| o105 F212N (3232, 4128) | STAR (F212N only) | 5.61 | −43.7 | D1 >= 4 in the 4 frames that use the main host row; exp2/exp6 fit a different host row (about 2.2e4) and leave a large symmetric residual (D1 0.59); F480M dominated by the host residual at the rotations (97.2) | seed + joint fit; host-row consistency across frames |
+| o105 F212N (2204, 4146) | PSF_STRUCTURE | 0.74 | 4.1 | D1 0.74: residual 113-204 at 180/240/300 deg vs 146 at the event, all 6 frames; host misfit ring at r = 4.4 px (1.8 r_sat). F480M D3 4.1, so a companion inside the ring is not excluded | host fit / PSF model at r < 2 r_sat; the K=4 mask removes it now |
+| o105 F212N (9240, 3295) | UNCLEAR | 1.57 | −1.4 | D1 1.57: host residual 140-160 at 120/180/240 deg vs 261; F480M D3 −1.4 | test seed + joint fit, keep the companion only if it survives; otherwise host fit or mask |
+| o105 F212N (9235, 3298) | UNCLEAR, leaning STAR | 1.83 | −7.8 | same host as o105 F212N (9240, 3295); D1 1.83, round (q 42 %); F480M dominated by host structure at 120 deg (136.7) | as o105 F212N (9240, 3295) |
+| o138 F212N (10854, 3908) | UNCLEAR, leaning STAR | 1.37 | 4.6 | D1 1.37 (180 deg residual 79 vs 109); round (q 69 %); F480M D3 4.6; 2 frames | as o105 F212N (9240, 3295) |
+| o105 F212N (8897, 184) | UNCLEAR | 2.52 | no F480M coverage | D1 2.52 (min 1.50); elongated radially (10 deg, q 9 %); host model at the event 100 vs residual 277; host n_frames_fit 1; no F480M coverage | as o105 F212N (9240, 3295) |
+| o105 F212N (6796, 3296) | UNCLEAR | 4.21 | −1.3 | 130 px from a 9.6e7 host; 3 px (0.093 arcsec) from a catalogued 1659 F212N neighbour; F480M row 292 at 0.070 arcsec (seed, m6 vetted and m7 vetted); radial elongation (q 5 %); D3 −1.3 | pair refit of the neighbour (seed at the residual peak) |
+
+![Residual stamps of the 16 NO_ROW_NEAR_HOST events](figures/shape16_stamps.png)
+
+*Figure: per-frame e7nm residual of the 16 NO_ROW_NEAR_HOST events, one line per event, o105 first and then o138, each in order of mosaic y; one panel per covering frame, 17 × 17 detector px centred on the residual peak at the event. The colour scale is symmetric at 1.2 times the event peak, red positive and blue negative, with NaN in grey; the arrow points toward the host. Panel titles give the FWHM along the major and minor axes in px, the axis ratio q and rel, the angle of the major axis from the direction to the host in deg. Blank slots are covering frames without a stamp. The event is the red spot at the centre of every panel. At o105 (2204, 4146), the PSF_STRUCTURE event, red and blue lobes as strong as the event or stronger lie toward the host. At o105 (3232, 4128), exposures 2 and 6 show a large positive host residual where the other frames show a negative one; these two frames fit a different host row.*
+
+**Decisions of 2026-12-03.** The K = 4 mask stays the remover of the host misfit at o105 F212N (2204, 4146). A seed pass at residual peaks near satstar hosts is to be tested on o105 first, which holds 13 of the 16 events; no result exists yet.
+
 ## Limits
 
 - The classes come from the opt arm of the e7 run; this folder holds no classification of the control arm.
@@ -424,7 +563,9 @@ The values of the opt arm of the e7 run that this study refers to, from `results
 - The seed cut was re-evaluated on the m6 vetted rows; no seed was rebuilt and no per-frame fit was run with a changed rule.
 - The replays cover one frame of each star. Other frames, the merged catalogue and the render were not replayed.
 - The snowball reading of S1 rests on the DQ flags and SCI values of the landing frames. The ramps were not read, and other origins of negative SATURATED pixels were not tested.
-- The 9 accepted satstar rows beside snowball-like components of the k = 20 table were not vetted.
+- The vetting covers the 9 rows of the k = 20 table. The veto counts apply the rules to measured rows; no veto ran in the pipeline, and no render was made with one. Row 6 is the only replaced star that was traced into production.
+- The PSF-structure test cannot use presence in each exposure, because the position angle is the same in every covering frame; its classes rest on the rotated residuals, the F480M residual, the shape and the catalogue rows. Only the F212N events on o105 and o138 were tested. D3 subtracts the F480M residual at the rotations, so a strong F480M host misfit lowers it: at o105 (3232, 4128) D3 is −43.7.
+- Fix A was rendered on two tiles in F212N, with the change merged by hand onto the code of the e7 run. The residual arms are scored against the production data i2d, which holds the snowball dips, so the residual over data values above 2 are inflated by the dips. o105, o138 and F480M were not rendered.
 - The edge classes use dE of 12 mosaic px or less, wider than the edge band of 8 px. The component of e7fin that hides o105 F212N (23, 17) was not identified.
 - The 3 edge events with a seed row and a per-frame DAO row and no m7 raw row, the ROW_LOST_AT_VETTING event and the 2 ROW_LOST_AFTER_PERFRAME_DAO events were not traced through the merge and vetting code.
 - The pair of o138 F212N (8633, 2587) has a ratio of 0.820; whether its two rows are one star measured twice was not checked.
@@ -433,13 +574,13 @@ The values of the opt arm of the e7 run that this study refers to, from `results
 
 ## Open items
 
-The follow-up of the study, as decided on 2026-12-02. None of these items has a result yet.
+The follow-up of the study, as decided on 2026-12-02 and 2026-12-03, with its status.
 
-- **Fix A.** Write the opt-in F212N SATURATED-aware negative-pixel mask and test it with a render on o130 and o118, which hold 40 of the 57 S1 events.
-- **Fix B.** Test the guard window with MIN 0.05 on o105, which holds 5 of the 9 events of its bound.
-- **Fix C.** Test the seed-companion keep exemption for a saturated dominating source on o105, which holds 10 of the 13 F212N events of its bound.
-- **Vetting.** Vet the 9 accepted satstar rows beside snowball-like components of the k = 20 table, among them the row on the landing component of o130 F212N (5817, 3135).
-- **PSF structure.** Test whether the 16 NO_ROW_NEAR_HOST events are faint stars or PSF structure of their hosts.
+- **Fix A.** Rendered on o130 and o118, which hold 40 of the 57 S1 events (section "Fix A render"). Decision of 2026-12-03: N = 5 in the F212N recipe.
+- **Fix B.** Test of the guard window with MIN 0.05 on o105, which holds 5 of the 9 events of its bound. The runs are still going, and no result is in this folder.
+- **Fix C.** Test of the seed-companion keep exemption for a saturated dominating source on o105, which holds 10 of the 13 F212N events of its bound. The runs are still going, and no result is in this folder.
+- **Snowball veto.** The vetting and the counts are done (section "Vetting of the snowball-like satstar rows"). Decision of 2026-12-03: rule (a) at 5 % in both bands, with a restore of the replaced DAO row; the code is being written, and no result exists yet.
+- **Missed stars inside the K = 4 mask.** The PSF-structure test is done (section "Completeness inside the K = 4 mask"). Decisions of 2026-12-03: the K = 4 mask stays the remover of the host misfit at o105 F212N (2204, 4146), and a seed pass at residual peaks near satstar hosts is to be tested on o105 first; no result exists yet.
 - **Fix D** is not pursued.
 - **Edge events.** The 8 px edge band of the mask stays the treatment of the 37 edge events.
 - **Unexplained events.** The 22 unexplained events are accepted as the floor for now.
@@ -461,8 +602,14 @@ The follow-up of the study, as decided on 2026-12-02. None of these items has a 
 | `results/unexplained.md` | The unexplained events and their landing components. |
 | `results/fix_bounds.md` | Candidate fixes and their upper bounds. |
 | `results/settings.md` | Settings of the opt arm of the e7 run. |
+| `results/fix_a_render.md` | Fix A render on o130 and o118 F212N: arms, counts, pixel comparisons, S1 events, data i2d dips, new leftovers, side effects and area. |
+| `results/snowball_row_vetting.md` | Vetting of the accepted satstar rows beside snowball-like components: signature, rows, other-frame light, row 6 and the star it replaced. |
+| `results/snowball_veto_counts.md` | Rows that candidate snowball-veto rules remove over all accepted satstar rows of the four tiles, their classes and the class-S and class-U rows. |
+| `results/no_row_near_host_test.md` | PSF-structure test of the NO_ROW_NEAR_HOST events: method, classes, checks and the per-event table. |
 | `figures/cause_classes.png` | Cause classes by set. |
 | `figures/stamp_<tile>_<band>_<x>_<y>.png` | Stamp figures of the events, laid out as the section "Classes" describes. |
+| `figures/vet9_sheet.png` | Stamps of the vetted satstar rows, laid out as the section "Vetting of the snowball-like satstar rows" describes. |
+| `figures/shape16_stamps.png` | Per-frame residual stamps of the NO_ROW_NEAR_HOST events, laid out as the section "Completeness inside the K = 4 mask" describes. |
 
 **Columns of `events_cause.csv`.**
 
@@ -496,4 +643,4 @@ The follow-up of the study, as decided on 2026-12-02. None of these items has a 
 | sat_acc_rows, sat_rej_rows, sat_sev_rows, perframe_dao_rows | S1: accepted, rejected and severity-dropped satstar rows and per-frame DAO rows on the landing components. |
 | comp_area, sci_min, nsig_min, sci_max, n_dnu, n_jump | S1: area in px, lowest SCI in MJy/sr, lowest SCI below zero in ERR, highest SCI in MJy/sr, and the DO_NOT_USE and JUMP_DET pixel counts of the landing component. |
 
-The scripts that read the e7 products and wrote these files are not committed. The folder adds no code to the pipeline.
+The scripts that read the e7 products, ran the follow-up tests and wrote these files are not committed. The folder adds no code to the pipeline.
