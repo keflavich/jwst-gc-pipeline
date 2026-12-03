@@ -782,7 +782,10 @@ Note on the three `--manual-ext-prop-floor-*` guard switches (issue #1025):
   source the cut removes when its m6 flux / flux_err reaches that value and every
   source more than 10× brighter within the radius is unsaturated and at least
   `--manual-m7-seed-own-band-companion-keep-fwhm` (1.5) FWHM away; the cut stays in
-  force next to a saturated star and inside 1.5 FWHM.  Gc-treasury 10678 F212N,
+  force next to a saturated star and inside 1.5 FWHM.  The opt-in environment
+  variable `M7_SEED_KEEP_SATURATED_HOST=1` (default off) lets the exemption keep a
+  source next to a saturated star as well; the S/N floor and the separation still
+  apply, and the seed table records the setting in header `COMPKSAT`.  Gc-treasury 10678 F212N,
   tiles o045 and o105 (both modules): the cut leaves out 24,669 and 23,651 own-band
   sources, and the exemption at S/N 50 with a separation of 1.75 FWHM returns 53 and
   42 of them, which sit on 6 of the 32 and 6 of the 35 whole-star leftovers of at
