@@ -4039,6 +4039,116 @@ def _load_frame_satstar_cover(fitter_in, sat_suffix, cover_mode):
     return satstar_sm, acc_xy
 
 
+# Snowball veto in the render (SATSTAR_SNOWBALL_VETO_FRAC): profile of the
+# weights that split a frame's satstar model among its fits, the half-width of
+# the box around a vetoed fit in which its share is added back, and the match
+# radius between a vetoed consolidated row and a frame's satstar fit.
+_SNOWBALL_ADDBACK_ALPHA_PX = 2.0
+_SNOWBALL_ADDBACK_BETA = 1.5
+_SNOWBALL_ADDBACK_HALF_PX = 100
+_SNOWBALL_MATCH_ARCSEC = 0.1
+
+
+def _frame_satstar_catalog_path(fitter_in, sat_suffix):
+    """The satstar catalog written with the model ``_load_frame_satstar_cover``
+    reads (extended model and catalog first, else the plain pair), or None."""
+    for _kind in ('_extended_satstar', '_satstar'):
+        if os.path.exists(fitter_in.replace('.fits', f'{sat_suffix}{_kind}_model.fits')):
+            _cat = fitter_in.replace('.fits', f'{sat_suffix}{_kind}_catalog.fits')
+            return _cat if os.path.exists(_cat) else None
+    return None
+
+
+def _snowball_satstar_addback(satstar_sm, sat_cat, vetoed_sky,
+                              match_arcsec=_SNOWBALL_MATCH_ARCSEC,
+                              half_px=_SNOWBALL_ADDBACK_HALF_PX):
+    """The part of a frame's satstar model that its snowball-vetoed fits make.
+
+    ``sat_cat`` is the frame's satstar catalog (the one written with
+    ``satstar_sm``); a fit within ``match_arcsec`` of a row of ``vetoed_sky``
+    (the consolidated rows that ``satstar_snowball_veto`` vetoes) is a vetoed
+    fit.  The model image holds the sum of the fits, so each pixel within
+    ``half_px`` of a vetoed fit gets the share ``f_v p(r_v) / sum_i f_i p(r_i)``
+    of ``satstar_sm``, with ``f`` the fitted flux, ``r`` the distance to the fit
+    and ``p`` a Moffat profile (alpha 2 px, beta 1.5); the sum runs over the
+    frame's fits with a positive flux.  An isolated vetoed fit gets its whole
+    model back; next to another fit the split follows the two profiles.
+
+    Returns ``(addback, vetoed)``: an image on the ``satstar_sm`` grid (None
+    when no fit of the frame is vetoed) and the boolean mask of the vetoed
+    rows of ``sat_cat``.
+    """
+    n = len(sat_cat)
+    vetoed = np.zeros(n, dtype=bool)
+    if satstar_sm is None or n == 0 or vetoed_sky is None or len(vetoed_sky) == 0:
+        return None, vetoed
+    if 'skycoord_fit' not in sat_cat.colnames:
+        return None, vetoed
+    sc = sat_cat['skycoord_fit']
+    _fin = np.isfinite(sc.ra.deg) & np.isfinite(sc.dec.deg)
+    if _fin.any():
+        _, sep, _ = sc[_fin].match_to_catalog_sky(vetoed_sky)
+        vetoed[np.nonzero(_fin)[0][sep.to_value(u.arcsec) <= match_arcsec]] = True
+    if not vetoed.any():
+        return None, vetoed
+    xcol, ycol = (('x_fit', 'y_fit') if 'x_fit' in sat_cat.colnames
+                  else ('xcentroid', 'ycentroid'))
+    x = np.asarray(sat_cat[xcol], dtype=float)
+    y = np.asarray(sat_cat[ycol], dtype=float)
+    f = np.asarray(np.ma.filled(np.ma.asarray(sat_cat['flux_fit'], dtype=float),
+                                np.nan))
+    use = np.isfinite(x) & np.isfinite(y) & np.isfinite(f) & (f > 0)
+    ny, nx = satstar_sm.shape
+    share = np.zeros(satstar_sm.shape, dtype=float)
+    a2 = _SNOWBALL_ADDBACK_ALPHA_PX ** 2
+
+    def _prof(dx, dy):
+        return (1.0 + (dx * dx + dy * dy) / a2) ** (-_SNOWBALL_ADDBACK_BETA)
+
+    for i in np.nonzero(vetoed & use)[0]:
+        x0 = max(int(np.floor(x[i])) - half_px, 0)
+        x1 = min(int(np.floor(x[i])) + half_px + 1, nx)
+        y0 = max(int(np.floor(y[i])) - half_px, 0)
+        y1 = min(int(np.floor(y[i])) + half_px + 1, ny)
+        if x0 >= x1 or y0 >= y1:
+            continue
+        yy, xx = np.mgrid[y0:y1, x0:x1].astype(float)
+        num = f[i] * _prof(xx - x[i], yy - y[i])
+        den = np.zeros_like(num)
+        for j in np.nonzero(use)[0]:
+            den += f[j] * _prof(xx - x[j], yy - y[j])
+        share[y0:y1, x0:x1] += num / den
+    return satstar_sm * np.clip(share, 0.0, 1.0), vetoed
+
+
+def _snowball_vetoed_sky(basepath, filtername, proposal_id, field, target,
+                         phase, frames):
+    """Sky positions of the consolidated satstar rows that the snowball veto
+    vetoes (``satstar_snowball_veto.veto_mask`` on the catalog that
+    ``load_satstar_catalog`` reads for the merge), or None when it is off.
+    Position-only rows are never vetoed."""
+    from jwst_gc_pipeline.photometry import satstar_snowball_veto
+    if satstar_snowball_veto.veto_fraction() is None:
+        return None
+    from jwst_gc_pipeline.photometry.merge_catalogs import load_satstar_catalog
+    from jwst_gc_pipeline.photometry.satstar_phase_selection import (
+        normalise_frame_variants, satstar_frame_variant)
+    variants = normalise_frame_variants(
+        {satstar_frame_variant(f) for f in (frames or ())} - {''})
+    tbl = load_satstar_catalog(filtername, target=target, basepath=basepath,
+                               proposal_id=proposal_id, field=field,
+                               phase=phase, frame_variants=variants)
+    if tbl is None or len(tbl) == 0:
+        return SkyCoord([], [], unit='deg')
+    veto, _summary = satstar_snowball_veto.veto_mask(
+        tbl, filtername, basepath, target=target, proposal_id=proposal_id,
+        field=field, phase=phase, frame_variants=variants)
+    if 'position_only' in tbl.colnames:
+        veto = veto & ~np.ma.filled(
+            np.ma.asarray(tbl['position_only']), False).astype(bool)
+    return tbl['skycoord_fit'][veto]
+
+
 def _satstar_render_covered(sx, sy, satstar_sm, cover_thresh=10.0, acc_xy=None,
                             cover_radius_px=None, frame_shape=None):
     """Per-frame 'covered' flags for replaced_saturated merged rows.
@@ -4476,6 +4586,21 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
              if _cover_mode == 'accepted' else '')
           + (f" (the accepted rule is NIRCam-only; {filtername} is MIRI)"
              if _cover_mode != _mergedcat_satstar_cover_mode() else ''), flush=True)
+    # SNOWBALL VETO (opt-in, SATSTAR_SNOWBALL_VETO_FRAC): a vetoed satstar row
+    # is a cosmic-ray snowball, so its fit is taken out of the satstar model of
+    # every frame that has it (_snowball_satstar_addback): its share of the
+    # model goes back into the render base, and it no longer covers a
+    # replaced_saturated row.  Without this the landing exposure keeps
+    # subtracting the snowball fit and leaves a crater at the snowball.
+    _snow_sky = (_snowball_vetoed_sky(cut_bp, filtername, proposal_id, field,
+                                      getattr(options, 'target', None),
+                                      iteration_label, overlapping_frames)
+                 if sat_suffix is not None else None)
+    if _snow_sky is not None:
+        from jwst_gc_pipeline.photometry.satstar_snowball_veto import ENV_FRAC
+        print(f"mergedcat: snowball veto ({ENV_FRAC}): {len(_snow_sky)} vetoed "
+              f"satstar row(s); their fits are left out of the per-frame "
+              f"satstar model", flush=True)
 
     # Uncovered saturated rows no frame's data support (_satrow_supported_flux);
     # off by default.  MIRI renders its uncovered satstars through the flat-top
@@ -4610,6 +4735,7 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
         # as the per-frame residual/model
         satstar_sm = None
         acc_xy = None
+        _snow_add = None
         if sat_suffix is not None:
             if getattr(options, 'cutout_region', ''):
                 _fitter_in = os.path.join(
@@ -4622,6 +4748,20 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
             # own satstar pass fitted it (_satstar_render_covered)
             satstar_sm, acc_xy = _load_frame_satstar_cover(
                 _fitter_in, sat_suffix, _cover_mode)
+            if _snow_sky is not None and len(_snow_sky) and satstar_sm is not None:
+                _scp = _frame_satstar_catalog_path(_fitter_in, sat_suffix)
+                if _scp is not None:
+                    _snow_add, _snow_fit = _snowball_satstar_addback(
+                        satstar_sm, Table.read(_scp, format='fits'), _snow_sky)
+                    if _snow_add is not None:
+                        satstar_sm = satstar_sm - _snow_add
+                        if acc_xy is not None and len(acc_xy) == len(_snow_fit):
+                            acc_xy = acc_xy[~_snow_fit]
+                        print(f"mergedcat: {os.path.basename(orig)}: "
+                              f"{int(_snow_fit.sum())} snowball-vetoed satstar "
+                              f"fit(s) left out of the satstar model "
+                              f"(sum added back {float(np.nansum(_snow_add)):.4g})",
+                              flush=True)
             if _cover_mode == 'accepted' and satstar_sm is not None:
                 # no usable satstar catalog: this frame keeps the
                 # model-threshold test (counted in the summary line below)
@@ -4692,6 +4832,10 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
                 base = h['SCI'].data.astype(float)
             with fits.open(raw_model) as h:
                 base = base + h['SCI'].data.astype(float)  # = data_for_residual
+            if _snow_add is not None and _snow_add.shape == base.shape:
+                # data_for_residual has the whole satstar model subtracted; give
+                # back the share of the snowball-vetoed fits
+                base = base + _snow_add
             xx, yy = ww.world_to_pixel(msc)
             ny, nx = base.shape
             keep = (np.isfinite(xx) & np.isfinite(yy) & np.isfinite(mflux)
