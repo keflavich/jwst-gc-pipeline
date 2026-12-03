@@ -68,6 +68,10 @@ the second.  A row takes the largest radius among the disk of its saturated area
 tiers whose flux it reaches, so the second tier is normally set at a lower flux and a
 smaller radius than the first.
 
+With the snowball veto on (``SATSTAR_SNOWBALL_VETO_FRAC``), the disks leave out the
+consolidated rows it vetoes (``read_satstars``): ``replace_saturated`` writes and appends
+no vetoed row, so such a disk would blank the daophot star the veto restored.
+
 The switch is off unless ``MERGEDCAT_FOOTPRINT_MASK_KFAC`` is a number above 0.
 The variable also takes per-band ``BAND=VALUE`` pairs, such as ``F212N=4,F480M=3``,
 for a run whose finalize renders several bands in one process; a band that no pair
@@ -142,6 +146,10 @@ _SWITCH_OFF = ('0', 'false', 'no', 'off')
 
 #: column of ``*_satstar_rejected.fits`` that ``SATSTAR_SIDELOBE_MASK_FRAC_MIN`` writes
 MASKABLE_COLUMN = 'sidelobe_maskable'
+
+#: ``meta`` key of the table ``read_satstars`` returns: the consolidated rows that the
+#: snowball veto (``SATSTAR_SNOWBALL_VETO_FRAC``) left out; absent with the veto off
+SNOWBALL_META = 'snowball_vetoed_rows'
 
 #: manual passes whose residual i2d gets the mask, comma- or space-separated;
 #: unset or blank gives ``DEFAULT_PASSES``
@@ -403,8 +411,17 @@ def _refuse_primary_catalog(filtername, target, basepath, proposal_id, field):
 
 
 def read_satstars(basepath, filtername, proposal_id, field, target=None,
-                  need_flux=False):
+                  need_flux=False, phase=None, frames=None):
     """The consolidated satstar catalog the merge of this observation read.
+
+    With the snowball veto on (``SATSTAR_SNOWBALL_VETO_FRAC``), the rows it vetoes
+    are left out: ``replace_saturated`` neither writes nor appends a vetoed row, so
+    its disk would blank the daophot star the veto restored, or empty sky.  The
+    verdict is ``satstar_snowball_veto.veto_mask`` over the exposures that
+    ``load_satstar_catalog`` reads for the merge (one ``phase`` per exposure, the
+    frame variants of ``frames``).  Position-only rows stay, since
+    ``replace_saturated`` sets them aside before the veto.  ``meta[SNOWBALL_META]``
+    of the returned table is the number of rows left out (absent with the veto off).
 
     Raises ``FootprintMaskUnavailable`` when the merge read the NIRCam
     ``merged_i2d`` primary catalog instead (the consolidated cache is then not
@@ -425,7 +442,29 @@ def read_satstars(basepath, filtername, proposal_id, field, target=None,
     if missing:
         raise FootprintMaskUnavailable(
             f"{path} has no {' or '.join(missing)} column")
-    return tbl
+    return _without_vetoed_snowballs(tbl, basepath, filtername, proposal_id,
+                                     field, target, phase, frames)
+
+
+def _without_vetoed_snowballs(tbl, basepath, filtername, proposal_id, field,
+                              target, phase, frames):
+    """``tbl`` without the rows the snowball veto vetoes (``read_satstars``)."""
+    from jwst_gc_pipeline.photometry import satstar_snowball_veto
+    from jwst_gc_pipeline.photometry.satstar_phase_selection import (
+        normalise_frame_variants, satstar_frame_variant)
+    if satstar_snowball_veto.veto_fraction() is None:
+        return tbl
+    variants = normalise_frame_variants(
+        {satstar_frame_variant(f) for f in (frames or ())} - {''})
+    veto, _summary = satstar_snowball_veto.veto_mask(
+        tbl, filtername, basepath, target=target, proposal_id=proposal_id,
+        field=field, phase=phase, frame_variants=variants)
+    if 'position_only' in tbl.colnames:
+        veto = veto & ~np.ma.filled(
+            np.ma.asarray(tbl['position_only']), False).astype(bool)
+    kept = tbl[~veto]
+    kept.meta[SNOWBALL_META] = int(veto.sum())
+    return kept
 
 
 def read_maskable_rejected(basepath, filtername, proposal_id, field, target=None,
@@ -532,11 +571,13 @@ def mask_residual_i2d(i2d_path, satstars, filtername, instrument, kfac, margin_p
     (``read_maskable_rejected``) adds the disks of those rows, of the same radius
     and with the same ring-zone extension.  The SCI header records the setting
     (``FPMASKK`` radius factor, ``FPMASKM`` margin in mosaic pixels, ``FPMASKN``
-    rows of ``satstars`` masked, ``FPREJN`` rows of ``rejected`` masked when it is
-    given, and with the ring extension ``FPRINGF`` flux, ``FPRINGR`` radius in
+    rows of ``satstars`` masked, ``FPSNOWN`` the rows the snowball veto left out of
+    ``satstars`` when its ``meta`` has ``SNOWBALL_META``, ``FPREJN`` rows of
+    ``rejected`` masked when it is given, and with the ring extension ``FPRINGF`` flux, ``FPRINGR`` radius in
     mosaic pixels, ``FPRINGN`` rows of both tables at or above that flux; the second
     tier writes ``FPRNG2F``, ``FPRNG2R`` and ``FPRNG2N`` the same way).  Returns
-    a dict with ``rows`` (of ``satstars``), ``rejected_rows`` (0 without
+    a dict with ``rows`` (of ``satstars``), ``snowball_rows`` (``FPSNOWN``, None
+    without it), ``rejected_rows`` (0 without
     ``rejected``), ``ring_rows`` (rows at or above ``ring_flux_min``, 0 without
     the ring extension), ``ring2_rows`` (the same for the second tier),
     ``pixels`` (finite pixels that became NaN), ``finite``
@@ -581,6 +622,9 @@ def mask_residual_i2d(i2d_path, satstars, filtername, instrument, kfac, margin_p
         header['FPMASKM'] = (float(margin_px),
                              'satstar footprint mask: margin [mosaic px]')
         header['FPMASKN'] = (n_rows, 'satstar footprint mask: rows')
+        if SNOWBALL_META in satstars.meta:
+            header['FPSNOWN'] = (int(satstars.meta[SNOWBALL_META]),
+                                 'satstar footprint mask: snowball rows left out')
         if rejected is not None:
             header['FPREJN'] = (n_rejected,
                                 'satstar footprint mask: rejected rows')
@@ -598,7 +642,8 @@ def mask_residual_i2d(i2d_path, satstars, filtername, instrument, kfac, margin_p
             header['FPRNG2N'] = (ring2_rows, 'satstar footprint mask: ring 2 rows')
         hdul['SCI'].data = sci
         hdul.flush()
-    return {'rows': n_rows, 'rejected_rows': n_rejected, 'ring_rows': ring_rows,
+    return {'rows': n_rows, 'snowball_rows': satstars.meta.get(SNOWBALL_META),
+            'rejected_rows': n_rejected, 'ring_rows': ring_rows,
             'ring2_rows': ring2_rows, 'pixels': pixels, 'finite': finite, 'scale': scale,
             'radius_p50': float(np.median(radius)) if len(radius) else float('nan'),
             'radius_max': float(np.max(radius)) if len(radius) else float('nan')}

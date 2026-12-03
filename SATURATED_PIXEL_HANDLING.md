@@ -613,6 +613,52 @@ these flag sets would remove the footgun of setting them individually.)*
   away (+0.10 → +0.22 mag fainter than dolphot); the F150W per-exposure fits
   are biased faint, and the brightest-of-N selection happened to offset part
   of that.  `SATSTAR_FLUX_STAT=brightest` restores the old statistic.
+- **Snowball veto** (opt-in, `SATSTAR_SNOWBALL_VETO_FRAC`,
+  `satstar_snowball_veto.py`): a cosmic-ray snowball saturates a few pixels
+  in one exposure, the satstar finder fits it as a star, and
+  `replace_saturated` then lets that fit overwrite the daophot row of the
+  star at the same position.  With the switch set, a consolidated satstar
+  row fitted in one exposure only (`n_frames_fit` 1) is vetoed when the
+  other exposures of the band cover its position, none of them has a
+  SATURATED core there, and their largest core excess is below
+  FRAC × 0.1 × `flux_fit`.  The core excess of one exposure is the maximum
+  of SCI within 1.5 px of the position (SATURATED and DO_NOT_USE pixels
+  masked) minus the median of the 5–9 px annulus; 0.1 approximates the
+  peak-pixel fraction of the PSF (the `psf_peak_frac` median of the satstar
+  fits on four 10678 tiles is 0.10 in F212N and 0.08 in F480M).  The veto acts after the position match:
+  a vetoed row overwrites no daophot row and is not appended, so the
+  daophot row it matched keeps its own photometry and goes through the m7
+  vetting.  A row with no other covering exposure is kept.  A row whose
+  landing core is NaN goes on the other exposures alone.  The restored
+  daophot row is then tested the same way at its own position, with
+  FRAC × 0.1 × its own daophot flux as the threshold and the landing
+  exposure of the vetoed row left out: it is removed when another exposure
+  covers it, none has a SATURATED core there, and their largest core excess
+  is below that threshold, since such a row is the snowball's own daophot
+  detection.  A restored row that no other exposure covers is kept, and the
+  log lists its position and flux.  In the cross-band merge,
+  `flag_near_saturated` leaves the vetoed rows out of the satstar positions
+  whose neighbours it flags, so a daophot row whose only satstar row within
+  the flag radius is a vetoed one keeps `near_saturated_{FILTER}` False.  The
+  merged-catalog residual render (`build_mergedcat_residuals`) takes the
+  vetoed fits out of each frame's satstar model: a frame's satstar fit within
+  0.1 arcsec of a vetoed row gets its share of the model added back to the
+  render base, with the model split among the frame's fits by flux-weighted
+  Moffat profiles (alpha 2 px, beta 1.5) within 100 px of the vetoed fit.  The
+  landing exposure then stops subtracting the snowball fit.  One log line per band and merge gives
+  the vetoed, restored, removed and unverified counts, and one line per band
+  of `flag_near_saturated` gives the vetoed rows left out and the flags that
+  change.  The render logs the number of vetoed rows and, per frame, the
+  fits it leaves out of the satstar model.  The veto also removes satstar fits
+  that sit on a SATURATED and DO_NOT_USE band at a detector edge: on the
+  gc-treasury 10678 tile o138 in F212N, a fit of `flux_fit` 134010 on rows
+  2041 to 2043 of nrca1 has a core excess of -130 in its landing exposure and
+  96 in the other covering exposure, against a threshold of 670.  On the tiles
+  o105, o118, o130 and o138, six of the 301 vetoed rows have a brighter catalog
+  row within 0.2 arcsec, and all six stay below their threshold in their other
+  covering exposures, with and without the model of that neighbour subtracted.
+  The switch is off in code; the tested recipe sets
+  `SATSTAR_SNOWBALL_VETO_FRAC=0.05`.
 - **Post-merge off-FOV cleanup** (`_clean_offfov_dups_and_offfield`): off-FOV
   `replaced_saturated` rows within 1.0″ collapse to one row (the per-frame fits of
   an off-FOV star scatter wider than the 0.15″ dedup). In-field rows follow
@@ -956,6 +1002,16 @@ these flag sets would remove the footgun of setting them individually.)*
     leave out whatever lies inside the disks: a leftover or a crater there is not
     measured.  The mask hides the model mismatch inside the footprint; it does not
     make the model fit.
+  - Snowball-vetoed rows (`SATSTAR_SNOWBALL_VETO_FRAC`, section 6;
+    `residual_footprint_mask`).  With the snowball veto on, the disks leave out the
+    consolidated rows that the veto vetoes, through the verdict `replace_saturated`
+    reaches (`satstar_snowball_veto.veto_mask` over the exposures the merge reads: the
+    phase of the pass and the frame variants of its frames).  `replace_saturated`
+    writes and appends no vetoed row, so its disk would blank the daophot star that
+    the veto restored, or empty sky.  Position-only rows keep their disks.  The SCI
+    header records `FPSNOWN`, the number of rows left out, and the log line of the
+    mask gives it.  The DQ_SATURATED footprint below does not read the satstar rows,
+    so with that extension on a snowball's own saturated pixels are still blanked.
   - Ring-zone extension (`MERGEDCAT_FOOTPRINT_MASK_RING_FLUX_MIN` with
     `MERGEDCAT_FOOTPRINT_MASK_RING_RADIUS_PX`; `residual_footprint_mask`).  Off unless
     `KFAC` and `RING_FLUX_MIN` are above 0; neither ring variable is read otherwise.  A
@@ -1502,6 +1558,7 @@ consolidated catalog silently goes stale again the next time a frame moves.
 | `SATSTAR_FLUX_STAT` | median | consolidated `flux_fit`: `median` of the per-exposure fluxes, or `brightest` (the representative's own flux, the old behaviour; kept as `flux_brightest_fit` either way) |
 | `SATSTAR_REPLACE_RADIUS_FWHM` | 1.5 | radius of `replace_saturated`'s mutual-nearest second pass (a satstar the tight per-band radius missed pairs with its clipped daophot row) in units of the band's PSF FWHM, capped at 0.5"; a fixed 0.5" (3–17 FWHM in NIRCam) let a satstar with no daophot row of its own overwrite its nearest neighbour star |
 | `SATSTAR_REPLACE_RADIUS_ARCSEC` | (unset) | fixed second-pass radius in arcsec, overriding `SATSTAR_REPLACE_RADIUS_FWHM`; 0.5 restores the radius used before the FWHM scaling, 0 disables the second pass |
+| `SATSTAR_SNOWBALL_VETO_FRAC` | (unset: off) | snowball veto of single-exposure satstar rows in `replace_saturated` (section 6): vetoed when the band's other covering exposures show a core excess below FRAC × 0.1 × `flux_fit`; the matched daophot row stays unless those exposures also show a core excess below FRAC × 0.1 × its own flux, `flag_near_saturated` leaves the vetoed rows out, and the merged-catalog residual render leaves their fits out of the per-frame satstar model.  Unset, blank or 0: off; a value outside [0, 1] raises `ValueError`.  With the footprint mask on, its disks leave out the vetoed rows (`FPSNOWN`).  Recipe: `SATSTAR_SNOWBALL_VETO_FRAC=0.05` |
 | `SATSTAR_FP_*` (11 vars: `_REJECT`, `_REJECT_RATIO`, `_REJECT_MIN_N`, `_REJECT_BRIGHTFRAC`, `_FLUXRATIO`, `_MERGE_MAX_ARCSEC`, `_COMP_ARCSEC`, `_BIG_ARCSEC`, `_BIGCORE_ARCSEC`, `_BIGCORE_MERGE_ARCSEC`, `_USE_ANCHOR`) | see `merge_catalogs.py` | false-positive rejection / merging at consolidation |
 | `SATSTAR_PIXSCALE_ARCSEC` | 0.063 | pixel scale used by those radii (no `FP_` in the name) |
 | `STPSF_PATH` | (required) | WebbPSF grid data (set before import) |
