@@ -1,0 +1,465 @@
+=== o138art_53197054_0.log
+task 0: arm c5 frame e5 stem jw10678138001_02101_00005_nrcb2 targets 877.10,143.39;876.89,156.24 work o138art5 switches 1394
+switch env: NEARSAT_CONTINUOUS_DIST=1 POSITIVE_SPIKE_MASK_MAX_UNUSABLE=unset MERGE_PARTIAL_BOX_FRAC_MIN=unset MERGE_PARTIAL_BOX_ZMAX=unset
+[manual] NEARSAT_CONTINUOUS_DIST: near-saturation filter uses the unrounded fitted position
+      d= 0.24 idx=38120 xy=(876.87,143.33) flux=8829 keep=True
+      d= 0.74 idx=18248 xy=(876.17,156.40) flux=6514 keep=True
+  [seed (x_init,y_init)] 43359 rows
+    target (877.1,143.4): 1 row(s) within 6 px
+      d= 0.24 x_init=876.9 y_init=143.3 flux_init=8829
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.74 x_init=876.2 y_init=156.4 flux_init=6514
+  [raw group-fit result] 43359 rows
+    target (877.1,143.4): 1 row(s) within 6 px
+      d= 0.42 id=37967 group_id=28906 group_size=1 x_init=876.9 y_init=143.3 flux_init=8829 x_fit=876.7 y_fit=143.6 flux_fit=8295 qfit=0.6127 flags=1 local_bkg=96.87
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35
+      d= 0.42 idx=37966 xy=(876.73,143.59) flux=8295 keep=True owner=37966 (owner flux 8295)
+      d= 0.00 idx=18131 xy=(876.89,156.24) flux=9107 keep=True owner=18131 (owner flux 9107)
+  [_filter_near_saturation BEFORE] 43335 rows
+    target (877.1,143.4): 1 row(s) within 6 px
+      d= 0.42 id=37967 group_id=28906 group_size=1 x_init=876.9 y_init=143.3 flux_init=8829 x_fit=876.7 y_fit=143.6 flux_fit=8295 qfit=0.6127 flags=1 local_bkg=96.87
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35
+2026-11-28T12:04:28.668775: Saturation-proximity filter (m7): continuous distance <= 1.0 px of a SATURATED pixel centre: 26 fits (rounded-pixel rule: 28; kept only by the continuous rule 3, dropped only by it 1)
+2026-11-28T12:04:28.677682: Saturation-proximity filter (m7): kept 4 fit(s) at satstar implied-peak-gate rejects (r=1.17px; the gate hands these stars to daophot)
+2026-11-28T12:04:28.677760: Saturation-proximity filter (m7): dropping 22 fits within 1.0 pix of a SATURATED-DQ pixel (continuous distance) (43335 -> 43313); sat_pixels_in_frame=1960
+  [_filter_near_saturation AFTER] 43313 rows
+    target (877.1,143.4): 1 row(s) within 6 px
+      d= 0.42 id=37967 group_id=28906 group_size=1 x_init=876.9 y_init=143.3 flux_init=8829 x_fit=876.7 y_fit=143.6 flux_fit=8295 qfit=0.6127 flags=1 local_bkg=96.87
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35
+  [ART numbers] sig_K=3.0 ratio_cut=1.0 err_med=2.339 gate threshold=7.0169 protect_xy=None protect_radius_pix=0.0
+      ART target (877.10,143.39) d= 0.42 id=37967 xy=(876.730,143.589) flux_fit=8295.2 pixel=(877,144) sat_val=1349.3 dao_val=817.34 ratio=0.6057 in_gate=True nearest protect seed=None
+         satstar model rows y=143:    251.21    331.10    809.00   DAO model:    567.39    733.36    352.50
+         satstar model rows y=144:   1068.87   1349.32    921.58   DAO model:    633.25    817.34    408.78
+         satstar model rows y=145:  10406.90  16301.50   8672.74   DAO model:    267.21    359.47    168.75
+      ART target (876.89,156.24) d= 0.00 id=18132 xy=(876.891,156.244) flux_fit=9107.2 pixel=(877,156) sat_val=861.48 dao_val=951.12 ratio=1.1041 in_gate=True nearest protect seed=None
+         satstar model rows y=155:   2661.71   5666.42   2799.07   DAO model:    292.10    458.09    240.86
+         satstar model rows y=156:     78.93    861.48    188.06   DAO model:    633.27    951.12    550.34
+         satstar model rows y=157:    419.41      0.01    275.91   DAO model:    505.31    767.67    445.44
+  [_filter_satstar_artifacts BEFORE] 43313 rows
+    target (877.1,143.4): 1 row(s) within 6 px
+      d= 0.42 id=37967 group_id=28906 group_size=1 x_init=876.9 y_init=143.3 flux_init=8829 x_fit=876.7 y_fit=143.6 flux_fit=8295 qfit=0.6127 flags=1 local_bkg=96.87
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35
+2026-11-28T12:05:11.390679: Satstar-artifact filter (m7): dropping 1441 fits with dao_model < 1.00*sat_model on sat>3.0*err_med (err_med=2.34); 43313 -> 41872
+  [_filter_satstar_artifacts AFTER] 41872 rows
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35 model_overshoot=False model_data_peak_ratio=1.055
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35 model_overshoot=False model_data_peak_ratio=1.055 forced_refit=False
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35 model_overshoot=False model_data_peak_ratio=1.055 forced_refit=False
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35 model_overshoot=False model_data_peak_ratio=1.055 forced_refit=False
+=== o138art_53197054_1.log
+task 1: arm c3 frame e3 stem jw10678138001_02101_00003_nrcb2 targets 97.54,493.51;98.42,507.46 work o138art3 switches 1394
+switch env: NEARSAT_CONTINUOUS_DIST=1 POSITIVE_SPIKE_MASK_MAX_UNUSABLE=unset MERGE_PARTIAL_BOX_FRAC_MIN=unset MERGE_PARTIAL_BOX_ZMAX=unset
+[manual] NEARSAT_CONTINUOUS_DIST: near-saturation filter uses the unrounded fitted position
+      d= 0.45 idx=39157 xy=(97.99,493.51) flux=8829 keep=True
+  [seed (x_init,y_init)] 42416 rows
+    target (97.5,493.5): 1 row(s) within 6 px
+      d= 0.45 x_init=97.99 y_init=493.5 flux_init=8829
+    target (98.4,507.5): 1 row(s) within 6 px
+  [raw group-fit result] 42416 rows
+    target (97.5,493.5): 1 row(s) within 6 px
+      d= 0.00 id=39042 group_id=29777 group_size=1 x_init=97.99 y_init=493.5 flux_init=8829 x_fit=97.54 y_fit=493.5 flux_fit=9470 qfit=0.3638 flags=1 local_bkg=82.65
+    target (98.4,507.5): 1 row(s) within 6 px
+      d= 0.00 id=28282 group_id=22486 group_size=1 x_init=97.21 y_init=506.6 flux_init=6514 x_fit=98.42 y_fit=507.5 flux_fit=7346 qfit=0.8768 flags=1 local_bkg=44.28
+      d= 0.00 idx=39041 xy=(97.54,493.51) flux=9470 keep=True owner=39041 (owner flux 9470)
+      d= 0.00 idx=28281 xy=(98.42,507.46) flux=7346 keep=True owner=28281 (owner flux 7346)
+  [_filter_near_saturation BEFORE] 42384 rows
+    target (97.5,493.5): 1 row(s) within 6 px
+      d= 0.00 id=39042 group_id=29777 group_size=1 x_init=97.99 y_init=493.5 flux_init=8829 x_fit=97.54 y_fit=493.5 flux_fit=9470 qfit=0.3638 flags=1 local_bkg=82.65
+    target (98.4,507.5): 1 row(s) within 6 px
+      d= 0.00 id=28282 group_id=22486 group_size=1 x_init=97.21 y_init=506.6 flux_init=6514 x_fit=98.42 y_fit=507.5 flux_fit=7346 qfit=0.8768 flags=1 local_bkg=44.28
+2026-11-28T12:04:22.387195: Saturation-proximity filter (m7): continuous distance <= 1.0 px of a SATURATED pixel centre: 18 fits (rounded-pixel rule: 22; kept only by the continuous rule 4, dropped only by it 0)
+2026-11-28T12:04:22.395523: Saturation-proximity filter (m7): kept 2 fit(s) at satstar implied-peak-gate rejects (r=1.17px; the gate hands these stars to daophot)
+2026-11-28T12:04:22.395594: Saturation-proximity filter (m7): dropping 16 fits within 1.0 pix of a SATURATED-DQ pixel (continuous distance) (42384 -> 42368); sat_pixels_in_frame=1624
+  [_filter_near_saturation AFTER] 42368 rows
+    target (97.5,493.5): 1 row(s) within 6 px
+      d= 0.00 id=39042 group_id=29777 group_size=1 x_init=97.99 y_init=493.5 flux_init=8829 x_fit=97.54 y_fit=493.5 flux_fit=9470 qfit=0.3638 flags=1 local_bkg=82.65
+    target (98.4,507.5): 1 row(s) within 6 px
+      d= 0.00 id=28282 group_id=22486 group_size=1 x_init=97.21 y_init=506.6 flux_init=6514 x_fit=98.42 y_fit=507.5 flux_fit=7346 qfit=0.8768 flags=1 local_bkg=44.28
+  [ART numbers] sig_K=3.0 ratio_cut=1.0 err_med=2.3861 gate threshold=7.1584 protect_xy=None protect_radius_pix=0.0
+      ART target (97.54,493.51) d= 0.00 id=39042 xy=(97.540,493.510) flux_fit=9469.9 pixel=(98,494) sat_val=727.5 dao_val=844.53 ratio=1.1609 in_gate=True nearest protect seed=None
+         satstar model rows y=493:     26.50      0.00      0.00   DAO model:    773.30    828.70    335.02
+         satstar model rows y=494:    662.95    727.50    663.53   DAO model:    784.53    844.53    344.55
+         satstar model rows y=495:   7148.01  13983.13   7640.17   DAO model:    307.93    336.27    120.11
+      ART target (98.42,507.46) d= 0.00 id=28282 xy=(98.418,507.464) flux_fit=7346.2 pixel=(98,507) sat_val=0.0055331 dao_val=653.46 ratio=118099.2616 in_gate=False nearest protect seed=None
+         satstar model rows y=506:    250.72    716.39    869.80   DAO model:     84.73    252.80    237.87
+         satstar model rows y=507:    602.45      0.01      0.00   DAO model:    249.18    653.46    621.81
+         satstar model rows y=508:      0.01      0.01      0.00   DAO model:    235.85    632.85    604.40
+  [_filter_satstar_artifacts BEFORE] 42368 rows
+    target (97.5,493.5): 1 row(s) within 6 px
+      d= 0.00 id=39042 group_id=29777 group_size=1 x_init=97.99 y_init=493.5 flux_init=8829 x_fit=97.54 y_fit=493.5 flux_fit=9470 qfit=0.3638 flags=1 local_bkg=82.65
+    target (98.4,507.5): 1 row(s) within 6 px
+      d= 0.00 id=28282 group_id=22486 group_size=1 x_init=97.21 y_init=506.6 flux_init=6514 x_fit=98.42 y_fit=507.5 flux_fit=7346 qfit=0.8768 flags=1 local_bkg=44.28
+2026-11-28T12:05:04.392887: Satstar-artifact filter (m7): dropping 1230 fits with dao_model < 1.00*sat_model on sat>3.0*err_med (err_med=2.39); 42368 -> 41138
+  [_filter_satstar_artifacts AFTER] 41138 rows
+    target (97.5,493.5): 1 row(s) within 6 px
+      d= 0.00 id=39042 group_id=29777 group_size=1 x_init=97.99 y_init=493.5 flux_init=8829 x_fit=97.54 y_fit=493.5 flux_fit=9470 qfit=0.3638 flags=1 local_bkg=82.65
+    target (98.4,507.5): 1 row(s) within 6 px
+      d= 0.00 id=28282 group_id=22486 group_size=1 x_init=97.21 y_init=506.6 flux_init=6514 x_fit=98.42 y_fit=507.5 flux_fit=7346 qfit=0.8768 flags=1 local_bkg=44.28
+    target (97.5,493.5): 1 row(s) within 6 px
+      d= 0.00 id=39042 group_id=29777 group_size=1 x_init=97.99 y_init=493.5 flux_init=8829 x_fit=97.54 y_fit=493.5 flux_fit=9470 qfit=0.3638 flags=1 local_bkg=82.65
+    target (98.4,507.5): 1 row(s) within 6 px
+      d= 0.00 id=28282 group_id=22486 group_size=1 x_init=97.21 y_init=506.6 flux_init=6514 x_fit=98.42 y_fit=507.5 flux_fit=7346 qfit=0.8768 flags=1 local_bkg=44.28
+    target (97.5,493.5): 1 row(s) within 6 px
+      d= 0.00 id=39042 group_id=29777 group_size=1 x_init=97.99 y_init=493.5 flux_init=8829 x_fit=97.54 y_fit=493.5 flux_fit=9470 qfit=0.3638 flags=1 local_bkg=82.65 model_overshoot=False model_data_peak_ratio=0.7888
+    target (98.4,507.5): 1 row(s) within 6 px
+      d= 0.00 id=28282 group_id=22486 group_size=1 x_init=97.21 y_init=506.6 flux_init=6514 x_fit=98.42 y_fit=507.5 flux_fit=7346 qfit=0.8768 flags=1 local_bkg=44.28 model_overshoot=False model_data_peak_ratio=0.7713
+    target (97.5,493.5): 0 row(s) within 6 px
+    target (98.4,507.5): 0 row(s) within 6 px
+    target (97.5,493.5): 0 row(s) within 6 px
+    target (98.4,507.5): 0 row(s) within 6 px
+    target (97.5,493.5): 0 row(s) within 6 px
+    target (98.4,507.5): 0 row(s) within 6 px
+    target (97.5,493.5): 0 row(s) within 6 px
+    target (98.4,507.5): 0 row(s) within 6 px
+    target (97.5,493.5): 0 row(s) within 6 px
+    target (98.4,507.5): 0 row(s) within 6 px
+    target (97.5,493.5): 0 row(s) within 6 px
+    target (98.4,507.5): 0 row(s) within 6 px
+    target (97.5,493.5): 0 row(s) within 6 px
+    target (98.4,507.5): 0 row(s) within 6 px
+    target (97.5,493.5): 0 row(s) within 6 px
+    target (98.4,507.5): 0 row(s) within 6 px
+    target (97.5,493.5): 0 row(s) within 6 px
+    target (98.4,507.5): 0 row(s) within 6 px
+    target (97.5,493.5): 0 row(s) within 6 px
+    target (98.4,507.5): 0 row(s) within 6 px
+    target (97.5,493.5): 1 row(s) within 6 px
+      d= 0.00 id=39042 group_id=29777 group_size=1 x_init=97.99 y_init=493.5 flux_init=8829 x_fit=97.54 y_fit=493.5 flux_fit=9470 qfit=0.3638 flags=1 local_bkg=82.65 model_overshoot=False model_data_peak_ratio=0.7888 forced_refit=False
+    target (98.4,507.5): 1 row(s) within 6 px
+      d= 0.00 id=28282 group_id=22486 group_size=1 x_init=97.21 y_init=506.6 flux_init=6514 x_fit=98.42 y_fit=507.5 flux_fit=7346 qfit=0.8768 flags=1 local_bkg=44.28 model_overshoot=False model_data_peak_ratio=0.7713 forced_refit=False
+    target (97.5,493.5): 1 row(s) within 6 px
+      d= 0.00 id=39042 group_id=29777 group_size=1 x_init=97.99 y_init=493.5 flux_init=8829 x_fit=97.54 y_fit=493.5 flux_fit=9470 qfit=0.3638 flags=1 local_bkg=82.65 model_overshoot=False model_data_peak_ratio=0.7888 forced_refit=False
+    target (98.4,507.5): 1 row(s) within 6 px
+      d= 0.00 id=28282 group_id=22486 group_size=1 x_init=97.21 y_init=506.6 flux_init=6514 x_fit=98.42 y_fit=507.5 flux_fit=7346 qfit=0.8768 flags=1 local_bkg=44.28 model_overshoot=False model_data_peak_ratio=0.7713 forced_refit=False
+    target (97.5,493.5): 1 row(s) within 6 px
+      d= 0.00 id=39042 group_id=29777 group_size=1 x_init=97.99 y_init=493.5 flux_init=8829 x_fit=97.54 y_fit=493.5 flux_fit=9470 qfit=0.3638 flags=1 local_bkg=82.65 model_overshoot=False model_data_peak_ratio=0.7888 forced_refit=False
+    target (98.4,507.5): 1 row(s) within 6 px
+      d= 0.00 id=28282 group_id=22486 group_size=1 x_init=97.21 y_init=506.6 flux_init=6514 x_fit=98.42 y_fit=507.5 flux_fit=7346 qfit=0.8768 flags=1 local_bkg=44.28 model_overshoot=False model_data_peak_ratio=0.7713 forced_refit=False
+=== o138art_53197054_2.log
+task 2: arm c6 frame e6 stem jw10678138001_02101_00006_nrcb2 targets 100.65,150.69;100.71,165.26 work o138art6 switches 1394
+switch env: NEARSAT_CONTINUOUS_DIST=1 POSITIVE_SPIKE_MASK_MAX_UNUSABLE=unset MERGE_PARTIAL_BOX_FRAC_MIN=unset MERGE_PARTIAL_BOX_ZMAX=unset
+[manual] NEARSAT_CONTINUOUS_DIST: near-saturation filter uses the unrounded fitted position
+      d= 0.45 idx=38810 xy=(100.58,151.14) flux=8829 keep=True
+  [seed (x_init,y_init)] 42836 rows
+    target (100.7,150.7): 1 row(s) within 6 px
+      d= 0.45 x_init=100.6 y_init=151.1 flux_init=8829
+    target (100.7,165.3): 1 row(s) within 6 px
+  [raw group-fit result] 42836 rows
+    target (100.7,150.7): 1 row(s) within 6 px
+      d= 0.00 id=38674 group_id=29428 group_size=1 x_init=100.6 y_init=151.1 flux_init=8829 x_fit=100.6 y_fit=150.7 flux_fit=8465 qfit=0.5639 flags=1 local_bkg=89.06
+    target (100.7,165.3): 1 row(s) within 6 px
+      d= 0.00 id=28859 group_id=22600 group_size=1 x_init=99.8 y_init=164.2 flux_init=6514 x_fit=100.7 y_fit=165.3 flux_fit=6719 qfit=0.3598 flags=1 local_bkg=42.83
+      d= 0.00 idx=38673 xy=(100.65,150.69) flux=8465 keep=True owner=38673 (owner flux 8465)
+      d= 0.00 idx=28858 xy=(100.71,165.26) flux=6719 keep=True owner=28858 (owner flux 6719)
+  [_filter_near_saturation BEFORE] 42803 rows
+    target (100.7,150.7): 1 row(s) within 6 px
+      d= 0.00 id=38674 group_id=29428 group_size=1 x_init=100.6 y_init=151.1 flux_init=8829 x_fit=100.6 y_fit=150.7 flux_fit=8465 qfit=0.5639 flags=1 local_bkg=89.06
+    target (100.7,165.3): 1 row(s) within 6 px
+      d= 0.00 id=28859 group_id=22600 group_size=1 x_init=99.8 y_init=164.2 flux_init=6514 x_fit=100.7 y_fit=165.3 flux_fit=6719 qfit=0.3598 flags=1 local_bkg=42.83
+2026-11-28T12:04:27.625290: Saturation-proximity filter (m7): continuous distance <= 1.0 px of a SATURATED pixel centre: 23 fits (rounded-pixel rule: 27; kept only by the continuous rule 4, dropped only by it 0)
+2026-11-28T12:04:27.633706: Saturation-proximity filter (m7): kept 4 fit(s) at satstar implied-peak-gate rejects (r=1.17px; the gate hands these stars to daophot)
+2026-11-28T12:04:27.633788: Saturation-proximity filter (m7): dropping 19 fits within 1.0 pix of a SATURATED-DQ pixel (continuous distance) (42803 -> 42784); sat_pixels_in_frame=1857
+  [_filter_near_saturation AFTER] 42784 rows
+    target (100.7,150.7): 1 row(s) within 6 px
+      d= 0.00 id=38674 group_id=29428 group_size=1 x_init=100.6 y_init=151.1 flux_init=8829 x_fit=100.6 y_fit=150.7 flux_fit=8465 qfit=0.5639 flags=1 local_bkg=89.06
+    target (100.7,165.3): 1 row(s) within 6 px
+      d= 0.00 id=28859 group_id=22600 group_size=1 x_init=99.8 y_init=164.2 flux_init=6514 x_fit=100.7 y_fit=165.3 flux_fit=6719 qfit=0.3598 flags=1 local_bkg=42.83
+  [ART numbers] sig_K=3.0 ratio_cut=1.0 err_med=2.3654 gate threshold=7.0963 protect_xy=None protect_radius_pix=0.0
+      ART target (100.65,150.69) d= 0.00 id=38674 xy=(100.647,150.687) flux_fit=8464.8 pixel=(101,151) sat_val=274.9 dao_val=838.59 ratio=3.0505 in_gate=True nearest protect seed=None
+         satstar model rows y=150:      0.01      0.01   1308.31   DAO model:    574.93    687.78    303.87
+         satstar model rows y=151:    460.63    274.90    723.47   DAO model:    702.01    838.59    384.52
+         satstar model rows y=152:   2185.88   2286.93   1566.88   DAO model:    326.11    399.09    170.02
+      ART target (100.71,165.26) d= 0.00 id=28859 xy=(100.710,165.258) flux_fit=6718.7 pixel=(101,165) sat_val=159.33 dao_val=680.63 ratio=4.2720 in_gate=True nearest protect seed=None
+         satstar model rows y=164:    290.79    346.99     76.12   DAO model:    248.94    323.53    141.84
+         satstar model rows y=165:    257.77    159.33   1415.62   DAO model:    539.34    680.63    331.00
+         satstar model rows y=166:      0.01      0.01   1699.19   DAO model:    433.01    554.85    268.03
+  [_filter_satstar_artifacts BEFORE] 42784 rows
+    target (100.7,150.7): 1 row(s) within 6 px
+      d= 0.00 id=38674 group_id=29428 group_size=1 x_init=100.6 y_init=151.1 flux_init=8829 x_fit=100.6 y_fit=150.7 flux_fit=8465 qfit=0.5639 flags=1 local_bkg=89.06
+    target (100.7,165.3): 1 row(s) within 6 px
+      d= 0.00 id=28859 group_id=22600 group_size=1 x_init=99.8 y_init=164.2 flux_init=6514 x_fit=100.7 y_fit=165.3 flux_fit=6719 qfit=0.3598 flags=1 local_bkg=42.83
+2026-11-28T12:05:09.227577: Satstar-artifact filter (m7): dropping 1313 fits with dao_model < 1.00*sat_model on sat>3.0*err_med (err_med=2.37); 42784 -> 41471
+  [_filter_satstar_artifacts AFTER] 41471 rows
+    target (100.7,150.7): 1 row(s) within 6 px
+      d= 0.00 id=38674 group_id=29428 group_size=1 x_init=100.6 y_init=151.1 flux_init=8829 x_fit=100.6 y_fit=150.7 flux_fit=8465 qfit=0.5639 flags=1 local_bkg=89.06
+    target (100.7,165.3): 1 row(s) within 6 px
+      d= 0.00 id=28859 group_id=22600 group_size=1 x_init=99.8 y_init=164.2 flux_init=6514 x_fit=100.7 y_fit=165.3 flux_fit=6719 qfit=0.3598 flags=1 local_bkg=42.83
+    target (100.7,150.7): 1 row(s) within 6 px
+      d= 0.00 id=38674 group_id=29428 group_size=1 x_init=100.6 y_init=151.1 flux_init=8829 x_fit=100.6 y_fit=150.7 flux_fit=8465 qfit=0.5639 flags=1 local_bkg=89.06
+    target (100.7,165.3): 1 row(s) within 6 px
+      d= 0.00 id=28859 group_id=22600 group_size=1 x_init=99.8 y_init=164.2 flux_init=6514 x_fit=100.7 y_fit=165.3 flux_fit=6719 qfit=0.3598 flags=1 local_bkg=42.83
+    target (100.7,150.7): 1 row(s) within 6 px
+      d= 0.00 id=38674 group_id=29428 group_size=1 x_init=100.6 y_init=151.1 flux_init=8829 x_fit=100.6 y_fit=150.7 flux_fit=8465 qfit=0.5639 flags=1 local_bkg=89.06 model_overshoot=False model_data_peak_ratio=1.184
+    target (100.7,165.3): 1 row(s) within 6 px
+      d= 0.00 id=28859 group_id=22600 group_size=1 x_init=99.8 y_init=164.2 flux_init=6514 x_fit=100.7 y_fit=165.3 flux_fit=6719 qfit=0.3598 flags=1 local_bkg=42.83 model_overshoot=False model_data_peak_ratio=0.7292
+    target (100.7,150.7): 0 row(s) within 6 px
+    target (100.7,165.3): 0 row(s) within 6 px
+    target (100.7,150.7): 0 row(s) within 6 px
+    target (100.7,165.3): 0 row(s) within 6 px
+    target (100.7,150.7): 0 row(s) within 6 px
+    target (100.7,165.3): 0 row(s) within 6 px
+    target (100.7,150.7): 0 row(s) within 6 px
+    target (100.7,165.3): 0 row(s) within 6 px
+    target (100.7,150.7): 0 row(s) within 6 px
+    target (100.7,165.3): 0 row(s) within 6 px
+    target (100.7,150.7): 0 row(s) within 6 px
+    target (100.7,165.3): 0 row(s) within 6 px
+    target (100.7,150.7): 0 row(s) within 6 px
+    target (100.7,165.3): 0 row(s) within 6 px
+    target (100.7,150.7): 0 row(s) within 6 px
+    target (100.7,165.3): 0 row(s) within 6 px
+    target (100.7,150.7): 0 row(s) within 6 px
+    target (100.7,165.3): 0 row(s) within 6 px
+    target (100.7,150.7): 0 row(s) within 6 px
+    target (100.7,165.3): 0 row(s) within 6 px
+    target (100.7,150.7): 1 row(s) within 6 px
+      d= 0.00 id=38674 group_id=29428 group_size=1 x_init=100.6 y_init=151.1 flux_init=8829 x_fit=100.6 y_fit=150.7 flux_fit=8465 qfit=0.5639 flags=1 local_bkg=89.06 model_overshoot=False model_data_peak_ratio=1.184 forced_refit=False
+    target (100.7,165.3): 1 row(s) within 6 px
+      d= 0.00 id=28859 group_id=22600 group_size=1 x_init=99.8 y_init=164.2 flux_init=6514 x_fit=100.7 y_fit=165.3 flux_fit=6719 qfit=0.3598 flags=1 local_bkg=42.83 model_overshoot=False model_data_peak_ratio=0.7292 forced_refit=False
+    target (100.7,150.7): 1 row(s) within 6 px
+      d= 0.00 id=38674 group_id=29428 group_size=1 x_init=100.6 y_init=151.1 flux_init=8829 x_fit=100.6 y_fit=150.7 flux_fit=8465 qfit=0.5639 flags=1 local_bkg=89.06 model_overshoot=False model_data_peak_ratio=1.184 forced_refit=False
+    target (100.7,165.3): 1 row(s) within 6 px
+      d= 0.00 id=28859 group_id=22600 group_size=1 x_init=99.8 y_init=164.2 flux_init=6514 x_fit=100.7 y_fit=165.3 flux_fit=6719 qfit=0.3598 flags=1 local_bkg=42.83 model_overshoot=False model_data_peak_ratio=0.7292 forced_refit=False
+    target (100.7,150.7): 1 row(s) within 6 px
+      d= 0.00 id=38674 group_id=29428 group_size=1 x_init=100.6 y_init=151.1 flux_init=8829 x_fit=100.6 y_fit=150.7 flux_fit=8465 qfit=0.5639 flags=1 local_bkg=89.06 model_overshoot=False model_data_peak_ratio=1.184 forced_refit=False
+    target (100.7,165.3): 1 row(s) within 6 px
+      d= 0.00 id=28859 group_id=22600 group_size=1 x_init=99.8 y_init=164.2 flux_init=6514 x_fit=100.7 y_fit=165.3 flux_fit=6719 qfit=0.3598 flags=1 local_bkg=42.83 model_overshoot=False model_data_peak_ratio=0.7292 forced_refit=False
+=== o138e5_53195893_0.log
+task 0: arm b0 frame e5 stem jw10678138001_02101_00005_nrcb2 targets 877.10,143.39;876.89,156.24 work o138e5b0 switches none
+switch env: NEARSAT_CONTINUOUS_DIST=unset POSITIVE_SPIKE_MASK_MAX_UNUSABLE=unset MERGE_PARTIAL_BOX_FRAC_MIN=unset MERGE_PARTIAL_BOX_ZMAX=unset
+      d= 0.24 idx=38120 xy=(876.87,143.33) flux=8829 keep=True
+      d= 0.74 idx=18248 xy=(876.17,156.40) flux=6514 keep=True
+  [seed (x_init,y_init)] 43359 rows
+    target (877.1,143.4): 1 row(s) within 6 px
+      d= 0.24 x_init=876.9 y_init=143.3 flux_init=8829
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.74 x_init=876.2 y_init=156.4 flux_init=6514
+  [raw group-fit result] 43359 rows
+    target (877.1,143.4): 1 row(s) within 6 px
+      d= 0.42 id=37967 group_id=28906 group_size=1 x_init=876.9 y_init=143.3 flux_init=8829 x_fit=876.7 y_fit=143.6 flux_fit=8295 qfit=0.6127 flags=1 local_bkg=96.87
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35
+      d= 0.42 idx=37966 xy=(876.73,143.59) flux=8295 keep=True owner=37966 (owner flux 8295)
+      d= 0.00 idx=18131 xy=(876.89,156.24) flux=9107 keep=True owner=18131 (owner flux 9107)
+  [_filter_near_saturation BEFORE] 43335 rows
+    target (877.1,143.4): 1 row(s) within 6 px
+      d= 0.42 id=37967 group_id=28906 group_size=1 x_init=876.9 y_init=143.3 flux_init=8829 x_fit=876.7 y_fit=143.6 flux_fit=8295 qfit=0.6127 flags=1 local_bkg=96.87
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35
+2026-11-28T11:53:25.063185: Saturation-proximity filter (m7): kept 4 fit(s) at satstar implied-peak-gate rejects (r=1.17px; the gate hands these stars to daophot)
+2026-11-28T11:53:25.063331: Saturation-proximity filter (m7): dropping 24 fits within 1.0 pix of a SATURATED-DQ pixel (43335 -> 43311); sat_pixels_in_frame=1960
+2026-11-28T11:53:25.063860:      18132    876.89    156.24      9107.15      1.00
+2026-11-28T11:53:25.063881:      37967    876.73    143.59      8295.20      1.00
+  [_filter_near_saturation AFTER] 43311 rows
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+  [_filter_satstar_artifacts BEFORE] 43311 rows
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+2026-11-28T11:53:46.252061: Satstar-artifact filter (m7): dropping 1439 fits with dao_model < 1.00*sat_model on sat>3.0*err_med (err_med=2.34); 43311 -> 41872
+  [_filter_satstar_artifacts AFTER] 41872 rows
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+=== o138e5_53195893_1.log
+task 1: arm b2 frame e5 stem jw10678138001_02101_00005_nrcb2 targets 877.10,143.39;876.89,156.24 work o138e5b2 switches 1394
+switch env: NEARSAT_CONTINUOUS_DIST=1 POSITIVE_SPIKE_MASK_MAX_UNUSABLE=unset MERGE_PARTIAL_BOX_FRAC_MIN=unset MERGE_PARTIAL_BOX_ZMAX=unset
+[manual] NEARSAT_CONTINUOUS_DIST: near-saturation filter uses the unrounded fitted position
+      d= 0.24 idx=38120 xy=(876.87,143.33) flux=8829 keep=True
+      d= 0.74 idx=18248 xy=(876.17,156.40) flux=6514 keep=True
+  [seed (x_init,y_init)] 43359 rows
+    target (877.1,143.4): 1 row(s) within 6 px
+      d= 0.24 x_init=876.9 y_init=143.3 flux_init=8829
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.74 x_init=876.2 y_init=156.4 flux_init=6514
+  [raw group-fit result] 43359 rows
+    target (877.1,143.4): 1 row(s) within 6 px
+      d= 0.42 id=37967 group_id=28906 group_size=1 x_init=876.9 y_init=143.3 flux_init=8829 x_fit=876.7 y_fit=143.6 flux_fit=8295 qfit=0.6127 flags=1 local_bkg=96.87
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35
+      d= 0.42 idx=37966 xy=(876.73,143.59) flux=8295 keep=True owner=37966 (owner flux 8295)
+      d= 0.00 idx=18131 xy=(876.89,156.24) flux=9107 keep=True owner=18131 (owner flux 9107)
+  [_filter_near_saturation BEFORE] 43335 rows
+    target (877.1,143.4): 1 row(s) within 6 px
+      d= 0.42 id=37967 group_id=28906 group_size=1 x_init=876.9 y_init=143.3 flux_init=8829 x_fit=876.7 y_fit=143.6 flux_fit=8295 qfit=0.6127 flags=1 local_bkg=96.87
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35
+2026-11-28T11:53:37.581081: Saturation-proximity filter (m7): continuous distance <= 1.0 px of a SATURATED pixel centre: 26 fits (rounded-pixel rule: 28; kept only by the continuous rule 3, dropped only by it 1)
+2026-11-28T11:53:37.589694: Saturation-proximity filter (m7): kept 4 fit(s) at satstar implied-peak-gate rejects (r=1.17px; the gate hands these stars to daophot)
+2026-11-28T11:53:37.589771: Saturation-proximity filter (m7): dropping 22 fits within 1.0 pix of a SATURATED-DQ pixel (continuous distance) (43335 -> 43313); sat_pixels_in_frame=1960
+  [_filter_near_saturation AFTER] 43313 rows
+    target (877.1,143.4): 1 row(s) within 6 px
+      d= 0.42 id=37967 group_id=28906 group_size=1 x_init=876.9 y_init=143.3 flux_init=8829 x_fit=876.7 y_fit=143.6 flux_fit=8295 qfit=0.6127 flags=1 local_bkg=96.87
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35
+  [_filter_satstar_artifacts BEFORE] 43313 rows
+    target (877.1,143.4): 1 row(s) within 6 px
+      d= 0.42 id=37967 group_id=28906 group_size=1 x_init=876.9 y_init=143.3 flux_init=8829 x_fit=876.7 y_fit=143.6 flux_fit=8295 qfit=0.6127 flags=1 local_bkg=96.87
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35
+2026-11-28T11:53:58.994130: Satstar-artifact filter (m7): dropping 1441 fits with dao_model < 1.00*sat_model on sat>3.0*err_med (err_med=2.34); 43313 -> 41872
+  [_filter_satstar_artifacts AFTER] 41872 rows
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35 model_overshoot=False model_data_peak_ratio=1.055
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35 model_overshoot=False model_data_peak_ratio=1.055 forced_refit=False
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35 model_overshoot=False model_data_peak_ratio=1.055 forced_refit=False
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35 model_overshoot=False model_data_peak_ratio=1.055 forced_refit=False
+=== o138e5_53195893_2.log
+task 2: arm b4 frame e5 stem jw10678138001_02101_00005_nrcb2 targets 877.10,143.39;876.89,156.24 work o138e5b4 switches 1392+1394+1395
+switch env: NEARSAT_CONTINUOUS_DIST=1 POSITIVE_SPIKE_MASK_MAX_UNUSABLE=1 MERGE_PARTIAL_BOX_FRAC_MIN=0.5 MERGE_PARTIAL_BOX_ZMAX=3
+[manual] NEARSAT_CONTINUOUS_DIST: near-saturation filter uses the unrounded fitted position
+      d= 0.24 idx=38120 xy=(876.87,143.33) flux=8829 keep=True
+      d= 0.74 idx=18248 xy=(876.17,156.40) flux=6514 keep=True
+  [seed (x_init,y_init)] 43359 rows
+    target (877.1,143.4): 1 row(s) within 6 px
+      d= 0.24 x_init=876.9 y_init=143.3 flux_init=8829
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.74 x_init=876.2 y_init=156.4 flux_init=6514
+  [raw group-fit result] 43359 rows
+    target (877.1,143.4): 1 row(s) within 6 px
+      d= 0.42 id=37967 group_id=28906 group_size=1 x_init=876.9 y_init=143.3 flux_init=8829 x_fit=876.7 y_fit=143.6 flux_fit=8295 qfit=0.6127 flags=1 local_bkg=96.87
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35
+      d= 0.42 idx=37966 xy=(876.73,143.59) flux=8295 keep=True owner=37966 (owner flux 8295)
+      d= 0.00 idx=18131 xy=(876.89,156.24) flux=9107 keep=True owner=18131 (owner flux 9107)
+  [_filter_near_saturation BEFORE] 43335 rows
+    target (877.1,143.4): 1 row(s) within 6 px
+      d= 0.42 id=37967 group_id=28906 group_size=1 x_init=876.9 y_init=143.3 flux_init=8829 x_fit=876.7 y_fit=143.6 flux_fit=8295 qfit=0.6127 flags=1 local_bkg=96.87
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35
+2026-11-28T11:53:37.307223: Saturation-proximity filter (m7): continuous distance <= 1.0 px of a SATURATED pixel centre: 26 fits (rounded-pixel rule: 28; kept only by the continuous rule 3, dropped only by it 1)
+2026-11-28T11:53:37.315895: Saturation-proximity filter (m7): kept 4 fit(s) at satstar implied-peak-gate rejects (r=1.17px; the gate hands these stars to daophot)
+2026-11-28T11:53:37.315972: Saturation-proximity filter (m7): dropping 22 fits within 1.0 pix of a SATURATED-DQ pixel (continuous distance) (43335 -> 43313); sat_pixels_in_frame=1960
+  [_filter_near_saturation AFTER] 43313 rows
+    target (877.1,143.4): 1 row(s) within 6 px
+      d= 0.42 id=37967 group_id=28906 group_size=1 x_init=876.9 y_init=143.3 flux_init=8829 x_fit=876.7 y_fit=143.6 flux_fit=8295 qfit=0.6127 flags=1 local_bkg=96.87
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35
+  [_filter_satstar_artifacts BEFORE] 43313 rows
+    target (877.1,143.4): 1 row(s) within 6 px
+      d= 0.42 id=37967 group_id=28906 group_size=1 x_init=876.9 y_init=143.3 flux_init=8829 x_fit=876.7 y_fit=143.6 flux_fit=8295 qfit=0.6127 flags=1 local_bkg=96.87
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35
+2026-11-28T11:53:58.681728: Satstar-artifact filter (m7): dropping 1441 fits with dao_model < 1.00*sat_model on sat>3.0*err_med (err_med=2.34); 43313 -> 41872
+  [_filter_satstar_artifacts AFTER] 41872 rows
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35 model_overshoot=False model_data_peak_ratio=1.055
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 0 row(s) within 6 px
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35 model_overshoot=False model_data_peak_ratio=1.055 forced_refit=False
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35 model_overshoot=False model_data_peak_ratio=1.055 forced_refit=False
+    target (877.1,143.4): 0 row(s) within 6 px
+    target (876.9,156.2): 1 row(s) within 6 px
+      d= 0.00 id=18132 group_id=14905 group_size=1 x_init=876.2 y_init=156.4 flux_init=6514 x_fit=876.9 y_fit=156.2 flux_fit=9107 qfit=0.4422 flags=1 local_bkg=35 model_overshoot=False model_data_peak_ratio=1.055 forced_refit=False

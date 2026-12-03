@@ -1,0 +1,72 @@
+== reference tables (exposure 5, nrcb2) ==
+  production: 41484 rows (/orange/adamginsburg/jwst/gc-treasury/F212N/f212n_nrcb2_o138_visit001_vgroup02101_exp00005_resbgsub_hybpsf_m7_daophot_basic.fits)
+     target (877.1,143.39) d=0.00: x_fit=877.1 y_fit=143.39 flux_fit=9274.7 flux_err=111.69 n_pixels_fit=20 qfit=0.46499 reduced_chi2=129.55 flags=1
+     target (876.89,156.24) d=0.79: x_fit=876.22 y_fit=156.66 flux_fit=7412.9 flux_err=72.703 n_pixels_fit=15 qfit=0.47595 reduced_chi2=229.73 flags=1
+  e7 opt: 41514 rows (<scratch>/e2e7/opt/o138/gc-treasury/F212N/f212n_nrcb2_o138_visit001_vgroup02101_exp00005_resbgsub_hybpsf_m7_daophot_basic_lblmerged.fits)
+     target (877.1,143.39): no row within 6 px
+     target (876.89,156.24) d=0.00: x_fit=876.89 y_fit=156.24 flux_fit=9107.2 flux_err=90.051 n_pixels_fit=15 qfit=0.44217 reduced_chi2=432.88 flags=1
+  e5 opt: 41514 rows (<scratch>/e2e5/o138/gc-treasury/F212N/f212n_nrcb2_o138_visit001_vgroup02101_exp00005_resbgsub_hybpsf_m7_daophot_basic_lblmerged.fits)
+     target (877.1,143.39): no row within 6 px
+     target (876.89,156.24): no row within 6 px
+  e7 ctl: 41501 rows (<scratch>/e2e7/ctl/o138/gc-treasury/F212N/f212n_nrcb2_o138_visit001_vgroup02101_exp00005_resbgsub_hybpsf_m7_daophot_basic_lblmerged.fits)
+     target (877.1,143.39): no row within 6 px
+     target (876.89,156.24): no row within 6 px
+
+== replay b0 (none): 41514 rows (<scratch>/rpl/o138e5b0/gc-treasury/F212N/f212n_nrcb2_o138_visit001_vgroup02101_exp00005_resbgsub_hybpsf_m7_daophot_basic.fits) ==
+   target (877.1,143.39): no row within 6 px
+   target (876.89,156.24): no row within 6 px
+   vs production: ref 41484 rows, only in replay 492, only in ref 462, matched 41022, rel dflux >1e-3: 7078, >5e-2: 152, max 1.3396079240456475
+        only replay: x_fit=1814.4 y_fit=1190.6 flux_fit=15544 flux_err=201.25 n_pixels_fit=19 qfit=0.35465 reduced_chi2=297.14 flags=1
+        only replay: x_fit=1829.4 y_fit=1192.2 flux_fit=6188.6 flux_err=77.605 n_pixels_fit=24 qfit=1.0381 reduced_chi2=249.33 flags=1
+        only replay: x_fit=799.33 y_fit=2008.4 flux_fit=5848.4 flux_err=78.504 n_pixels_fit=23 qfit=0.91882 reduced_chi2=267.72 flags=1
+        only ref   : x_fit=1047.7 y_fit=-3.6917 flux_fit=1.0169e+05 flux_err=14150 n_pixels_fit=5 qfit=0.00051103 reduced_chi2=34.666 flags=3
+        only ref   : x_fit=877.1 y_fit=143.39 flux_fit=9274.7 flux_err=111.69 n_pixels_fit=20 qfit=0.46499 reduced_chi2=129.55 flags=1
+        only ref   : x_fit=876.22 y_fit=156.66 flux_fit=7412.9 flux_err=72.703 n_pixels_fit=15 qfit=0.47595 reduced_chi2=229.73 flags=1
+   vs e7 opt    : ref 41514 rows, only in replay 1, only in ref 1, matched 41513, rel dflux >1e-3: 0, >5e-2: 0, max 0.0
+        only replay: x_fit=1814.4 y_fit=1190.6 flux_fit=15544 flux_err=201.25 n_pixels_fit=19 qfit=0.35465 reduced_chi2=297.14 flags=1
+        only ref   : x_fit=876.89 y_fit=156.24 flux_fit=9107.2 flux_err=90.051 n_pixels_fit=15 qfit=0.44217 reduced_chi2=432.88 flags=1
+   vs e5 opt    : ref 41514 rows, only in replay 0, only in ref 0, matched 41514, rel dflux >1e-3: 0, >5e-2: 0, max 0.0
+   vs e7 ctl    : ref 41501 rows, only in replay 13, only in ref 0, matched 41501, rel dflux >1e-3: 1, >5e-2: 0, max 0.015544276377212927
+        only replay: x_fit=1493.4 y_fit=624.78 flux_fit=1579.8 flux_err=25.633 n_pixels_fit=25 qfit=0.33736 reduced_chi2=74.005 flags=0
+        only replay: x_fit=970.76 y_fit=565.72 flux_fit=1369.4 flux_err=22.695 n_pixels_fit=25 qfit=0.031363 reduced_chi2=0.98252 flags=0
+        only replay: x_fit=885.33 y_fit=130.48 flux_fit=925.58 flux_err=28.75 n_pixels_fit=25 qfit=0.94785 reduced_chi2=64.148 flags=0
+
+== replay b2 (#1394): 41514 rows (<scratch>/rpl/o138e5b2/gc-treasury/F212N/f212n_nrcb2_o138_visit001_vgroup02101_exp00005_resbgsub_hybpsf_m7_daophot_basic.fits) ==
+   target (877.1,143.39): no row within 6 px
+   target (876.89,156.24) d=0.00: x_fit=876.89 y_fit=156.24 flux_fit=9107.2 flux_err=90.051 n_pixels_fit=15 qfit=0.44217 reduced_chi2=432.88 flags=1
+   vs production: ref 41484 rows, only in replay 492, only in ref 462, matched 41022, rel dflux >1e-3: 7078, >5e-2: 152, max 1.3396079240456475
+        only replay: x_fit=876.89 y_fit=156.24 flux_fit=9107.2 flux_err=90.051 n_pixels_fit=15 qfit=0.44217 reduced_chi2=432.88 flags=1
+        only replay: x_fit=1829.4 y_fit=1192.2 flux_fit=6188.6 flux_err=77.605 n_pixels_fit=24 qfit=1.0381 reduced_chi2=249.33 flags=1
+        only replay: x_fit=799.33 y_fit=2008.4 flux_fit=5848.4 flux_err=78.504 n_pixels_fit=23 qfit=0.91882 reduced_chi2=267.72 flags=1
+        only ref   : x_fit=1047.7 y_fit=-3.6917 flux_fit=1.0169e+05 flux_err=14150 n_pixels_fit=5 qfit=0.00051103 reduced_chi2=34.666 flags=3
+        only ref   : x_fit=877.1 y_fit=143.39 flux_fit=9274.7 flux_err=111.69 n_pixels_fit=20 qfit=0.46499 reduced_chi2=129.55 flags=1
+        only ref   : x_fit=876.22 y_fit=156.66 flux_fit=7412.9 flux_err=72.703 n_pixels_fit=15 qfit=0.47595 reduced_chi2=229.73 flags=1
+   vs e7 opt    : ref 41514 rows, only in replay 0, only in ref 0, matched 41514, rel dflux >1e-3: 0, >5e-2: 0, max 0.0
+   vs e5 opt    : ref 41514 rows, only in replay 1, only in ref 1, matched 41513, rel dflux >1e-3: 0, >5e-2: 0, max 0.0
+        only replay: x_fit=876.89 y_fit=156.24 flux_fit=9107.2 flux_err=90.051 n_pixels_fit=15 qfit=0.44217 reduced_chi2=432.88 flags=1
+        only ref   : x_fit=1814.4 y_fit=1190.6 flux_fit=15544 flux_err=201.25 n_pixels_fit=19 qfit=0.35465 reduced_chi2=297.14 flags=1
+   vs e7 ctl    : ref 41501 rows, only in replay 14, only in ref 1, matched 41500, rel dflux >1e-3: 1, >5e-2: 0, max 0.015544276377212927
+        only replay: x_fit=876.89 y_fit=156.24 flux_fit=9107.2 flux_err=90.051 n_pixels_fit=15 qfit=0.44217 reduced_chi2=432.88 flags=1
+        only replay: x_fit=1493.4 y_fit=624.78 flux_fit=1579.8 flux_err=25.633 n_pixels_fit=25 qfit=0.33736 reduced_chi2=74.005 flags=0
+        only replay: x_fit=970.76 y_fit=565.72 flux_fit=1369.4 flux_err=22.695 n_pixels_fit=25 qfit=0.031363 reduced_chi2=0.98252 flags=0
+        only ref   : x_fit=1814.4 y_fit=1190.6 flux_fit=15544 flux_err=201.25 n_pixels_fit=19 qfit=0.35465 reduced_chi2=297.14 flags=1
+
+== replay b4 (#1392 + #1394 + #1395): 41514 rows (<scratch>/rpl/o138e5b4/gc-treasury/F212N/f212n_nrcb2_o138_visit001_vgroup02101_exp00005_resbgsub_hybpsf_m7_daophot_basic.fits) ==
+   target (877.1,143.39): no row within 6 px
+   target (876.89,156.24) d=0.00: x_fit=876.89 y_fit=156.24 flux_fit=9107.2 flux_err=90.051 n_pixels_fit=15 qfit=0.44217 reduced_chi2=432.88 flags=1
+   vs production: ref 41484 rows, only in replay 492, only in ref 462, matched 41022, rel dflux >1e-3: 7078, >5e-2: 152, max 1.3396079240456475
+        only replay: x_fit=876.89 y_fit=156.24 flux_fit=9107.2 flux_err=90.051 n_pixels_fit=15 qfit=0.44217 reduced_chi2=432.88 flags=1
+        only replay: x_fit=1829.4 y_fit=1192.2 flux_fit=6188.6 flux_err=77.605 n_pixels_fit=24 qfit=1.0381 reduced_chi2=249.33 flags=1
+        only replay: x_fit=799.33 y_fit=2008.4 flux_fit=5848.4 flux_err=78.504 n_pixels_fit=23 qfit=0.91882 reduced_chi2=267.72 flags=1
+        only ref   : x_fit=1047.7 y_fit=-3.6917 flux_fit=1.0169e+05 flux_err=14150 n_pixels_fit=5 qfit=0.00051103 reduced_chi2=34.666 flags=3
+        only ref   : x_fit=877.1 y_fit=143.39 flux_fit=9274.7 flux_err=111.69 n_pixels_fit=20 qfit=0.46499 reduced_chi2=129.55 flags=1
+        only ref   : x_fit=876.22 y_fit=156.66 flux_fit=7412.9 flux_err=72.703 n_pixels_fit=15 qfit=0.47595 reduced_chi2=229.73 flags=1
+   vs e7 opt    : ref 41514 rows, only in replay 0, only in ref 0, matched 41514, rel dflux >1e-3: 0, >5e-2: 0, max 0.0
+   vs e5 opt    : ref 41514 rows, only in replay 1, only in ref 1, matched 41513, rel dflux >1e-3: 0, >5e-2: 0, max 0.0
+        only replay: x_fit=876.89 y_fit=156.24 flux_fit=9107.2 flux_err=90.051 n_pixels_fit=15 qfit=0.44217 reduced_chi2=432.88 flags=1
+        only ref   : x_fit=1814.4 y_fit=1190.6 flux_fit=15544 flux_err=201.25 n_pixels_fit=19 qfit=0.35465 reduced_chi2=297.14 flags=1
+   vs e7 ctl    : ref 41501 rows, only in replay 14, only in ref 1, matched 41500, rel dflux >1e-3: 1, >5e-2: 0, max 0.015544276377212927
+        only replay: x_fit=876.89 y_fit=156.24 flux_fit=9107.2 flux_err=90.051 n_pixels_fit=15 qfit=0.44217 reduced_chi2=432.88 flags=1
+        only replay: x_fit=1493.4 y_fit=624.78 flux_fit=1579.8 flux_err=25.633 n_pixels_fit=25 qfit=0.33736 reduced_chi2=74.005 flags=0
+        only replay: x_fit=970.76 y_fit=565.72 flux_fit=1369.4 flux_err=22.695 n_pixels_fit=25 qfit=0.031363 reduced_chi2=0.98252 flags=0
+        only ref   : x_fit=1814.4 y_fit=1190.6 flux_fit=15544 flux_err=201.25 n_pixels_fit=19 qfit=0.35465 reduced_chi2=297.14 flags=1
