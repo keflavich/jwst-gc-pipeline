@@ -649,7 +649,15 @@ these flag sets would remove the footgun of setting them individually.)*
   the vetoed, restored, removed and unverified counts, and one line per band
   of `flag_near_saturated` gives the vetoed rows left out and the flags that
   change.  The render logs the number of vetoed rows and, per frame, the
-  fits it leaves out of the satstar model.  The switch is off in code; the tested recipe sets
+  fits it leaves out of the satstar model.  The veto also removes satstar fits
+  that sit on a SATURATED and DO_NOT_USE band at a detector edge: on the
+  gc-treasury 10678 tile o138 in F212N, a fit of `flux_fit` 134010 on rows
+  2041 to 2043 of nrca1 has a core excess of -130 in its landing exposure and
+  96 in the other covering exposure, against a threshold of 670.  On the tiles
+  o105, o118, o130 and o138, six of the 301 vetoed rows have a brighter catalog
+  row within 0.2 arcsec, and all six stay below their threshold in their other
+  covering exposures, with and without the model of that neighbour subtracted.
+  The switch is off in code; the tested recipe sets
   `SATSTAR_SNOWBALL_VETO_FRAC=0.05`.
 - **Post-merge off-FOV cleanup** (`_clean_offfov_dups_and_offfield`): off-FOV
   `replaced_saturated` rows within 1.0″ collapse to one row (the per-frame fits of
