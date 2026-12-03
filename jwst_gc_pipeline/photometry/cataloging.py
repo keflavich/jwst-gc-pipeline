@@ -2212,9 +2212,13 @@ def _subset_seed_to_frame(seed_table, ww, data_shape, fwhm_pix,
 def _daofind_emission_floor(detection_image, noise_map, mask, fwhm_pix, *,
                             roundlo, roundhi, sharplo, sharphi,
                             noise_floor_box=0, noise_floor_k=5.0,
-                            threshold_scale=1.0, label=''):
+                            threshold_scale=1.0, min_separation=None, label=''):
     """daofind with either the global-min-noise threshold (default) or a
     spatially-varying EMISSION-NOISE-FLOOR S/N threshold.
+
+    ``min_separation`` is passed to ``DAOStarFinder``: None (default) is the
+    photutils default, 2.5 FWHM in photutils >= 3.0 and 0 before; 0 keeps
+    every local maximum.
 
     Default (noise_floor_box<=0): threshold = ``threshold_scale`` * min(noise_map)
     -- the historical over-detect-everything behaviour at threshold_scale=1.0.
@@ -2239,10 +2243,13 @@ def _daofind_emission_floor(detection_image, noise_map, mask, fwhm_pix, *,
     if not np.any(finite):
         raise ValueError(f"[{label}] local noise map has no positive finite values")
     gmin = float(np.nanmin(noise_map[finite]))
+    # passed only when set, so the default call is the one it always was
+    _msep = {} if min_separation is None else {'min_separation': float(min_separation)}
     if not (noise_floor_box and noise_floor_box > 0):
         det = DAOStarFinder(threshold=gmin * float(threshold_scale), fwhm=fwhm_pix,
                             roundlo=roundlo, roundhi=roundhi,
-                            sharplo=sharplo, sharphi=sharphi)(
+                            sharplo=sharplo, sharphi=sharphi,
+                            **_msep)(
                                 detection_image, mask=mask)
         return det if det is not None else Table()
     # Emission-noise floor = a smooth local median of the noise map.  A full-res
@@ -2265,7 +2272,8 @@ def _daofind_emission_floor(detection_image, noise_map, mask, fwhm_pix, *,
     sn = np.where(mask, 0.0, detection_image) / np.where(floor > 0, floor, np.inf)
     det = DAOStarFinder(threshold=float(noise_floor_k) * float(threshold_scale),
                         fwhm=fwhm_pix, roundlo=roundlo, roundhi=roundhi,
-                        sharplo=sharplo, sharphi=sharphi)(sn, mask=mask)
+                        sharplo=sharplo, sharphi=sharphi,
+                        **_msep)(sn, mask=mask)
     if det is None:
         return Table()
     # re-sample 'peak' from the REAL image so downstream S/N / prominence are
@@ -7068,6 +7076,329 @@ def _annulus_prominence(image, x, y, *, half=10, core_r=1.5, ann_in=4):
     return out
 
 
+# ---------------------------------------------------------------------------
+# Satstar-companion seed window of the m7 seed (env M7_SEED_SATCOMP_*, off by
+# default).  See _satcomp_detections.
+# ---------------------------------------------------------------------------
+_SATCOMP_DEFAULTS = {'rsat': (1.5, 4.0), 'round_max': 1.25,
+                     'prom_min': 10.0, 'rot_min': 2.0}
+
+
+def _satcomp_env_float(name, default, *, positive):
+    """Float value of env ``name``: ``default`` when unset or blank.  A value
+    that is not a finite number, or (``positive``) <= 0, or (not
+    ``positive``) < 0, raises ``ValueError``."""
+    raw = os.environ.get(name, '')
+    if not raw.strip():
+        return float(default)
+    try:
+        val = float(raw)
+    except ValueError:
+        val = np.nan
+    if not np.isfinite(val) or (val <= 0 if positive else val < 0):
+        raise ValueError(f"{name}={raw!r}: expected a finite number "
+                         f"{'> 0' if positive else '>= 0'}")
+    return val
+
+
+def _m7_seed_satcomp_config(filtername):
+    """Settings of the satstar-companion seed window for ``filtername``, or
+    None when the window is off for that band (the default).
+
+    ``M7_SEED_SATCOMP_FILTERS`` (comma list of bands, case-insensitive) turns
+    the window on for the bands it lists; unset or blank is off.  When it is
+    set, every other variable is validated whatever the band, so a bad value
+    stops the run of every band:
+
+    * ``M7_SEED_SATCOMP_RSAT`` ``lo,hi`` (default ``1.5,4``): the annulus
+      around each accepted satstar host, in units of its saturated radius;
+      0 < lo < hi.
+    * ``M7_SEED_SATCOMP_ROUND_MAX`` (default 1.25, > 0): roundness bound of
+      the window's daofind.
+    * ``M7_SEED_SATCOMP_PROM_MIN`` (default 10, >= 0): annulus prominence floor.
+    * ``M7_SEED_SATCOMP_ROT_MIN`` (default 2, >= 0; 0 = no rotation test):
+      floor of the peak over the median of the five host-rotated samples
+      (:func:`_satcomp_rotation_ratio`).
+
+    Returns a dict with keys ``rsat`` (lo, hi), ``round_max``, ``prom_min``
+    and ``rot_min``.
+    """
+    raw = os.environ.get('M7_SEED_SATCOMP_FILTERS', '')
+    bands = [b.strip().upper() for b in raw.split(',') if b.strip()]
+    if not bands:
+        return None
+    raw_r = os.environ.get('M7_SEED_SATCOMP_RSAT', '')
+    if raw_r.strip():
+        parts = raw_r.split(',')
+        vals = []
+        for p in parts:
+            try:
+                vals.append(float(p))
+            except ValueError:
+                vals.append(np.nan)
+        if (len(vals) != 2 or not np.all(np.isfinite(vals))
+                or not 0 < vals[0] < vals[1]):
+            raise ValueError(f"M7_SEED_SATCOMP_RSAT={raw_r!r}: expected "
+                             f"'lo,hi' with 0 < lo < hi")
+        rsat = (vals[0], vals[1])
+    else:
+        rsat = _SATCOMP_DEFAULTS['rsat']
+    cfg = {
+        'rsat': rsat,
+        'round_max': _satcomp_env_float('M7_SEED_SATCOMP_ROUND_MAX',
+                                        _SATCOMP_DEFAULTS['round_max'],
+                                        positive=True),
+        'prom_min': _satcomp_env_float('M7_SEED_SATCOMP_PROM_MIN',
+                                       _SATCOMP_DEFAULTS['prom_min'],
+                                       positive=False),
+        'rot_min': _satcomp_env_float('M7_SEED_SATCOMP_ROT_MIN',
+                                      _SATCOMP_DEFAULTS['rot_min'],
+                                      positive=False),
+    }
+    if str(filtername).upper() not in bands:
+        return None
+    return cfg
+
+
+def _satcomp_hosts(path, ww):
+    """Accepted satstar hosts of a consolidated satstar catalog on the pixel
+    grid of ``ww``: arrays ``(x, y, r_sat)``.
+
+    Rows with a finite ``skycoord_fit``, ``flux_fit`` > 0 and ``sat_area`` > 0,
+    and not ``position_only``.  ``r_sat`` = sqrt(``sat_area`` / pi), the radius
+    of a disc with the area of the frame's saturated core, in detector pixels;
+    the i2d co-adds are drizzled at the detector scale, so it is used as i2d
+    pixels.  A catalog without ``skycoord_fit``, ``flux_fit`` or ``sat_area``
+    raises ``KeyError``."""
+    from astropy.coordinates import SkyCoord
+    tbl = Table.read(path)
+    for c in ('skycoord_fit', 'flux_fit', 'sat_area'):
+        if c not in tbl.colnames:
+            raise KeyError(f"{os.path.basename(path)} has no {c!r} column")
+    sc = tbl['skycoord_fit']
+    if not isinstance(sc, SkyCoord):
+        sc = SkyCoord(sc)
+    flux = np.asarray(tbl['flux_fit'], dtype=float)
+    area = np.asarray(tbl['sat_area'], dtype=float)
+    ok = np.isfinite(flux) & (flux > 0) & np.isfinite(area) & (area > 0)
+    if 'position_only' in tbl.colnames:
+        ok &= ~_seed_bool_column(tbl, 'position_only')
+    sc = sc[ok]
+    if len(sc) == 0:
+        return np.zeros(0), np.zeros(0), np.zeros(0)
+    x, y = ww.world_to_pixel(sc)
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    fin = np.isfinite(x) & np.isfinite(y)
+    return x[fin], y[fin], np.sqrt(area[ok][fin] / np.pi)
+
+
+def _satcomp_window(x, y, hx, hy, hr, lo, hi):
+    """Hosts whose satstar-companion window holds each (x, y).
+
+    Returns ``(inwin, hosts)``: ``inwin[i]`` is True when some host has
+    ``lo`` <= d / r_sat <= ``hi`` and no host has d / r_sat < ``lo`` (the point
+    is not inside the core zone of another host); ``hosts[i]`` is the index
+    array of the hosts with ``lo`` <= d / r_sat <= ``hi``."""
+    from scipy.spatial import cKDTree
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    inwin = np.zeros(len(x), dtype=bool)
+    hosts = [np.zeros(0, dtype=int) for _ in range(len(x))]
+    if len(hx) == 0 or len(x) == 0:
+        return inwin, hosts
+    tree = cKDTree(np.column_stack([hx, hy]))
+    reach = float(hi) * float(np.max(hr))
+    pts = np.column_stack([x, y])
+    fin = np.isfinite(x) & np.isfinite(y)
+    for i in np.where(fin)[0]:
+        cand = np.asarray(tree.query_ball_point(pts[i], reach), dtype=int)
+        if len(cand) == 0:
+            continue
+        q = np.hypot(hx[cand] - x[i], hy[cand] - y[i]) / hr[cand]
+        if np.any(q < lo):
+            continue
+        sel = cand[(q >= lo) & (q <= hi)]
+        if len(sel):
+            inwin[i] = True
+            hosts[i] = sel
+    return inwin, hosts
+
+
+_SATCOMP_ROT_DEG = (60.0, 120.0, 180.0, 240.0, 300.0)
+
+
+def _disc_max(image, x, y, r):
+    """Maximum of the finite pixels of ``image`` whose centres lie within
+    ``r`` of (x, y); NaN when there is none (outside the image, or masked)."""
+    ny, nx = image.shape
+    x0, x1 = int(np.floor(x - r)), int(np.ceil(x + r))
+    y0, y1 = int(np.floor(y - r)), int(np.ceil(y + r))
+    x0, y0 = max(x0, 0), max(y0, 0)
+    x1, y1 = min(x1, nx - 1), min(y1, ny - 1)
+    if x1 < x0 or y1 < y0:
+        return np.nan
+    yy, xx = np.mgrid[y0:y1 + 1, x0:x1 + 1]
+    cut = image[y0:y1 + 1, x0:x1 + 1]
+    sel = (np.hypot(xx - x, yy - y) <= r) & np.isfinite(cut)
+    return float(np.max(cut[sel])) if sel.any() else np.nan
+
+
+def _satcomp_rotation_ratio(image, x, y, hx, hy, *, r=1.5, min_finite=3):
+    """Peak at (x, y) over the median of the same peak at the five positions
+    rotated about the host (hx, hy) by 60, 120, 180, 240 and 300 degrees.
+
+    The peak is the maximum of the finite pixels within ``r`` px
+    (:func:`_disc_max`).  A residual lobe, ring or diffraction-spike knot of
+    the host repeats under rotations by multiples of 60 degrees (six-fold PSF),
+    so its ratio is near 1; a star beside the host does not repeat.  ``inf``
+    when the median is <= 0; NaN when the peak is not finite or fewer than
+    ``min_finite`` rotated samples are finite."""
+    pk = _disc_max(image, x, y, r)
+    if not np.isfinite(pk):
+        return np.nan
+    rad = np.hypot(x - hx, y - hy)
+    pa = np.arctan2(y - hy, x - hx)
+    samples = []
+    for dpa in _SATCOMP_ROT_DEG:
+        a = pa + np.radians(dpa)
+        samples.append(_disc_max(image, hx + rad * np.cos(a), hy + rad * np.sin(a), r))
+    samples = np.asarray(samples, dtype=float)
+    samples = samples[np.isfinite(samples)]
+    if len(samples) < int(min_finite):
+        return np.nan
+    med = float(np.median(samples))
+    return np.inf if med <= 0 else pk / med
+
+
+def _satcomp_detections(data, mask, err, noise_map, fwhm_pix, hosts, main_xy,
+                        cfg, *, sharplo, sharphi, local_snr_min, match_px,
+                        noise_floor_box=0, noise_floor_k=5.0, label=''):
+    """Detections of the satstar-companion window (env ``M7_SEED_SATCOMP_*``;
+    :func:`_m7_seed_satcomp_config`), to add to the m7 i2d seed.
+
+    photutils 3 ``DAOStarFinder`` keeps only the brightest peak within
+    ``min_separation`` = 2.5 FWHM (the default since 3.0; it was 0 before),
+    so a star 2-3 FWHM from a brighter residual peak gives no detection.  In
+    gc-treasury o105/o138 F212N, 12 stars 1.5-4 saturated radii from accepted
+    satstars had no seed and no m7 row; all 12 are local maxima of the m7
+    detection image at peak/ERR 26-71, and 10 of them give no detection at the
+    default ``min_separation`` (all 12 do at 0).
+
+    This window runs daofind again on the same detection image (``data``, with
+    ``mask``) with ``min_separation`` = 0, the same threshold and sharpness
+    bounds and roundness up to +-``cfg['round_max']``, and keeps a detection
+    that
+
+    1. lies ``cfg['rsat']`` = (lo, hi) saturated radii from some host and
+       inside no host's lo zone (:func:`_satcomp_window`; ``hosts`` =
+       ``(x, y, r_sat)`` from :func:`_satcomp_hosts`);
+    2. is more than ``match_px`` from every main-pass detection ``main_xy``;
+    3. has ERR S/N >= ``local_snr_min`` (no ERR plane: nothing is kept);
+    4. has annulus prominence (:func:`_annulus_prominence`) >=
+       ``cfg['prom_min']``;
+    5. has :func:`_satcomp_rotation_ratio` >= ``cfg['rot_min']`` about every
+       host of item 1 (``rot_min`` = 0 skips this test).
+
+    Returns the kept rows of the daofind table with ``seed_satcomp`` = True
+    (an empty ``Table`` when none)."""
+    from scipy.spatial import cKDTree
+    lo, hi = cfg['rsat']
+    rmax = float(cfg['round_max'])
+    hx, hy, hr = hosts
+    if len(hx) == 0:
+        print(f"[{label}] satstar-companion window: no accepted satstar hosts", flush=True)
+        return Table()
+    det = _daofind_emission_floor(
+        np.where(mask, 0.0, data), noise_map, mask, fwhm_pix,
+        roundlo=-rmax, roundhi=rmax, sharplo=sharplo, sharphi=sharphi,
+        noise_floor_box=noise_floor_box, noise_floor_k=noise_floor_k,
+        min_separation=0.0, label=label)
+    n0 = len(det)
+    if n0 == 0:
+        print(f"[{label}] satstar-companion window: daofind found nothing", flush=True)
+        return Table()
+    xd, yd = _L._best_available_xy(det)
+    xd = np.asarray(xd, dtype=float)
+    yd = np.asarray(yd, dtype=float)
+    inwin, hlist = _satcomp_window(xd, yd, hx, hy, hr, lo, hi)
+    keep = inwin.copy()
+    n_win = int(keep.sum())
+    if main_xy is not None and len(main_xy) and keep.any():
+        dd, _ = cKDTree(np.asarray(main_xy, dtype=float)).query(
+            np.column_stack([xd[keep], yd[keep]]), k=1)
+        keep[np.where(keep)[0]] = dd > float(match_px)
+    n_new = int(keep.sum())
+    idx = np.where(keep)[0]
+    det = det[idx]
+    hlist = [hlist[i] for i in idx]
+    if err is None:
+        print(f"[{label}] satstar-companion window: no ERR plane, "
+              f"{len(det)} detection(s) dropped", flush=True)
+        return Table()
+    if len(det):
+        snr_map = np.array(err, dtype=float)
+        snr_map[~np.isfinite(snr_map) | (snr_map <= 0)] = np.inf
+        # the same ERR S/N cut as the main pass; _satcomp_row keeps the host
+        # lists aligned with the rows it leaves
+        det['_satcomp_row'] = np.arange(len(det))
+        det, _ = annotate_and_filter_by_local_snr(det, snr_map,
+                                                  snr_threshold=float(local_snr_min))
+        hlist = [hlist[int(r)] for r in det['_satcomp_row']]
+        det.remove_column('_satcomp_row')
+        ok = np.ones(len(det), dtype=bool)
+        n_snr = len(det)
+        img = np.where(mask, np.nan, data)
+        xk, yk = _L._best_available_xy(det)
+        xk = np.asarray(xk, dtype=float)
+        yk = np.asarray(yk, dtype=float)
+        prom = _annulus_prominence(img, xk, yk)
+        ok &= np.isfinite(prom) & (prom >= float(cfg['prom_min']))
+        n_prom = int(ok.sum())
+        rot_min = float(cfg['rot_min'])
+        if rot_min > 0:
+            for i in np.where(ok)[0]:
+                for h in hlist[i]:
+                    ratio = _satcomp_rotation_ratio(img, xk[i], yk[i], hx[h], hy[h])
+                    if np.isnan(ratio) or ratio < rot_min:
+                        ok[i] = False
+                        break
+        det = det[ok]
+    else:
+        n_snr = n_prom = 0
+    det['seed_satcomp'] = np.ones(len(det), dtype=bool)
+    print(f"[{label}] satstar-companion window ({len(hx)} hosts, {lo:g}-{hi:g} r_sat, "
+          f"|roundness| <= {rmax:g}, min_separation 0): {n0} detection(s), "
+          f"{n_win} in a window, {n_new} not within {float(match_px):.2f} px of a "
+          f"main detection, {n_snr} at ERR S/N >= {float(local_snr_min):g}, "
+          f"{n_prom} at prominence >= {float(cfg['prom_min']):g}, {len(det)} at "
+          f"rotation ratio >= {rot_min:g}", flush=True)
+    return det
+
+
+def _stack_seed_detections(det, extra):
+    """``det`` and ``extra`` (daofind tables) as one table of the columns the
+    seed union reads: x/y, ``flux``, ``peak``, ``local_snr`` and the bool marker
+    columns ``seed_round_loose`` and ``seed_satcomp`` (False where a table
+    lacks the column).  A marker column absent from both
+    tables stays absent."""
+    parts = [t for t in (det, extra) if t is not None and len(t)]
+    if not parts:
+        return det if det is not None else Table()
+    out = Table()
+    xs, ys = zip(*[_L._best_available_xy(t) for t in parts])
+    out['xcentroid'] = np.concatenate([np.asarray(v, dtype=float) for v in xs])
+    out['ycentroid'] = np.concatenate([np.asarray(v, dtype=float) for v in ys])
+    for c in ('flux', 'peak', 'local_snr'):
+        if all(c in t.colnames for t in parts):
+            out[c] = np.concatenate([np.asarray(t[c], dtype=float) for t in parts])
+    for c in ('seed_round_loose', 'seed_satcomp'):
+        if any(c in t.colnames for t in parts):
+            out[c] = np.concatenate([_seed_bool_column(t, c) if c in t.colnames
+                                     else np.zeros(len(t), dtype=bool) for t in parts])
+    return out
+
+
 def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, *,
                               local_snr_min=5.0, roundlo=-0.5, roundhi=0.5,
                               sharplo=0.4, sharphi=1.2, bg_subtract_path=None,
@@ -7075,6 +7406,7 @@ def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, 
                               coarse_bg_box=0, seed_struct_protect_snr=8.0,
                               noise_floor_box=0, noise_floor_k=5.0,
                               round_loose_max=0.0, round_loose_prom_min=5.0,
+                              satcomp=None, satcomp_hosts_path=None,
                               label=''):
     """daofind on the merged i2d co-add, unioned with the previous vetted merged
     catalog, written as a seed catalog (``skycoord`` + ``flux``) for the next
@@ -7114,6 +7446,16 @@ def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, 
     1.3x for the tight seeds).  Admitted loose detections carry
     ``seed_round_loose`` = True in the seed catalog; rows carried over from
     ``prev_vetted_path`` are False.
+
+    ``satcomp`` (the dict of :func:`_m7_seed_satcomp_config`; default None =
+    off) adds the satstar-companion window: a second daofind with
+    ``min_separation`` = 0 whose detections 1.5-4 saturated radii from an
+    accepted satstar host of ``satcomp_hosts_path`` (a consolidated satstar
+    catalog, read only) join the detections of this function when they pass
+    the gates of :func:`_satcomp_detections`.  They carry ``seed_satcomp`` =
+    True in the seed catalog, a column that exists only when the window is on;
+    the catalog then records the settings as ``SATCOMP`` and the count of
+    window detections as ``NSATCOMP``.
 
     The i2d cutouts are drizzled at the native detector scale (0.063"/px), so the
     per-frame pixel FWHM applies unchanged.  Returns the seed-catalog path.
@@ -7243,6 +7585,26 @@ def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, 
               f"robust={struct_robust}, protect ERR S/N>={seed_struct_protect_snr:g}): "
               f"{n_before} -> {len(det)} ({int(protect.sum())} protected)", flush=True)
 
+    # satstar-companion window (off unless satcomp is given)
+    _satcomp_on = satcomp is not None
+    n_satcomp = 0
+    if _satcomp_on:
+        if not satcomp_hosts_path:
+            raise ValueError(f"[{label}] satstar-companion window: no host catalog")
+        _hosts = _satcomp_hosts(satcomp_hosts_path, ww_i2d)
+        _main_xy = (np.column_stack(_L._best_available_xy(det)) if len(det)
+                    else np.zeros((0, 2)))
+        _extra = _satcomp_detections(
+            data, mask, err, noise_map, fwhm_pix, _hosts, _main_xy, satcomp,
+            sharplo=sharplo, sharphi=sharphi, local_snr_min=local_snr_min,
+            match_px=max(1.0, 0.5 * fwhm_pix),
+            noise_floor_box=noise_floor_box, noise_floor_k=noise_floor_k,
+            label=label)
+        n_satcomp = len(_extra)
+        if len(det):
+            det['seed_satcomp'] = np.zeros(len(det), dtype=bool)
+        if n_satcomp:
+            det = _stack_seed_detections(det, _extra)
 
     # previous vetted merged catalog -> sky
     prev = _L._resolve_seed_skycoords(Table.read(prev_vetted_path))
@@ -7308,6 +7670,17 @@ def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, 
                   else np.zeros(n_new, dtype=bool))
     out['seed_round_loose'] = np.concatenate([np.zeros(len(all_flux) - n_new, dtype=bool),
                                               _det_loose])
+    if _satcomp_on:
+        # only written with the window on, so the default seed table is unchanged
+        _det_sc = (_seed_bool_column(det, 'seed_satcomp')[fresh]
+                   if n_new and 'seed_satcomp' in det.colnames
+                   else np.zeros(n_new, dtype=bool))
+        out['seed_satcomp'] = np.concatenate([np.zeros(len(all_flux) - n_new, dtype=bool),
+                                              _det_sc])
+        out.meta['SATCOMP'] = (f"rsat={satcomp['rsat'][0]:g},{satcomp['rsat'][1]:g} "
+                               f"round={satcomp['round_max']:g} prom={satcomp['prom_min']:g} "
+                               f"rot={satcomp['rot_min']:g}")
+        out.meta['NSATCOMP'] = int(_det_sc.sum())
     # every 'i2d' row is at least this far from every prev seed
     # (annotate_independent_detection matches them back at this radius)
     out.meta['DEDUPMAS'] = float(match_as * 1e3)
@@ -12076,6 +12449,28 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
                     # the catalog the i2d detections are added to: the
                     # previous phase's vetted catalog, or m7's band seed
                     _aug_base = prev_seed if phase == 'm7' else vetted_prev
+                    # satstar-companion window (env M7_SEED_SATCOMP_*, m7 only,
+                    # off by default): read before the try as well, so a bad
+                    # value or a missing host catalog stops the run instead of
+                    # falling back to a seed without any i2d detection.  The
+                    # host catalog is the band's consolidated satstar catalog
+                    # that the m6 finalize wrote.  It is not added to the seed
+                    # provenance below: every finalize rewrites it, so a later
+                    # finalize-only re-run would find the m7 markers stale.
+                    _satcomp = _m7_seed_satcomp_config(filt) if phase == 'm7' else None
+                    _satcomp_hosts_path = None
+                    if _satcomp is not None:
+                        from jwst_gc_pipeline.photometry.merge_catalogs import (
+                            consolidated_satstar_cache_path, satstar_obs_scope)
+                        _satcomp_hosts_path = consolidated_satstar_cache_path(
+                            cut_bp, filt, satstar_obs_scope(proposal_id, field))
+                        if not os.path.exists(_satcomp_hosts_path):
+                            raise FileNotFoundError(
+                                f"M7_SEED_SATCOMP_FILTERS lists {filt}, but its satstar "
+                                f"host catalog {_satcomp_hosts_path} does not exist")
+                        print(f"manual [m7] {filt}/{module}: satstar-companion seed "
+                              f"window on ({_satcomp}); hosts from "
+                              f"{os.path.basename(_satcomp_hosts_path)}", flush=True)
                     try:
                         _sround = float(mopt(opts_phase, 'manual_seed_round_max'))
                         prev_seed = _build_i2d_augmented_seed(
@@ -12084,6 +12479,7 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
                             roundlo=-_sround, roundhi=_sround,
                             round_loose_max=_sround_loose,
                             round_loose_prom_min=float(mopt(opts_phase, 'manual_seed_round_loose_prom_min')),
+                            satcomp=_satcomp, satcomp_hosts_path=_satcomp_hosts_path,
                             sharplo=float(mopt(opts_phase, 'manual_seed_sharp_lo')),
                             sharphi=float(mopt(opts_phase, 'manual_seed_sharp_hi')),
                             bg_subtract_path=bg_sub,
