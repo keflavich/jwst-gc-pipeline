@@ -5040,7 +5040,8 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
                     _residual_footprint_mask.read_satstars(
                         cut_bp, filtername, proposal_id, field,
                         target=getattr(options, 'target', None),
-                        need_flux=_fp_need_flux),
+                        need_flux=_fp_need_flux, phase=iteration_label,
+                        frames=overlapping_frames),
                     filtername, instrument, _fp_kfac, _fp_margin,
                     ring_flux_min=_fp_ring_flux, ring_radius_px=_fp_ring_px,
                     rejected=_fp_rejected,
@@ -5053,6 +5054,9 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
                             + (f" ({_fp['ring2_rows']} of them out to at least "
                                f"{_fp_ring2_px:g} px)" if _fp_ring2_flux is not None
                                else ""))
+                if _fp['snowball_rows'] is not None:
+                    _fp_note += (f"; {_fp['snowball_rows']} consolidated row(s) "
+                                 f"that the snowball veto vetoed are left out")
                 print(f"  [resid i2d footprint mask] NaN'd {_fp['pixels']} px "
                       f"({100.0 * _fp['pixels'] / max(_fp['finite'], 1):.2f}% of "
                       f"the finite ones) around {_fp['rows']} satstar "
