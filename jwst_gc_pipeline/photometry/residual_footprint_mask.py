@@ -69,6 +69,9 @@ tiers whose flux it reaches, so the second tier is normally set at a lower flux 
 smaller radius than the first.
 
 The switch is off unless ``MERGEDCAT_FOOTPRINT_MASK_KFAC`` is a number above 0.
+The variable also takes per-band ``BAND=VALUE`` pairs, such as ``F212N=4,F480M=3``,
+for a run whose finalize renders several bands in one process; a band that no pair
+names is not masked, and every other setting applies to each band that is.
 The next phase of a manual run reads the residual i2d for its i2d seeds and its
 smoothed background map, and the replays in ``SATURATED_PIXEL_HANDLING.md``
 measured the final residual only, so the mask is scoped to the m7 pass unless
@@ -169,14 +172,63 @@ def _env_number(name, default):
     return value
 
 
-def mask_params():
+def kfac_values():
+    """``MERGEDCAT_FOOTPRINT_MASK_KFAC`` parsed: a float that every band uses, or a dict.
+
+    The variable is a plain number, which every band uses, or comma-separated
+    ``BAND=VALUE`` pairs such as ``F212N=4,F480M=3`` (the syntax of the per-band
+    seed options).  A pair list gives a dict with upper-case band names; a band that
+    no pair names has the mask off.  Unset or blank gives ``0.0``.
+
+    Raises ``ValueError`` naming the variable for a value that is not a finite
+    number >= 0, an entry that is not ``BAND=VALUE``, a plain number mixed with
+    pairs, and a band named twice.
+    """
+    raw = os.environ.get(ENV_KFAC, '')
+    text = raw.strip()
+    if '=' not in text:
+        return _env_number(ENV_KFAC, 0.0)
+    values = {}
+    for item in text.split(','):
+        band, sep, val = item.partition('=')
+        key, val = band.strip().upper(), val.strip()
+        if not sep or not key.isalnum() or not val or '=' in val:
+            raise ValueError(
+                f"{ENV_KFAC}={raw!r}: cannot read {item.strip()!r}; expected a "
+                f"plain number or BAND=VALUE pairs such as F212N=4,F480M=3")
+        if key in values:
+            raise ValueError(f"{ENV_KFAC}={raw!r}: band {key} appears twice")
+        try:
+            value = float(val)
+        except ValueError:
+            value = np.nan
+        if not (np.isfinite(value) and value >= 0.0):
+            raise ValueError(
+                f"{ENV_KFAC}={raw!r}: the value {val!r} of band {key} is not a "
+                f"finite number >= 0")
+        values[key] = value
+    return values
+
+
+def mask_params(filtername=None):
     """``(MERGEDCAT_FOOTPRINT_MASK_KFAC, MERGEDCAT_FOOTPRINT_MASK_MARGIN_PX)``.
 
     ``KFAC`` unset, blank or 0 is off, the default; the margin is then not read.
     The margin defaults to 2 mosaic pixels.  A value that is not a finite number
     >= 0 raises ``ValueError`` naming the variable.
+
+    With per-band pairs (``kfac_values``) the ``KFAC`` of ``filtername`` is the value
+    of the pair that names it, and 0 (off) when no pair does.  Without a
+    ``filtername`` it is the largest value of the pairs, so the checks of the other
+    mask settings, which only ask whether the mask is on at all, read their
+    variables when any band has the mask on.
     """
-    kfac = _env_number(ENV_KFAC, 0.0)
+    kfac = kfac_values()
+    if isinstance(kfac, dict):
+        if filtername is None:
+            kfac = max(kfac.values())
+        else:
+            kfac = kfac.get(str(filtername).strip().upper(), 0.0)
     if kfac == 0.0:
         return 0.0, DEFAULT_MARGIN_PX
     return kfac, _env_number(ENV_MARGIN, DEFAULT_MARGIN_PX)
@@ -309,15 +361,16 @@ def mask_passes():
     return passes or DEFAULT_PASSES
 
 
-def applies_to(iteration_label):
+def applies_to(iteration_label, filtername=None):
     """Whether the residual i2d of ``iteration_label``'s pass gets the mask.
 
-    ``MERGEDCAT_FOOTPRINT_MASK_KFAC`` above 0 and the label in
-    ``mask_passes()``.  The pass list is read only when the switch is on, so a
-    stray ``MERGEDCAT_FOOTPRINT_MASK_PASSES`` cannot break a default run.  A
-    caller without an iteration label (``None``) is never masked.
+    ``MERGEDCAT_FOOTPRINT_MASK_KFAC`` above 0 (for ``filtername`` when the variable
+    holds per-band pairs, see ``mask_params``) and the label in ``mask_passes()``.
+    The pass list is read only when the switch is on, so a stray
+    ``MERGEDCAT_FOOTPRINT_MASK_PASSES`` cannot break a default run.  A caller
+    without an iteration label (``None``) is never masked.
     """
-    if mask_params()[0] <= 0.0:
+    if mask_params(filtername)[0] <= 0.0:
         return False
     return iteration_label in mask_passes()
 
