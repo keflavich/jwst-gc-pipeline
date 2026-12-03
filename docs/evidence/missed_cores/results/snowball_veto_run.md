@@ -87,7 +87,7 @@ Four-tile sums of the masked renders. o105 F212N goes from 471 to 472 leftovers 
 
 - **o105 F212N (9812, 2701).** A leftover of peak 51, with data 66 and model 30, 4.2 px from a vetoed row of flux_fit 27720. The same leftover is in e7nm and onnm. The per-frame residual is 51 to 72 in five exposures and 5 to 8 at the vetoed position. It is a faint unmodelled source 0.091 arcsec from an m7 star of flux 978, nmatch 5 and qfit 0.327, and neither a restored DAO row nor a snowball remnant.
 - **o130 F212N (1008, 2405).** A crater candidate of depth 90 and depth over model 0.08, under the crater rule, on the rim of the unmasked crater of depth 639 at (1005, 2407).
-- **Craters at vetoed rows.** Of the 301 vetoed rows, 32 have an onnm crater of 50 MJy/sr or more within 5 px: o105 F212N 10, o118 4, o130 10, o138 8 and F480M none. Of them, 28 meet the crater rule. All their crater pixels stay NaN in onvm through the DQ_SAT dilation. At 31 of the 32 the landing exposure has a residual of −144 to −6248 MJy/sr: the per-frame satstar model of the landing exposure still subtracts the vetoed fit.
+- **Craters at vetoed rows.** Of the 301 vetoed rows, 32 have an onnm crater of 50 MJy/sr or more within 5 px: o105 F212N 10, o118 4, o130 10, o138 8 and F480M none. Of them, 28 meet the crater rule. All their crater pixels stay NaN in onvm through the DQ_SAT dilation. At 31 of the 32 the landing exposure has a residual of −144 to −6248 MJy/sr: in this run the per-frame satstar model of the landing exposure still subtracts the vetoed fit. The section "Vetoed fits left out of the per-frame model" below leaves it out.
 
 ## flag_near_saturated
 
@@ -111,3 +111,127 @@ The cross-exposure rule at FRAC 0.05 applied to the 89 new DAO rows of m7 raw, 8
 | dropped at FRAC 0.05 | 1 | 0 | 1 |
 | restored rows with nmatch 1 | 19 | 17 | 2 |
 | dropped rows with nmatch 1 | 1 | 0 | 1 |
+
+## Vetoed fits left out of the per-frame model
+
+PR #1410 at 62a5829c, and PR #1411 at 64371e9e, which picks it, also leave the vetoed fits out of the per-frame satstar model. When the residual mosaic is built, the share of each vetoed fit, matched on the sky within 0.1 arcsec, is added back to the render base, split by a flux-weighted Moffat profile of alpha 2 px and beta 1.5 within 100 px, and the vetoed row is removed from the satstar model and its positions. CI passed on both PRs. The run rendered the four tiles again with this code at FRAC 0.05: onvf is the masked render with the mask of PR #1411, onvfn the unmasked render.
+
+- The unmasked F212N leftovers are those of onnm on every tile; the unmasked F212N craters of 50, 200 and 500 MJy/sr or more of the four tiles fall from 321, 111 and 34 in onnm to 296, 99 and 26 in onvfn.
+- onvf equals onvm on all 8 tile-bands, so the masked renders differ from e7fin by the accepted o105 F212N (9812, 2701) alone.
+- F480M does not change in either render.
+- Six of the 32 keep a shallower dip of 50 or more within 3 px, and 4 of them meet the crater rule. At five of the six, all but o138 (742, 2051), the landing per-frame model is now 3 to 112 MJy/sr, and the landing frame has negative SATURATED core pixels, the snowball cores of S1.
+- One new crater feature lies within 5 px of a vetoed row: o138 F212N (746, 2049), depth 71 and depth over model 0.07, under the crater rule, 4.2 px from the vetoed row of flux_fit 134010 and beside the m7 row of flux 258382. Its landing residual is −237 to +2390 MJy/sr with a model of 4931, and the other exposure has −556 to +301. No new leftover appears, and every site is NaN in onvf.
+
+## Model exclusion summary
+
+| quantity | value |
+|---|---|
+| vetoed rows with an onnm crater of 50 or more within 5 px | 32 |
+| of these, without a dip of 50 or more within 3 px in onvfn | 26 |
+| of these, with a shallower dip of 50 or more within 3 px in onvfn | 6 |
+| of the 6, meeting the crater rule | 4 |
+| of the 6, on a negative SATURATED core of the landing frame | 5 |
+| new leftovers within 5 px of a vetoed row in onvfn | 0 |
+| new craters of depth 50 or more within 5 px of a vetoed row in onvfn | 1 |
+
+## Model exclusion, unmasked renders
+
+| tile | band | render | leftovers ≥ 50 | leftovers ≥ 100 | leftovers ≥ 200 | leftovers ≥ 500 | leftovers ≥ 1000 | craters ≥ 50 | craters ≥ 200 | craters ≥ 500 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| o105 | F212N | e7nm | 604 | 114 | 35 | 12 | 7 | 102 | 44 | 18 |
+| o105 | F212N | onnm | 597 | 113 | 34 | 12 | 7 | 102 | 44 | 18 |
+| o105 | F212N | onvfn | 597 | 113 | 34 | 12 | 7 | 95 | 40 | 14 |
+| o105 | F480M | e7nm | 199 | 133 | 126 | 99 | 77 | 20 | 12 | 8 |
+| o105 | F480M | onnm | 199 | 133 | 126 | 99 | 77 | 20 | 12 | 8 |
+| o105 | F480M | onvfn | 199 | 133 | 126 | 99 | 77 | 20 | 12 | 8 |
+| o118 | F212N | e7nm | 92 | 18 | 7 | 3 | 1 | 73 | 26 | 2 |
+| o118 | F212N | onnm | 91 | 18 | 7 | 3 | 1 | 73 | 26 | 2 |
+| o118 | F212N | onvfn | 91 | 18 | 7 | 3 | 1 | 71 | 25 | 2 |
+| o118 | F480M | e7nm | 111 | 63 | 51 | 45 | 36 | 5 | 4 | 3 |
+| o118 | F480M | onnm | 111 | 63 | 51 | 45 | 36 | 5 | 4 | 3 |
+| o118 | F480M | onvfn | 111 | 63 | 51 | 45 | 36 | 5 | 4 | 3 |
+| o130 | F212N | e7nm | 70 | 13 | 11 | 4 | 2 | 56 | 14 | 3 |
+| o130 | F212N | onnm | 68 | 12 | 11 | 4 | 2 | 55 | 13 | 3 |
+| o130 | F212N | onvfn | 68 | 12 | 11 | 4 | 2 | 46 | 9 | 2 |
+| o130 | F480M | e7nm | 82 | 26 | 18 | 14 | 11 | 1 | 0 | 0 |
+| o130 | F480M | onnm | 82 | 26 | 18 | 14 | 11 | 1 | 0 | 0 |
+| o130 | F480M | onvfn | 82 | 26 | 18 | 14 | 11 | 1 | 0 | 0 |
+| o138 | F212N | e7nm | 329 | 56 | 28 | 20 | 13 | 91 | 28 | 11 |
+| o138 | F212N | onnm | 326 | 56 | 28 | 20 | 13 | 91 | 28 | 11 |
+| o138 | F212N | onvfn | 326 | 56 | 28 | 20 | 13 | 84 | 25 | 8 |
+| o138 | F480M | e7nm | 89 | 43 | 36 | 35 | 32 | 0 | 0 | 0 |
+| o138 | F480M | onnm | 89 | 43 | 36 | 35 | 32 | 0 | 0 | 0 |
+| o138 | F480M | onvfn | 89 | 43 | 36 | 35 | 32 | 0 | 0 | 0 |
+| all | F212N | e7nm | 1095 | 201 | 81 | 39 | 23 | 322 | 112 | 34 |
+| all | F212N | onnm | 1082 | 199 | 80 | 39 | 23 | 321 | 111 | 34 |
+| all | F212N | onvfn | 1082 | 199 | 80 | 39 | 23 | 296 | 99 | 26 |
+| all | F480M | e7nm | 481 | 265 | 231 | 193 | 156 | 26 | 16 | 11 |
+| all | F480M | onnm | 481 | 265 | 231 | 193 | 156 | 26 | 16 | 11 |
+| all | F480M | onvfn | 481 | 265 | 231 | 193 | 156 | 26 | 16 | 11 |
+
+## Model exclusion, masked renders
+
+Four-tile sums.
+
+| tile | band | render | leftovers ≥ 50 | leftovers ≥ 100 | leftovers ≥ 200 | leftovers ≥ 500 | leftovers ≥ 1000 | craters ≥ 50 | craters ≥ 200 | craters ≥ 500 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| all | F212N | e7fin | 841 | 79 | 11 | 1 | 0 | 28 | 0 | 0 |
+| all | F212N | onfin | 841 | 79 | 11 | 1 | 0 | 28 | 0 | 0 |
+| all | F212N | onvm | 842 | 79 | 11 | 1 | 0 | 28 | 0 | 0 |
+| all | F212N | onvf | 842 | 79 | 11 | 1 | 0 | 28 | 0 | 0 |
+| all | F480M | e7fin | 186 | 17 | 1 | 0 | 0 | 0 | 0 | 0 |
+| all | F480M | onfin | 186 | 17 | 1 | 0 | 0 | 0 | 0 | 0 |
+| all | F480M | onvm | 186 | 17 | 1 | 0 | 0 | 0 | 0 | 0 |
+| all | F480M | onvf | 186 | 17 | 1 | 0 | 0 | 0 | 0 | 0 |
+
+## Remaining craters
+
+The six vetoed rows, all F212N, that keep a dip of depth 50 or more within 3 px in onvfn, shallower than in onnm. The crater rule asks for a depth over model above 0.3.
+
+| tile | vetoed row px | flux_fit | onnm crater depth | onnm depth over model | onvfn crater depth | onvfn depth over model | landing frame |
+|---|---|---|---|---|---|---|---|
+| o105 | (5103, 3567) | 12603 | 571 | 1.06 | 53 | 0.10 | negative SATURATED core in the landing frame, SCI minimum −138 MJy/sr |
+| o118 | (3861, 3869) | 7758 | 156 | 1.43 | 80 | 0.79 | negative SATURATED core in the landing frame, SCI minimum −678 MJy/sr |
+| o118 | (10023, 2005) | 14800 | 205 | 0.63 | 88 | 0.58 | negative SATURATED core in the landing frame, SCI minimum −172 MJy/sr |
+| o130 | (5821, 3137) | 8063 | 173 | 0.53 | 116 | 0.32 | negative SATURATED core in the landing frame, SCI minimum −640 MJy/sr |
+| o138 | (2993, 2215) | 20966 | 448 | 1.21 | 255 | 3.20 | negative SATURATED core in the landing frame, SCI minimum −1273 MJy/sr |
+| o138 | (742, 2051) | 134010 | 1878 | 0.33 | 176 | 0.02 | positive core of 68 to 947 MJy/sr in the landing frame; m7 row of flux 258382, nmatch 2, at 0.147 arcsec |
+
+## The 32 craters at vetoed rows
+
+Vetoed rows with an onnm crater of 50 MJy/sr or more within 5 px; minimum and maximum within 3 px.
+
+| tile | band | vetoed row px | flux_fit | onnm crater depth | onnm depth over model | onnm min | onvfn min | onvfn max | onvfn dip within 3 px, depth and depth over model | NaN in onvf |
+|---|---|---|---|---|---|---|---|---|---|---|
+| o105 | F212N | (9177, 2692) | 10170 | 196 | 1.23 | −186 | 7 | 28 | none | yes |
+| o105 | F212N | (4219, 3785) | 46559 | 1019 | 1.01 | −1011 | 2 | 12 | none | yes |
+| o105 | F212N | (5103, 3567) | 12603 | 571 | 1.06 | −564 | −45 | 13 | 53, 0.10 | yes |
+| o105 | F212N | (9857, 1213) | 8337 | 179 | 0.99 | −172 | 5 | 11 | none | yes |
+| o105 | F212N | (531, 2051) | 25429 | 608 | 0.49 | −604 | −1 | 150 | none | yes |
+| o105 | F212N | (569, 3168) | 28286 | 1350 | 1.00 | −1343 | −3 | 14 | none | yes |
+| o105 | F212N | (7797, 2172) | 72585 | 191 | 0.19 | −183 | −0 | 225 | none | yes |
+| o105 | F212N | (222, 2401) | 33693 | 58 | 0.49 | −53 | −4 | 9 | none | yes |
+| o105 | F212N | (992, 2398) | 47667 | 96 | 0.08 | −89 | −39 | 39 | none | yes |
+| o105 | F212N | (1325, 2410) | 87949 | 51 | 0.15 | −51 | −10 | 64 | none | yes |
+| o118 | F212N | (1950, 2062) | 19362 | 127 | 0.38 | −123 | −18 | 8 | none | yes |
+| o118 | F212N | (2826, 2210) | 66372 | 63 | 0.60 | −58 | 4 | 13 | none | yes |
+| o118 | F212N | (3861, 3869) | 7758 | 156 | 1.43 | −152 | −76 | 6 | 80, 0.79 | yes |
+| o118 | F212N | (10023, 2005) | 14800 | 205 | 0.63 | −201 | −84 | 9 | 88, 0.58 | yes |
+| o130 | F212N | (1958, 2416) | 5343 | 102 | 0.89 | −98 | −2 | 31 | none | yes |
+| o130 | F212N | (5313, 1181) | 5511 | 240 | 0.93 | −236 | −3 | 8 | none | yes |
+| o130 | F212N | (2633, 1512) | 9064 | 136 | 0.99 | −131 | 3 | 7 | none | yes |
+| o130 | F212N | (10101, 1378) | 3935 | 97 | 0.98 | −93 | 2 | 6 | none | yes |
+| o130 | F212N | (530, 2052) | 23914 | 62 | 0.96 | −57 | 1 | 7 | none | yes |
+| o130 | F212N | (1464, 2593) | 17215 | 384 | 0.98 | −380 | 1 | 10 | none | yes |
+| o130 | F212N | (2957, 234) | 5831 | 260 | 0.99 | −255 | 4 | 9 | none | yes |
+| o130 | F212N | (55, 2397) | 6141 | 83 | 0.35 | −79 | 2 | 20 | none | yes |
+| o130 | F212N | (5821, 3137) | 8063 | 173 | 0.53 | −170 | −112 | 80 | 116, 0.32 | yes |
+| o130 | F212N | (1004, 2408) | 35066 | 639 | 0.63 | −635 | −34 | 26 | none | yes |
+| o138 | F212N | (2993, 2215) | 20966 | 448 | 1.21 | −445 | −251 | 16 | 255, 3.20 | yes |
+| o138 | F212N | (1644, 2417) | 8694 | 140 | 0.63 | −136 | 1 | 9 | none | yes |
+| o138 | F212N | (1644, 2071) | 7862 | 52 | 0.34 | −49 | 1 | 8 | none | yes |
+| o138 | F212N | (934, 2061) | 23492 | 149 | 0.20 | −146 | −25 | 11 | none | yes |
+| o138 | F212N | (742, 2051) | 134010 | 1878 | 0.33 | −1875 | −172 | 2137 | 176, 0.02 | yes |
+| o138 | F212N | (214, 3502) | 28887 | 1524 | 1.03 | −1521 | −0 | 10 | none | yes |
+| o138 | F212N | (478, 3681) | 11936 | 613 | 0.99 | −609 | 0 | 8 | none | yes |
+| o138 | F212N | (1572, 2407) | 4271 | 59 | 0.57 | −55 | 3 | 9 | none | yes |
