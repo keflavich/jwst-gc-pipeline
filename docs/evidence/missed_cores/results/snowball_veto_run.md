@@ -195,7 +195,7 @@ The six vetoed rows, all F212N, that keep a dip of depth 50 or more within 3 px 
 | o118 | (10023, 2005) | 14800 | 205 | 0.63 | 88 | 0.58 | negative SATURATED core in the landing frame, SCI minimum −172 MJy/sr |
 | o130 | (5821, 3137) | 8063 | 173 | 0.53 | 116 | 0.32 | negative SATURATED core in the landing frame, SCI minimum −640 MJy/sr |
 | o138 | (2993, 2215) | 20966 | 448 | 1.21 | 255 | 3.20 | negative SATURATED core in the landing frame, SCI minimum −1273 MJy/sr |
-| o138 | (742, 2051) | 134010 | 1878 | 0.33 | 176 | 0.02 | positive core of 68 to 947 MJy/sr in the landing frame; m7 row of flux 258382, nmatch 2, at 0.147 arcsec |
+| o138 | (742, 2051) | 134010 | 1878 | 0.33 | 176 | 0.02 | positive core of 68 to 947 MJy/sr in the landing frame; detector-edge SATURATED stripe, 0.198 arcsec from the m7 row of flux 258382, see o138_vetoed_row_check.md |
 
 ## The 32 craters at vetoed rows
 
