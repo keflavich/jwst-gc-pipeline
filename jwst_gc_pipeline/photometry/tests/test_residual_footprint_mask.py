@@ -23,6 +23,9 @@ import jwst_gc_pipeline.photometry.crowdsource_catalogs_long as L
 from jwst_gc_pipeline.frame_wcs import GwcsReadError
 from jwst_gc_pipeline.photometry import merge_catalogs
 from jwst_gc_pipeline.photometry import residual_footprint_mask as fm
+from jwst_gc_pipeline.photometry import satstar_snowball_veto as snowball
+from jwst_gc_pipeline.photometry.satstar_phase_selection import (
+    normalise_frame_variants, satstar_frame_variant)
 from jwst_gc_pipeline.photometry.tests.test_mergedcat_render_procs import _setup
 from jwst_gc_pipeline.photometry.tests.test_mergedcat_satstar_cover import (
     E2E_FIELD, E2E_FWHM_PIX, E2E_ITER, E2E_PID, _e2e_grid, _e2e_options,
@@ -54,6 +57,7 @@ def _clean_env(monkeypatch):
     monkeypatch.delenv(fm.ENV_DQSAT_PX, raising=False)
     monkeypatch.delenv(fm.ENV_DQSAT_MIN_PX, raising=False)
     monkeypatch.delenv(fm.ENV_EDGE_PX, raising=False)
+    monkeypatch.delenv(snowball.ENV_FRAC, raising=False)
 
 
 def _i2d_wcs(scale=SCALE):
@@ -1914,3 +1918,122 @@ def test_an_edge_typo_fails_before_any_residual_is_rendered(tmp_path, monkeypatc
         _build(tmp_path / 'g7', monkeypatch, capsys,
                env={fm.ENV_KFAC: '1', fm.ENV_EDGE_PX: 'wide'}, written=written)
     assert written == []
+
+
+# --- the snowball veto (SATSTAR_SNOWBALL_VETO_FRAC) leaves its rows out of the disks -------
+
+def _snowball_cache(basepath):
+    """Consolidated cache: row 0 a single-exposure fit of exposure jwA, row 1 a
+    three-exposure star, row 2 a position-only single-exposure fit."""
+    stars = _satstars(_i2d_wcs(), [(30.0, 25.0), (55.3, 40.6), (10.0, 10.0)],
+                      [20.0, 45.0, 12.0], flux=[1.0e5, 2.0e6, 1.0e4])
+    stars['n_frames_fit'] = [1, 3, 1]
+    stars['satstar_expkey'] = ['jwA', 'jwA', 'jwA']
+    stars['position_only'] = [False, False, True]
+    _write_cache(basepath, stars)
+    return stars
+
+
+def _fake_veto(monkeypatch, vetoed, calls):
+    """``veto_mask`` stand-in that vetoes the rows ``vetoed`` and records its arguments."""
+    def _veto_mask(tbl, filtername, basepath, **kw):
+        calls.append(dict(kw, filtername=filtername, n=len(tbl)))
+        mask = np.zeros(len(tbl), bool)
+        mask[list(vetoed)] = True
+        return mask, {'frac': 0.05}
+    monkeypatch.setattr(snowball, 'veto_mask', _veto_mask)
+
+
+def test_read_satstars_keeps_every_row_while_the_veto_is_off(tmp_path, monkeypatch):
+    _snowball_cache(str(tmp_path))
+    calls = []
+    _fake_veto(monkeypatch, [0], calls)
+    got = fm.read_satstars(str(tmp_path), 'F212N', PID, FIELD, phase='m7')
+    assert len(got) == 3 and fm.SNOWBALL_META not in got.meta
+    assert calls == []
+
+
+def test_read_satstars_leaves_out_the_vetoed_rows_and_keeps_position_only_ones(
+        tmp_path, monkeypatch):
+    _snowball_cache(str(tmp_path))
+    calls = []
+    _fake_veto(monkeypatch, [0, 2], calls)
+    monkeypatch.setenv(snowball.ENV_FRAC, '0.05')
+    frames = [str(tmp_path / 'F212N' / 'pipeline' / f'{FRAME_A}.fits')]
+    got = fm.read_satstars(str(tmp_path), 'F212N', PID, FIELD, target='e2e',
+                           phase='m7', frames=frames)
+    assert list(got['n_frames_fit']) == [3, 1]
+    assert list(got['position_only']) == [False, True]
+    assert got.meta[fm.SNOWBALL_META] == 1
+    assert len(calls) == 1
+    assert calls[0]['phase'] == 'm7' and calls[0]['n'] == 3
+    assert calls[0]['proposal_id'] == PID and calls[0]['field'] == FIELD
+    assert calls[0]['target'] == 'e2e'
+    assert calls[0]['frame_variants'] == normalise_frame_variants(
+        {satstar_frame_variant(frames[0])})
+
+
+def test_read_satstars_vetoes_through_the_real_verdict(tmp_path, monkeypatch):
+    """The cache columns are the ones the veto reads: the single-exposure row 0,
+    which exposure jwB covers with no excess, goes; the three-exposure row and the
+    position-only row stay."""
+    _snowball_cache(str(tmp_path))
+    land_sci = np.full(SHAPE, 10.0)
+    land_dq = np.zeros(SHAPE, np.int64)
+    land_sci[25, 30] = 5.0e4
+    land_dq[24:27, 29:32] = snowball.DQ_SATURATED
+    images = {'jwA': (land_sci, land_dq),
+              'jwB': (np.full(SHAPE, 10.0), np.zeros(SHAPE, np.int64))}
+    monkeypatch.setattr(snowball, 'band_exposures', lambda *a, **k: (
+        [snowball.Exposure(k, k) for k in images], 0))
+    monkeypatch.setattr(snowball, '_read_exposure',
+                        lambda frame: (_i2d_wcs(),) + images[frame])
+    monkeypatch.setenv(snowball.ENV_FRAC, '0.05')
+    got = fm.read_satstars(str(tmp_path), 'F212N', PID, FIELD, phase='m7')
+    assert list(got['n_frames_fit']) == [3, 1]
+    assert got.meta[fm.SNOWBALL_META] == 1
+
+
+def test_residual_i2d_records_the_snowball_rows_left_out(tmp_path):
+    path = str(tmp_path / 'r_i2d.fits')
+    _write_i2d(path)
+    stars = _satstars(_i2d_wcs(), [(30.0, 25.0)], [20.0])
+    stars.meta[fm.SNOWBALL_META] = 4
+    got = fm.mask_residual_i2d(path, stars, 'F480M', 'NIRCAM', 1.0, 0.0)
+    assert got['snowball_rows'] == 4
+    with fits.open(path) as h:
+        assert h['SCI'].header['FPSNOWN'] == 4
+    path2 = str(tmp_path / 'r2_i2d.fits')
+    _write_i2d(path2)
+    got = fm.mask_residual_i2d(path2, _satstars(_i2d_wcs(), [(30.0, 25.0)], [20.0]),
+                               'F480M', 'NIRCAM', 1.0, 0.0)
+    assert got['snowball_rows'] is None
+    with fits.open(path2) as h:
+        assert 'FPSNOWN' not in h['SCI'].header
+
+
+def test_the_render_masks_no_disk_for_a_vetoed_row(tmp_path, monkeypatch, capsys):
+    calls = []
+    _fake_veto(monkeypatch, [1], calls)
+    path, out = _build(tmp_path / 's1', monkeypatch, capsys,
+                       env={fm.ENV_KFAC: '1.5', fm.ENV_MARGIN: '1',
+                            snowball.ENV_FRAC: '0.05'})
+    expected = _disk(30.0, 25.0, 1.5 * math.sqrt(20.0 / math.pi) + 1.0)
+    with fits.open(path) as h:
+        assert np.array_equal(np.isnan(h['SCI'].data), expected)
+        assert h['SCI'].header['FPMASKN'] == 1
+        assert h['SCI'].header['FPSNOWN'] == 1
+    assert len(calls) == 1 and calls[0]['phase'] == E2E_ITER
+    assert ('around 1 satstar rows; 1 consolidated row(s) that the snowball veto '
+            'vetoed are left out') in out
+
+
+def test_the_render_keeps_every_disk_while_the_veto_is_off(tmp_path, monkeypatch, capsys):
+    calls = []
+    _fake_veto(monkeypatch, [1], calls)
+    path, out = _build(tmp_path / 's2', monkeypatch, capsys,
+                       env={fm.ENV_KFAC: '1.5', fm.ENV_MARGIN: '1'})
+    with fits.open(path) as h:
+        assert h['SCI'].header['FPMASKN'] == 2
+        assert 'FPSNOWN' not in h['SCI'].header
+    assert calls == [] and 'snowball' not in out
