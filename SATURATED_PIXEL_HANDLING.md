@@ -731,10 +731,17 @@ these flag sets would remove the footgun of setting them individually.)*
     21 x 21 px box minus minimum of a 7 x 7 px box) falls from a median of 109
     MJy/sr to 5 (N = 10) and 3 (N = 5).  The residual with the K = 4 footprint
     mask is unchanged pixel for pixel, because its DQ_SAT dilation already
-    blanks the discs.  The largest change beside an accepted satstar row is in
-    the data i2d: dropping one frame's SATURATED core pixel at -14 ERR raises
-    the core of a 1.54e6 star by up to 1468 MJy/sr (core 18501 MJy/sr).
-  - The last three together (`SINGLE_EXPOSURE_EVENT_MASK=1
+    blanks the discs.  Side effect in the data i2d at N = 5: at o118 mosaic
+    pixel (6122, 1676), the core of an accepted satstar row of flux 1.54e6, one
+    frame's SATURATED core pixel at -14 ERR is dropped and 4 core pixels (up to
+    18501 MJy/sr) rise by up to 1468 MJy/sr; beside the core of a 2.46e6 row at
+    o118 (7592, 964), 4 pixels (up to 1189 MJy/sr) rise by up to 78 MJy/sr.
+    The F212N recipe of the 10678 residual cleanup (2026-12-03)
+    sets `NEGATIVE_PIXEL_MASK_SATURATED_NSIGMA=5
+    NEGATIVE_PIXEL_MASK_SATURATED_FILTERS=F212N` (the second variable states
+    the default scope); the code default stays off.
+  - `MERGE_ROW_RESID_SUPPORT_MIN`, `SINGLE_EXPOSURE_EVENT_MASK` and
+    `NEGATIVE_PIXEL_MASK_NSIGMA` together (`SINGLE_EXPOSURE_EVENT_MASK=1
     NEGATIVE_PIXEL_MASK_NSIGMA=50 MERGE_ROW_RESID_SUPPORT_MIN=0.3`): craters
     489 -> 132 (deeper than 200 MJy/sr 166 -> 52, than 500 71 -> 24, than 1000
     37 -> 8); whole-star leftovers 845 -> 771 (above 200 MJy/sr 178 -> 103,
