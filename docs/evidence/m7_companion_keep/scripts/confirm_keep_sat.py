@@ -158,15 +158,13 @@ def local(name, g):
     h = sc[nbr[idx]]
     pa0 = h.position_angle(sc[idx])
     sp0 = h.separation(sc[idx])
-    _, d0, _ = sc[idx].match_to_catalog_sky(ref)
-    f = float(np.mean(d0.to_value(u.mas) < 60))
-    _, dh, _ = h.match_to_catalog_sky(ref)
-    fh = float(np.mean(dh.to_value(u.mas) < 60))
+    # every match goes through realness.match_fraction (fraction with a counterpart within 60 mas); its shifted chance level is unused here
+    f = match_fraction(sc[idx], ref)[0]
+    fh = match_fraction(h, ref)[0]
     cr = []
     for k in (1, 2, 4, 5):
         q = h.directional_offset_by(pa0 + k * 60 * u.deg, sp0)
-        _, d, _ = q.match_to_catalog_sky(ref)
-        cr.append(np.mean(d.to_value(u.mas) < 60))
+        cr.append(match_fraction(q, ref)[0])
     c = float(np.mean(cr))
     p = (f - c) / (1 - c) if c < 1 else float('nan')
     se = float(np.sqrt(f * (1 - f) / len(idx)) / (1 - c)) if c < 1 else float('nan')
