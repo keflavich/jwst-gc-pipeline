@@ -704,7 +704,44 @@ these flag sets would remove the footgun of setting them individually.)*
     each of the six exposures of its pointing.  With the shrink and the event
     mask in place, craters deeper than 500 MJy/sr go 30 -> 24 (7 craters, 259 to
     2723 MJy/sr deep, are gone and none appear).
-  - The last three together (`SINGLE_EXPOSURE_EVENT_MASK=1
+  - `NEGATIVE_PIXEL_MASK_SATURATED_NSIGMA` (a number >= 0; blank or 0 is off)
+    with `NEGATIVE_PIXEL_MASK_SATURATED_FILTERS` (bandpasses, comma- or
+    space-separated; F212N when unset).  Sets DO_NOT_USE on the SATURATED
+    pixels without DO_NOT_USE whose SCI is below -N x ERR, in the same two
+    places, in the frames whose primary header names a listed bandpass
+    (`saturated_negative_pixel_mask`).  Its limit is independent of
+    `NEGATIVE_PIXEL_MASK_NSIGMA`, which skips every SATURATED pixel.  The
+    target is a cosmic-ray shower that saturates a disc in one exposure and
+    leaves it far below zero.  In the gc-treasury 10678 F212N residuals of tiles
+    o105, o118, o130 and o138, 57 craters sit on such a disc: one frame, a
+    SATURATED + JUMP_DET component of 9 to 171 px whose lowest pixel is 28.2 to
+    118.8 ERR below zero, and no satstar row (the finder dropped 38 at its
+    severity gate and rejected 19 after a fit).  A star's saturated core keeps a
+    positive rate and is never selected.  Over the 192 F212N frames of those
+    tiles, the SATURATED components with a pixel below -N ERR number 158, 153,
+    146 and 107 at N = 5, 10, 20 and 50, and 21, 18, 13 and 7 of them lie within
+    3 px of an accepted satstar row.  Over their 48 F480M frames the counts are
+    869, 776, 634 and 359, with 747, 665, 532 and 287 within 3 px of an accepted
+    row, so F480M is outside the default scope.  A render test on o130 and o118
+    F212N (40 of the 57 craters), with the other switches of the e2e7 recipe:
+    in the merged-catalog residual without the footprint mask, N = 10 leaves 1
+    of the 40 craters listed and N = 5 none (craters deeper than 50 MJy/sr
+    129 -> 89 and 88 on the two tiles); leftovers above 100 MJy/sr stay at 31.
+    In the rebuilt data i2d the depth of the dip at the 40 discs (median of a
+    21 x 21 px box minus minimum of a 7 x 7 px box) falls from a median of 109
+    MJy/sr to 5 (N = 10) and 3 (N = 5).  The residual with the K = 4 footprint
+    mask is unchanged pixel for pixel, because its DQ_SAT dilation already
+    blanks the discs.  Side effect in the data i2d at N = 5: at o118 mosaic
+    pixel (6122, 1676), the core of an accepted satstar row of flux 1.54e6, one
+    frame's SATURATED core pixel at -14 ERR is dropped and 4 core pixels (up to
+    18501 MJy/sr) rise by up to 1468 MJy/sr; beside the core of a 2.46e6 row at
+    o118 (7592, 964), 4 pixels (up to 1189 MJy/sr) rise by up to 78 MJy/sr.
+    The F212N recipe of the 10678 residual cleanup (2026-12-03)
+    sets `NEGATIVE_PIXEL_MASK_SATURATED_NSIGMA=5
+    NEGATIVE_PIXEL_MASK_SATURATED_FILTERS=F212N` (the second variable states
+    the default scope); the code default stays off.
+  - `MERGE_ROW_RESID_SUPPORT_MIN`, `SINGLE_EXPOSURE_EVENT_MASK` and
+    `NEGATIVE_PIXEL_MASK_NSIGMA` together (`SINGLE_EXPOSURE_EVENT_MASK=1
     NEGATIVE_PIXEL_MASK_NSIGMA=50 MERGE_ROW_RESID_SUPPORT_MIN=0.3`): craters
     489 -> 132 (deeper than 200 MJy/sr 166 -> 52, than 500 71 -> 24, than 1000
     37 -> 8); whole-star leftovers 845 -> 771 (above 200 MJy/sr 178 -> 103,
