@@ -549,3 +549,99 @@ def test_flag_near_saturated_is_unchanged_with_the_switch_off(monkeypatch,
     M.flag_near_saturated(cat, 'f182m', basepath=str(tmp_path) + '/')
     assert list(cat['near_saturated_f182m']) == [True, True, False]
     assert 'snowball veto' not in capsys.readouterr().out
+
+
+# --- the render leaves the vetoed fits out of the per-frame satstar model ---
+
+def _render_cat(xy, flux, wcs):
+    from astropy.table import Table
+    xy = np.asarray(xy, dtype=float)
+    sky = wcs.pixel_to_world(xy[:, 0], xy[:, 1])
+    return Table({'x_fit': xy[:, 0], 'y_fit': xy[:, 1],
+                  'flux_fit': np.asarray(flux, dtype=float), 'skycoord_fit': sky})
+
+
+def _render_wcs():
+    from astropy.wcs import WCS
+    w = WCS(naxis=2)
+    w.wcs.ctype = ['RA---TAN', 'DEC--TAN']
+    w.wcs.crval = [266.7, -28.4]
+    w.wcs.crpix = [100.0, 100.0]
+    w.wcs.cdelt = [-0.031 / 3600, 0.031 / 3600]
+    return w
+
+
+def _blob(shape, x, y, flux, sigma=1.5):
+    yy, xx = np.mgrid[:shape[0], :shape[1]]
+    g = np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / (2 * sigma ** 2))
+    return flux * g / g.sum()
+
+
+def test_addback_returns_the_whole_model_of_an_isolated_vetoed_fit():
+    from jwst_gc_pipeline.photometry.crowdsource_catalogs_long import (
+        _snowball_satstar_addback)
+    w = _render_wcs()
+    shape = (200, 200)
+    snow = _blob(shape, 50.3, 60.7, 30000.0)
+    star = _blob(shape, 150.0, 140.0, 50000.0)
+    cat = _render_cat([(50.3, 60.7), (150.0, 140.0)], [30000.0, 50000.0], w)
+    add, vetoed = _snowball_satstar_addback(
+        snow + star, cat, w.pixel_to_world([50.3], [60.7]))
+    assert vetoed.tolist() == [True, False]
+    box = (slice(50, 72), slice(40, 62))
+    np.testing.assert_allclose(add[box], snow[box], rtol=1e-3, atol=1e-6)
+    # the star's own model stays in the satstar model
+    assert np.abs(add[130:151, 140:161]).max() < 1e-5 * star.max()
+
+
+def test_addback_splits_a_blend_by_the_profiles():
+    from jwst_gc_pipeline.photometry.crowdsource_catalogs_long import (
+        _snowball_satstar_addback)
+    w = _render_wcs()
+    shape = (120, 120)
+    sm = _blob(shape, 60.0, 60.0, 20000.0) + _blob(shape, 66.0, 60.0, 20000.0)
+    cat = _render_cat([(60.0, 60.0), (66.0, 60.0)], [20000.0, 20000.0], w)
+    add, vetoed = _snowball_satstar_addback(sm, cat, w.pixel_to_world([60.0], [60.0]))
+    assert vetoed.tolist() == [True, False]
+    # equal fluxes: half of the model at the midpoint, most of it at the
+    # vetoed fit, little of it at the other fit
+    assert add[60, 63] == pytest.approx(0.5 * sm[60, 63], rel=1e-6)
+    assert add[60, 60] > 0.9 * sm[60, 60]
+    assert add[60, 66] < 0.1 * sm[60, 66]
+    assert np.all(add <= sm + 1e-12) and np.all(add >= 0)
+
+
+def test_addback_without_a_matching_fit_changes_nothing():
+    from jwst_gc_pipeline.photometry.crowdsource_catalogs_long import (
+        _snowball_satstar_addback)
+    w = _render_wcs()
+    sm = _blob((100, 100), 50.0, 50.0, 1000.0)
+    cat = _render_cat([(50.0, 50.0)], [1000.0], w)
+    far = w.pixel_to_world([50.0], [60.0])      # 10 px = 0.31 arcsec away
+    add, vetoed = _snowball_satstar_addback(sm, cat, far)
+    assert add is None and not vetoed.any()
+    from astropy.coordinates import SkyCoord
+    add, vetoed = _snowball_satstar_addback(sm, cat, SkyCoord([], [], unit='deg'))
+    assert add is None and not vetoed.any()
+
+
+def test_frame_satstar_catalog_path_follows_the_model(tmp_path):
+    from jwst_gc_pipeline.photometry.crowdsource_catalogs_long import (
+        _frame_satstar_catalog_path)
+    frame = str(tmp_path / 'jw_frame_crf.fits')
+    sfx = '_resbgsub_m7'
+
+    def touch(kind):
+        open(frame.replace('.fits', f'{sfx}{kind}'), 'w').close()
+
+    assert _frame_satstar_catalog_path(frame, sfx) is None
+    touch('_satstar_model.fits')
+    assert _frame_satstar_catalog_path(frame, sfx) is None
+    touch('_satstar_catalog.fits')
+    assert _frame_satstar_catalog_path(frame, sfx).endswith(f'{sfx}_satstar_catalog.fits')
+    # the extended model takes precedence and reads only its own catalog
+    touch('_extended_satstar_model.fits')
+    assert _frame_satstar_catalog_path(frame, sfx) is None
+    touch('_extended_satstar_catalog.fits')
+    assert _frame_satstar_catalog_path(frame, sfx).endswith(
+        f'{sfx}_extended_satstar_catalog.fits')
