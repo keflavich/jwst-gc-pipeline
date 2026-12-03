@@ -1,0 +1,34 @@
+rows 434317 saturated 4761
+dominated 19873 in footprint 18283 blocked 8204
+control                n=372882 matched 0.955 chance 0.139 purity 0.947 | control same flux n=298304 purity 0.950 | snr med 17 | PA m2 nan m6 nan (isotropic 0.001)
+cut_all                n= 18283 matched 0.578 chance 0.138 purity 0.511 | control same flux n=245938 purity 0.940 | snr med 5 | PA m2 0.081 m6 0.053 (isotropic 0.007)
+cut_blocked            n=  7553 matched 0.493 chance 0.139 purity 0.411 | control same flux n=283286 purity 0.943 | snr med 5 | PA m2 0.050 m6 0.036 (isotropic 0.010)
+cut_far_unsat_anysnr   n= 10730 matched 0.638 chance 0.138 purity 0.581 | control same flux n=224881 purity 0.939 | snr med 6 | PA m2 0.103 m6 0.071 (isotropic 0.009)
+exempt_snr20           n=   953 matched 0.803 chance 0.142 purity 0.770 | control same flux n=90121 purity 0.962 | snr med 27 | PA m2 0.032 m6 0.055 (isotropic 0.029)
+exempt_snr30           n=   349 matched 0.819 chance 0.145 purity 0.789 | control same flux n=48934 purity 0.967 | snr med 37 | PA m2 0.061 m6 0.069 (isotropic 0.047)
+exempt_snr40           n=   133 matched 0.850 chance 0.137 purity 0.826 | control same flux n=31545 purity 0.969 | snr med 46 | PA m2 0.072 m6 0.050 (isotropic 0.077)
+exempt_snr50           n=    43 matched 0.767 chance 0.099 purity 0.742 | control same flux n=16626 purity 0.969 | snr med 58 | PA m2 0.091 m6 0.107 (isotropic 0.135)
+exempt_snr60           n=    19 matched 0.789 chance 0.105 purity 0.765 | control same flux n=9669 purity 0.971 | snr med 65 | PA m2 0.277 m6 0.165 (isotropic 0.203)
+exempt_snr80           n=0
+exempt_snr100          n=0
+far_unsat_below_snr50  n= 10687 matched 0.638 chance 0.138 purity 0.580 | control same flux n=222230 purity 0.939 | snr med 6 | PA m2 0.103 m6 0.072 (isotropic 0.009)
+far_sathost_anysnr     n=   942 matched 0.107 chance 0.141 purity -0.040 | control same flux n=188832 purity 0.961 | snr med 26 | PA m2 0.279 m6 0.164 (isotropic 0.029)
+exempt_sathost_snr20   n=   542 matched 0.162 chance 0.139 purity 0.027 | control same flux n=60359 purity 0.969 | snr med 41 | PA m2 0.221 m6 0.107 (isotropic 0.038)
+exempt_sathost_snr30   n=   409 matched 0.183 chance 0.135 purity 0.056 | control same flux n=38877 purity 0.971 | snr med 48 | PA m2 0.234 m6 0.104 (isotropic 0.044)
+exempt_sathost_snr40   n=   278 matched 0.223 chance 0.135 purity 0.102 | control same flux n=25862 purity 0.972 | snr med 58 | PA m2 0.242 m6 0.164 (isotropic 0.053)
+exempt_sathost_snr45   n=   236 matched 0.250 chance 0.135 purity 0.133 | control same flux n=23454 purity 0.972 | snr med 64 | PA m2 0.231 m6 0.173 (isotropic 0.058)
+exempt_sathost_snr50   n=   187 matched 0.294 chance 0.135 purity 0.184 | control same flux n=21316 purity 0.972 | snr med 68 | PA m2 0.172 m6 0.153 (isotropic 0.065)
+exempt_sathost_snr60   n=   132 matched 0.303 chance 0.140 purity 0.189 | control same flux n=17773 purity 0.972 | snr med 78 | PA m2 0.106 m6 0.126 (isotropic 0.077)
+exempt_sathost_snr80   n=    64 matched 0.359 chance 0.145 purity 0.251 | control same flux n=12784 purity 0.974 | snr med 98 | PA m2 0.153 m6 0.288 (isotropic 0.111)
+exempt_sathost_snr45_50 n=    49 matched 0.082 chance 0.133 purity -0.059 | control same flux n=19443 purity 0.970 | snr med 48 | PA m2 0.476 m6 0.341 (isotropic 0.127)
+exempt_switch_snr45    n=   317 matched 0.401 chance 0.129 purity 0.312 | control same flux n=30849 purity 0.971 | snr med 58 | PA m2 0.188 m6 0.129 (isotropic 0.050)
+notdom_near_sat_1p5_2p5 n=    55 matched 0.818 chance 0.132 purity 0.791 | control same flux n=11587 purity 0.976 | snr med 171 | PA m2 nan m6 nan (isotropic 0.119)
+exempt_sathost_snr40 local     n=   278 matched 0.223 rotated-position match 0.020 (0.011, 0.032, 0.022, 0.014) purity 0.207 +- 0.025 | host matched 0.993
+exempt_sathost_snr45 local     n=   236 matched 0.250 rotated-position match 0.018 (0.013, 0.030, 0.021, 0.008) purity 0.236 +- 0.029 | host matched 0.996
+exempt_sathost_snr50 local     n=   187 matched 0.294 rotated-position match 0.020 (0.016, 0.032, 0.021, 0.011) purity 0.280 +- 0.034 | host matched 0.995
+exempt_sathost_snr60 local     n=   132 matched 0.303 rotated-position match 0.023 (0.008, 0.045, 0.030, 0.008) purity 0.287 +- 0.041 | host matched 0.992
+exempt_sathost_snr45_50 local  n=    49 matched 0.082 rotated-position match 0.010 (0.000, 0.020, 0.020, 0.000) purity 0.072 +- 0.040 | host matched 1.000
+exempt_snr40 local             n=   133 matched 0.850 rotated-position match 0.039 (0.045, 0.053, 0.038, 0.023) purity 0.843 +- 0.032 | host matched 1.000
+exempt_snr50 local             n=    43 matched 0.767 rotated-position match 0.023 (0.023, 0.000, 0.047, 0.023) purity 0.762 +- 0.066 | host matched 1.000
+cut_blocked local              n=  7553 matched 0.493 rotated-position match 0.193 (0.200, 0.193, 0.184, 0.197) purity 0.371 +- 0.007 | host matched 0.995
+cut_far_unsat_anysnr local     n= 10730 matched 0.638 rotated-position match 0.079 (0.069, 0.089, 0.086, 0.071) purity 0.607 +- 0.005 | host matched 0.994

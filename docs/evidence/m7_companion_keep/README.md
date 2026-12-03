@@ -1174,6 +1174,82 @@ isotropic positions give sqrt(π / 4n)): cut groups 0.065–0.107 (m = 2) agains
 test supports the selection (S/N floor, far, unsaturated); it does not set the
 F212N S/N value, because the F182M S/N scale is another one.
 
+### Saturated hosts and the residual rotation test
+
+PR #1407 adds an opt-in switch that drops the unsaturated-host condition of the
+exemption and keeps the S/N floor and the keep radius.  The switch is off by
+default and outside the recipe because of the result below.
+`scripts/confirm_keep_sat.py` (`results/confirm_keep_sat_f182m.txt` and `.json`)
+is `scripts/confirm_keep.py` with saturated-host groups added, run with a keep
+radius of 1.5 FWHM (the current default; the table above used 1.75 FWHM).
+Besides the field chance level of the table above, it gives a local chance
+level: the match fraction at the row's separation from its brightest dominating
+row, rotated about that row by 60°, 120°, 240° and 300°.  The standard error is
+sqrt(matched × (1 − matched) / n) / (1 − chance).  "Saturated host" means that
+at least one dominating row is saturated; every group below is far, i.e. at
+least 1.5 FWHM from every dominating row.
+
+| far dominated rows | n | matched | field chance | purity (field) | local chance | purity (local) | PA m = 2 (isotropic) |
+|---|---|---|---|---|---|---|---|
+| unsaturated hosts, S/N ≥ 20 | 953 | 0.803 | 0.142 | 0.770 | | | 0.032 (0.029) |
+| unsaturated hosts, S/N ≥ 40 | 133 | 0.850 | 0.137 | 0.826 | 0.039 | 0.843 ± 0.032 | 0.072 (0.077) |
+| unsaturated hosts, S/N ≥ 50 | 43 | 0.767 | 0.099 | 0.742 | 0.023 | 0.762 ± 0.066 | 0.091 (0.135) |
+| saturated host, S/N ≥ 20 | 542 | 0.162 | 0.139 | 0.027 | | | 0.221 (0.038) |
+| saturated host, S/N ≥ 40 | 278 | 0.223 | 0.135 | 0.102 | 0.020 | 0.207 ± 0.025 | 0.242 (0.053) |
+| saturated host, S/N ≥ 45 | 236 | 0.250 | 0.135 | 0.133 | 0.018 | 0.236 ± 0.029 | 0.231 (0.058) |
+| saturated host, 45 ≤ S/N < 50 | 49 | 0.082 | 0.133 | −0.059 | 0.010 | 0.072 ± 0.040 | 0.476 (0.127) |
+| saturated host, S/N ≥ 50 | 187 | 0.294 | 0.135 | 0.184 | 0.020 | 0.280 ± 0.034 | 0.172 (0.065) |
+| saturated host, S/N ≥ 60 | 132 | 0.303 | 0.140 | 0.189 | 0.023 | 0.287 ± 0.041 | 0.106 (0.077) |
+| not dominated, 1.5–2.5 FWHM from a saturated row | 55 | 0.818 | 0.132 | 0.791 | | | |
+
+- Far rows with unsaturated dominating rows match at 0.74–0.84.  Far rows with
+  a saturated dominating row match at 0.03–0.19 (field chance, S/N ≥ 20 to
+  ≥ 60) or 0.07–0.29 (local chance), and their position angles cluster (m = 2:
+  0.11–0.48 against 0.04–0.13 for isotropic angles), as fits to PSF features
+  would.
+- The other visit is not blind next to saturated stars: it matches the
+  dominating row itself in 99.2–100 % of cases, the local chance level near
+  saturated hosts (0.010–0.023) is close to that near unsaturated hosts
+  (0.023–0.039), and rows that are not dominated at 1.5–2.5 FWHM from a
+  saturated row match at 0.79.  The completeness of 1182/o004 for a faint
+  source next to a saturated star is not measured; if it is low, the
+  saturated-host purities are lower bounds.
+
+**A residual rotation-test pass near a bright star is not evidence that a row
+is real.**  The test compares the 3×3 mean of a residual image at the row with
+the 3×3 means at the five positions that rotate the row about its host by
+multiples of 60°.  For each set of 4 of the 5 rotated values, the row passes
+when it exceeds all 4 by more than 3σ (σ from the ERR array and the spread of
+the 4 values), and the pass fraction averages the 5 sets.  The chance level is
+the same test applied to each rotated position against the other four, and the
+purity is (pass − chance) / (1 − chance).
+`results/rotation_test_o105_F212N.txt` gives it on o105 F212N, in the unmasked
+residual of the opt arm of the end-to-end run of PR #1396 (run 7), at positions
+without an m7 row in that run (table 1 of the file):
+
+| o105 F212N rows without an m7 row in run 7 | host | n | pass | chance | (pass − chance) / (1 − chance) | independent-visit purity of the class (F182M, table above) |
+|---|---|---|---|---|---|---|
+| added to the seed by the #1407 switch at F212N keep S/N 45 | saturated | 60 | 0.810 | 0.057 | 0.80 ± 0.05 | 0.236 ± 0.029 (S/N ≥ 45, local chance) |
+| added to the seed by the #1407 switch at F212N keep S/N 45 | unsaturated | 23 | 0.939 | 0.078 | 0.93 ± 0.05 | not measured at 45 ≤ S/N < 50 |
+| cut, S/N 20–45, 1.5–2.5 FWHM | saturated | 53 | 0.917 | 0.064 | 0.91 ± 0.04 | 0.027 (S/N ≥ 20, field chance) |
+| cut, S/N 20–45, 1.5–2.5 FWHM | unsaturated | 229 | 0.921 | 0.058 | 0.92 ± 0.02 | 0.770 (S/N ≥ 20, field chance) |
+
+- The test passes 0.81–0.92 of the rows with a saturated host and 0.92–0.94
+  of the rows with unsaturated hosts, while the other visit confirms 0.03–0.29
+  and 0.74–0.84 of the same classes.  Over the 282 cut rows it passes 0.92.
+- The test asks whether the data hold flux at the row that the host model lacks
+  and that the five rotated positions lack.  A real star passes, and so does an
+  error of the host PSF model without six-fold symmetry.  A residual test with
+  offset positions as the control asks the same question.
+- Once a row is fitted there, the pass fraction falls to the chance level
+  (table 2 of the file): from 0.825 to 0.050 for the 80 catalog rows that the
+  switch adds, and from 0.859 to 0.041 for the 102 rows that a satstar
+  second-pass guard with a lower neighbour-flux window keeps.  A PSF-shaped fit
+  removes a PSF-shaped excess whatever its cause.
+- The comparison is by selection rule.  The rotation test ran on o105 F212N
+  (gc-treasury 10678) and the independent visit on Brick F182M, with another S/N
+  scale; no o105 row has an independent-visit match.
+
 ## Things to decide or know
 
 - **Default off.**  `keep_snr` 0 leaves the cut unchanged.  50 is the F212N
@@ -1203,14 +1279,21 @@ F212N S/N value, because the F182M S/N scale is another one.
   (6092, 3774) and (9794, 833), sit 2.35 and 2.48 FWHM from a saturated
   dominating source (their own S/N is 85 and 76), and stay in the leftover list.
   Including the saturated class at S/N 50 would add 279 and 229 rows for 7 hits
-  each at ≥ 100 MJy/sr.
+  each at ≥ 100 MJy/sr.  The independent visit confirms far rows with a
+  saturated dominating row at 0.07–0.29 (local chance; [saturated
+  hosts](#saturated-hosts-and-the-residual-rotation-test)).  PR #1407 keeps a
+  switch for this class, off by default and outside the recipe.
 - **A residual peak that disappears does not show the source was a star.**  A
   PSF-shaped fit also removes a PSF-shaped excess.  The independent-visit purity
   of the exempt rows is 0.82–0.92 (S/N 20–50) against 0.96–0.97 for ordinary
   rows at the same flux; the excess mismatch of 0.05–0.14 bounds the fraction of
   rows that are not stars from above, because the other visit also lacks some
   real stars.  The leftover rows have worse fits than ordinary rows (qfit median
-  0.21 against 0.07 in the 22-star trace; 0.22 for the 45 replay rows).
+  0.21 against 0.07 in the 22-star trace; 0.22 for the 45 replay rows).  A
+  six-fold rotation test of the residual passes 0.81–0.94 of rows next to
+  saturated and unsaturated hosts alike, so it does not stand in for the
+  independent visit ([saturated
+  hosts](#saturated-hosts-and-the-residual-rotation-test)).
 - **Rows or a mask.**  The exemption restores a catalog entry that m6 already
   had.  A mask at the star (the ring tier-2 mask style of #1375) would remove
   the residual without adding a catalog row.
@@ -1245,6 +1328,10 @@ F212N S/N value, because the F182M S/N scale is another one.
   10678 F212N (two tiles) and the F182M independent-visit test.
 - The leftover scoring script is not part of this repo; the leftover lists
   are inputs of the scripts.
+- The completeness of 1182/o004 for a faint source next to a saturated star,
+  which bounds the saturated-host purities from below.
+- The script of the residual rotation test is not part of this repo; the header
+  of `results/rotation_test_o105_F212N.txt` gives the method and the groups.
 
 ## Reproduce
 
@@ -1259,6 +1346,7 @@ python scripts/cover_targets.py OUTDIR LEFT_045.json LEFT_105.json cover.json
 python scripts/unique_cover.py OUTDIR LEFT_045.json LEFT_105.json unique.json
 python scripts/target_table.py LEFT_045.json LEFT_105.json
 python scripts/confirm_keep.py confirm.json 1.75
+python scripts/confirm_keep_sat.py confirm_sat.json 1.5
 python scripts/replay_resid_compare.py CONTROL_PIPELINE_DIR TREATMENT_PIPELINE_DIR 'X,Y;X,Y' --json out.json
 python scripts/replay_added_rows.py CONTROL_BAND_DIR TREATMENT_BAND_DIR --json out.json
 ```
