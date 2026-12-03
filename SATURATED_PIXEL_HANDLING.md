@@ -704,6 +704,25 @@ these flag sets would remove the footgun of setting them individually.)*
     each of the six exposures of its pointing.  With the shrink and the event
     mask in place, craters deeper than 500 MJy/sr go 30 -> 24 (7 craters, 259 to
     2723 MJy/sr deep, are gone and none appear).
+  - `NEGATIVE_PIXEL_MASK_SATURATED_NSIGMA` (a number >= 0; blank or 0 is off)
+    with `NEGATIVE_PIXEL_MASK_SATURATED_FILTERS` (bandpasses, comma- or
+    space-separated; F212N when unset).  Sets DO_NOT_USE on the SATURATED
+    pixels without DO_NOT_USE whose SCI is below -N x ERR, in the same two
+    places, in the frames whose primary header names a listed bandpass
+    (`saturated_negative_pixel_mask`).  Its limit is independent of
+    `NEGATIVE_PIXEL_MASK_NSIGMA`, which skips every SATURATED pixel.  The
+    target is a cosmic-ray shower that saturates a disc in one exposure and
+    leaves it far below zero.  In the gc-treasury 10678 F212N residuals of tiles
+    o105, o118, o130 and o138, 57 craters sit on such a disc: one frame, a
+    SATURATED + JUMP_DET component of 9 to 171 px whose lowest pixel is 28.2 to
+    118.8 ERR below zero, and no satstar row (the finder dropped 38 at its
+    severity gate and rejected 19 after a fit).  A star's saturated core keeps a
+    positive rate and is never selected.  Over the 192 F212N frames of those
+    tiles, the SATURATED components with a pixel below -N ERR number 158, 153,
+    146 and 107 at N = 5, 10, 20 and 50, and 21, 18, 13 and 7 of them lie within
+    3 px of an accepted satstar row.  Over their 48 F480M frames the counts are
+    869, 776, 634 and 359, with 747, 665, 532 and 287 within 3 px of an accepted
+    row, so F480M is outside the default scope.
   - The last three together (`SINGLE_EXPOSURE_EVENT_MASK=1
     NEGATIVE_PIXEL_MASK_NSIGMA=50 MERGE_ROW_RESID_SUPPORT_MIN=0.3`): craters
     489 -> 132 (deeper than 200 MJy/sr 166 -> 52, than 500 71 -> 24, than 1000

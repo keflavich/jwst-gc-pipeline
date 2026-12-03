@@ -3187,25 +3187,32 @@ _EVENT_MASK_CACHE = {}
 def single_exposure_event_masks(files):
     """``{path: bool mask}`` of the pixels to drop from per-frame images before
     they are resampled into one mosaic: the single-exposure transients of
-    ``single_exposure_events`` (env ``SINGLE_EXPOSURE_EVENT_MASK``) and the
-    extreme negative pixels (env ``NEGATIVE_PIXEL_MASK_NSIGMA``).
+    ``single_exposure_events`` (env ``SINGLE_EXPOSURE_EVENT_MASK``), the
+    extreme negative pixels (env ``NEGATIVE_PIXEL_MASK_NSIGMA``) and the
+    SATURATED pixels far below zero (env
+    ``NEGATIVE_PIXEL_MASK_SATURATED_NSIGMA``, for the bandpasses of env
+    ``NEGATIVE_PIXEL_MASK_SATURATED_FILTERS``, F212N when unset).
 
-    Empty unless one of the two is on.  ``files`` are all the per-frame images
+    Empty unless one of the three is on.  ``files`` are all the per-frame images
     of ONE filter that the mosaic is built from (the original frames, or the
     ``--cutout-region`` crops).  An event is told from a star by the other
     frames at its sky position, so a partial list tests against fewer frames
     (and one file cannot be tested at all); a negative pixel is judged in its
-    own frame.  Only the frames that carry a masked pixel are keys.  The answer
-    is kept per (file, size, mtime) list and switch state, so the data and the
-    residual mosaic of one run share one detection.
+    own frame, and the bandpass of the SATURATED switch is read from each
+    frame's primary header.  Only the frames that carry a masked pixel are
+    keys.  The answer is kept per (file, size, mtime) list and switch state, so
+    the data and the residual mosaic of one run share one detection.
     """
     events_on = _single_exposure_events.event_mask_enabled()
     nsigma = _single_exposure_events.negative_pixel_nsigma()
-    if not (events_on or nsigma):
+    sat_nsigma = _single_exposure_events.negative_saturated_nsigma()
+    sat_filters = (_single_exposure_events.negative_saturated_filters()
+                   if sat_nsigma else ())
+    if not (events_on or nsigma or sat_nsigma):
         return {}
     files = sorted({os.fspath(f) for f in files})
     key = (tuple((f, os.stat(f).st_size, os.stat(f).st_mtime_ns) for f in files),
-           events_on, nsigma)
+           events_on, nsigma, sat_nsigma, sat_filters)
     hit = _EVENT_MASK_CACHE.get(key)
     if hit is not None:
         return hit
@@ -3235,6 +3242,33 @@ def single_exposure_event_masks(files):
         print(f"negative pixels: {n_px} px below -{nsigma:g} ERR in {n_fr} of "
               f"{len(files)} frames set to DO_NOT_USE "
               f"(NEGATIVE_PIXEL_MASK_NSIGMA)", flush=True)
+    if sat_nsigma:
+        n_px = 0
+        n_fr = 0
+        n_scope = 0
+        for f in files:
+            with fits.open(f, memmap=False) as hdul:
+                try:
+                    band = filtername_from_header(hdul[0].header)
+                except ValueError as ex:
+                    raise ValueError(
+                        f"{_single_exposure_events.ENV_NEGATIVE_SAT}={sat_nsigma:g} "
+                        f"is set but the bandpass of {f} cannot be read, so the "
+                        f"scope {_single_exposure_events.ENV_NEGATIVE_SAT_FILTERS}="
+                        f"{','.join(sat_filters)} cannot be decided: {ex}") from ex
+                if band not in sat_filters:
+                    continue
+                n_scope += 1
+                neg = _single_exposure_events.saturated_negative_pixel_mask(
+                    hdul['SCI'].data, hdul['ERR'].data, hdul['DQ'].data, sat_nsigma)
+            if neg.any():
+                n_px += int(neg.sum())
+                n_fr += 1
+                masks[f] = masks[f] | neg if f in masks else neg
+        print(f"saturated negative pixels: {n_px} px below -{sat_nsigma:g} ERR in "
+              f"{n_fr} of {n_scope} frames in scope ({','.join(sat_filters)}; "
+              f"{len(files)} frames given) set to DO_NOT_USE "
+              f"(NEGATIVE_PIXEL_MASK_SATURATED_NSIGMA)", flush=True)
     _EVENT_MASK_CACHE.clear()
     _EVENT_MASK_CACHE[key] = masks
     return masks
@@ -3242,10 +3276,10 @@ def single_exposure_event_masks(files):
 
 def _event_masks_by_frame(frames, pipeline_dir, options):
     """``{frame: bool mask}`` of the pixels :func:`single_exposure_event_masks`
-    drops (single-exposure events, extreme negative pixels) in the fitter inputs
-    of ``frames``: the frames themselves, or in a ``--cutout-region`` run their
-    crops under ``pipeline_dir``, which are what the per-frame residuals are
-    built on.  Only the frames that carry a masked pixel are keys."""
+    drops (single-exposure events, extreme negative pixels, SATURATED negative
+    pixels) in the fitter inputs of ``frames``: the frames themselves, or in a
+    ``--cutout-region`` run their crops under ``pipeline_dir``, which are what
+    the per-frame residuals are built on.  Only the frames that carry a masked pixel are keys."""
     if getattr(options, 'cutout_region', ''):
         label = _cutout_label_for(options)
         fitter_input = {f: os.path.join(
@@ -4522,9 +4556,11 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
     _save_lock = _threading.Lock()
     # Single-exposure transients (env SINGLE_EXPOSURE_EVENT_MASK, off by default):
     # the pixels of each frame's fitter input that only that frame sees, and the
-    # extreme negative pixels (env NEGATIVE_PIXEL_MASK_NSIGMA, off by default).
-    # They are written into the per-frame residual's DQ as DO_NOT_USE, so the
-    # residual mosaic does not carry them (see single_exposure_events).
+    # extreme negative pixels (env NEGATIVE_PIXEL_MASK_NSIGMA, off by default;
+    # the SATURATED ones under env NEGATIVE_PIXEL_MASK_SATURATED_NSIGMA, also off
+    # by default).  They are written into the per-frame residual's DQ as
+    # DO_NOT_USE, so the residual mosaic does not carry them (see
+    # single_exposure_events).
     _event_bad = _event_masks_by_frame(overlapping_frames, pipeline_dir, options)
 
     def _render_frame(orig):

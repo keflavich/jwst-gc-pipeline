@@ -38,8 +38,19 @@ The same mosaic builders also drop the extreme negative pixels
 (``negative_pixel_mask``, env ``NEGATIVE_PIXEL_MASK_NSIGMA``): a pixel far below
 the frame's own noise is a detector defect, not sky, and it enters the data
 mosaic and the merged-catalog residual as a one-pixel crater.
+
+That mask leaves SATURATED pixels to the satstar handling.  A second, separate
+switch (``saturated_negative_pixel_mask``, env
+``NEGATIVE_PIXEL_MASK_SATURATED_NSIGMA``, scoped to the bandpasses of env
+``NEGATIVE_PIXEL_MASK_SATURATED_FILTERS``, F212N when unset) drops the
+SATURATED pixels far below zero as well.  In the gc-treasury F212N frames a
+cosmic-ray shower can leave a SATURATED + JUMP_DET disc of 9 to 171 pixels whose
+lowest pixel lies 28 to 119 ERR below zero in one exposure; the satstar finder
+fits no star there, so the disc enters both mosaics as a crater.  A star's
+saturated core is positive and is never masked by this switch.
 """
 import os
+import re
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -54,6 +65,20 @@ ENV_FLAG = 'SINGLE_EXPOSURE_EVENT_MASK'
 
 #: environment switch of the extreme-negative-pixel mask; off unless set
 ENV_NEGATIVE = 'NEGATIVE_PIXEL_MASK_NSIGMA'
+
+#: environment switch of the SATURATED negative-pixel mask; off unless set
+ENV_NEGATIVE_SAT = 'NEGATIVE_PIXEL_MASK_SATURATED_NSIGMA'
+
+#: bandpasses the SATURATED negative-pixel mask acts on
+ENV_NEGATIVE_SAT_FILTERS = 'NEGATIVE_PIXEL_MASK_SATURATED_FILTERS'
+
+#: the scope of ``ENV_NEGATIVE_SAT`` when ``ENV_NEGATIVE_SAT_FILTERS`` is unset
+#: or blank.  F480M is left out: at 5 to 50 ERR the mask finds 359 to 869
+#: components in 48 F480M frames of gc-treasury tiles o105, o118, o130 and
+#: o138, and 287 to 747 of them lie within 3 px of an accepted satstar row.
+DEFAULT_NEGATIVE_SAT_FILTERS = ('F212N',)
+
+_BANDPASS_RE = re.compile(r'^F\d{3,4}(W2|[WMN])$')
 
 
 def event_mask_enabled():
@@ -328,12 +353,11 @@ def apply_mask_to_dq(dq, mask):
     return out
 
 
-def negative_pixel_nsigma():
-    """``NEGATIVE_PIXEL_MASK_NSIGMA``: ``None`` (off) when unset, blank or 0;
-    otherwise the number of ERR below zero at which a pixel is masked.  A value
-    that is not a finite number >= 0 raises ``ValueError`` naming the variable,
-    so a typo is not read as off."""
-    raw = os.environ.get(ENV_NEGATIVE)
+def _nsigma_from_env(name):
+    """The number of ERR in env ``name``: ``None`` (off) when unset, blank or 0.
+    A value that is not a finite number >= 0 raises ``ValueError`` naming the
+    variable, so a typo is not read as off."""
+    raw = os.environ.get(name)
     if raw is None or not raw.strip():
         return None
     try:
@@ -341,24 +365,75 @@ def negative_pixel_nsigma():
     except ValueError:
         nsigma = np.nan
     if not (np.isfinite(nsigma) and nsigma >= 0.0):
-        raise ValueError(f'{ENV_NEGATIVE}={raw!r}: expected a finite number >= 0 '
+        raise ValueError(f'{name}={raw!r}: expected a finite number >= 0 '
                          f'(0 is off)')
     return nsigma or None
 
 
-def negative_pixel_mask(sci, err, dq, nsigma):
+def negative_pixel_nsigma():
+    """``NEGATIVE_PIXEL_MASK_NSIGMA``: ``None`` (off) when unset, blank or 0;
+    otherwise the number of ERR below zero at which a pixel is masked.  A value
+    that is not a finite number >= 0 raises ``ValueError`` naming the variable,
+    so a typo is not read as off."""
+    return _nsigma_from_env(ENV_NEGATIVE)
+
+
+def negative_saturated_nsigma():
+    """``NEGATIVE_PIXEL_MASK_SATURATED_NSIGMA``: ``None`` (off) when unset, blank
+    or 0; otherwise the number of ERR below zero at which a SATURATED pixel is
+    masked (``saturated_negative_pixel_mask``).  Independent of
+    ``NEGATIVE_PIXEL_MASK_NSIGMA``, which keeps its own limit for the unflagged
+    pixels.  A value that is not a finite number >= 0 raises ``ValueError``
+    naming the variable."""
+    return _nsigma_from_env(ENV_NEGATIVE_SAT)
+
+
+def negative_saturated_filters():
+    """The bandpasses of ``NEGATIVE_PIXEL_MASK_SATURATED_FILTERS``, upper-cased,
+    comma- or space-separated (``F212N`` or ``F212N,F187N``).  Unset or blank is
+    ``DEFAULT_NEGATIVE_SAT_FILTERS``.  A name that is not a bandpass raises
+    ``ValueError`` naming the variable, so a typo does not switch the mask off
+    for every band."""
+    raw = os.environ.get(ENV_NEGATIVE_SAT_FILTERS, '')
+    scope = tuple(tok.upper() for tok in raw.replace(',', ' ').split())
+    bad = [tok for tok in scope if not _BANDPASS_RE.match(tok)]
+    if bad:
+        raise ValueError(f'{ENV_NEGATIVE_SAT_FILTERS}={raw!r}: {bad} not bandpass '
+                         f"names (e.g. 'F212N' or 'F212N,F187N'; unset is "
+                         f"{','.join(DEFAULT_NEGATIVE_SAT_FILTERS)})")
+    return scope or DEFAULT_NEGATIVE_SAT_FILTERS
+
+
+def negative_pixel_mask(sci, err, dq, nsigma, include_saturated=False):
     """Bool mask of the pixels whose SCI is finite and below ``-nsigma * ERR``
     (``err`` finite and > 0), and that carry neither SATURATED nor DO_NOT_USE.
+    With ``include_saturated`` the SATURATED pixels are tested as well, and only
+    DO_NOT_USE excludes a pixel.
 
-    A saturated core is left to the satstar handling, a DO_NOT_USE pixel is
-    already dropped.  The remaining pixel that sits many ERR below zero is a
-    detector defect (o105 F212N nrca4 pixel (1140, 1644): -1.9e4 MJy/sr, 166 ERR
-    below zero, DQ = JUMP_DET only, in all six exposures); sky and stars never
-    go below zero by more than a few ERR."""
+    By default a saturated core is left to the satstar handling, a DO_NOT_USE
+    pixel is already dropped.  The remaining pixel that sits many ERR below zero
+    is a detector defect (o105 F212N nrca4 pixel (1140, 1644): -1.9e4 MJy/sr,
+    166 ERR below zero, DQ = JUMP_DET only, in all six exposures); sky and stars
+    never go below zero by more than a few ERR."""
     sci = np.asarray(sci, dtype=float)
     err = np.asarray(err, dtype=float)
     dq = np.asarray(dq)
     usable = np.isfinite(sci) & np.isfinite(err) & (err > 0)
-    unflagged = (dq & (DO_NOT_USE | SATURATED)) == 0
+    excluded = DO_NOT_USE if include_saturated else (DO_NOT_USE | SATURATED)
+    unflagged = (dq & excluded) == 0
     with np.errstate(invalid='ignore'):
         return usable & unflagged & (sci < -float(nsigma) * err)
+
+
+def saturated_negative_pixel_mask(sci, err, dq, nsigma):
+    """Bool mask of the SATURATED pixels without DO_NOT_USE whose SCI is finite
+    and below ``-nsigma * ERR`` (``err`` finite and > 0).
+
+    The unflagged pixels are ``negative_pixel_mask``'s, with their own limit.  A
+    star's saturated core keeps a positive rate and is never selected.  The
+    target is the cosmic-ray shower that leaves a SATURATED + JUMP_DET disc far
+    below zero in one exposure (57 discs in gc-treasury F212N tiles o105, o118,
+    o130 and o138: 9 to 171 px, lowest pixel 28 to 119 ERR below zero), which
+    no satstar fit models."""
+    sat = (np.asarray(dq) & SATURATED) != 0
+    return sat & negative_pixel_mask(sci, err, dq, nsigma, include_saturated=True)
