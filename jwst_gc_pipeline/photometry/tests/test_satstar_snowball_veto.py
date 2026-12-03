@@ -365,7 +365,9 @@ def test_vetoed_row_restores_the_daophot_row_and_is_not_appended(
     line = [ln for ln in out.splitlines() if 'snowball veto' in ln]
     assert len(line) == 1
     assert 'vetoed 2 of 2 single-exposure satstar row(s)' in line[0]
-    assert '1 daophot row(s) restored, 1 row(s) not appended' in line[0]
+    assert ('1 daophot row(s) restored, 0 of them dropped' in line[0]
+            and '0 kept with no other covering exposure; 1 row(s) not appended'
+            in line[0])
     assert f'{ENV}=0.05' in line[0]
 
 
@@ -399,3 +401,151 @@ def test_bad_switch_value_fails_the_merge(monkeypatch, tmp_path):
     monkeypatch.setenv(ENV, 'yes')
     with pytest.raises(ValueError, match=ENV):
         M.replace_saturated(cat, 'f182m', basepath=str(tmp_path) + '/')
+
+
+# ---------------------------------------------------------------- restored daophot rows
+
+def _run_restored(rows, images, frac=0.05):
+    """evaluate_restored() of ``rows`` [(dx, dy, flux, landing key)] over
+    ``images``: {expkey: (sci, dq)}."""
+    exposures = [V.Exposure(k, k) for k in images]
+
+    def read(frame):
+        sci, dq = images[frame]
+        return _LinearWCS(), sci, dq
+    sky = [_sky(dx, dy) for dx, dy, _, _ in rows]
+    return V.evaluate_restored([s[0] for s in sky], [s[1] for s in sky],
+                               [r[2] for r in rows], [r[3] for r in rows],
+                               exposures, frac, read_exposure=read)
+
+
+def test_restored_row_that_no_other_exposure_shows_is_dropped():
+    # daophot flux 400: expected peak 40, threshold 0.05 x 40 = 2
+    row = [(0, 0, 400.0, 'jwA')]
+    v = _run_restored(row, {'jwA': _landing(), 'jwB': _image(peak=1.0)})
+    assert v.drop[0] and v.tested[0]
+    assert v.threshold[0] == pytest.approx(2.0)
+    assert v.max_excess[0] == pytest.approx(1.0)
+    # an excess equal to the threshold keeps it (bg 0: the excess is the peak)
+    at = float(v.threshold[0])
+    v = _run_restored(row, {'jwA': _landing(), 'jwB': _image(peak=at, bg=0.0)})
+    assert not v.drop[0]
+    v = _run_restored(row, {'jwA': _landing(), 'jwB': _image(peak=40.0)})
+    assert not v.drop[0]
+
+
+def test_restored_threshold_scales_with_the_row_own_flux():
+    images = {'jwA': _landing(), 'jwB': _image(peak=30.0)}
+    assert not _run_restored([(0, 0, 400.0, 'jwA')], images).drop[0]
+    assert _run_restored([(0, 0, 1.0e5, 'jwA')], images).drop[0]
+
+
+def test_restored_row_with_no_other_covering_exposure_is_kept():
+    v = _run_restored([(0, 0, 400.0, 'jwA')], {'jwA': _landing()})
+    assert v.tested[0] and not v.drop[0]
+    assert v.n_other_cover[0] == 0
+    off = _image(x=10, y=10, shape=(50, 50))
+    v = _run_restored([(0, 0, 400.0, 'jwA')], {'jwA': _landing(), 'jwB': off})
+    assert not v.drop[0] and v.n_other_cover[0] == 0
+
+
+def test_restored_landing_exposure_never_counts_as_other():
+    v = _run_restored([(0, 0, 400.0, 'jwB')],
+                      {'jwA': _image(peak=0.0), 'jwB': _image(peak=1.0e3)})
+    assert v.drop[0] and v.n_other_cover[0] == 1
+
+
+def test_restored_row_saturated_in_another_exposure_is_kept():
+    v = _run_restored([(0, 0, 400.0, 'jwA')],
+                      {'jwA': _image(peak=0.0), 'jwB': _landing()})
+    assert v.sat_other[0] and not v.drop[0]
+
+
+@pytest.mark.parametrize('flux,key', [(np.nan, 'jwA'), (0.0, 'jwA'),
+                                      (-5.0, 'jwA'), (400.0, '')])
+def test_untestable_restored_rows_are_kept(flux, key):
+    v = _run_restored([(0, 0, flux, key)],
+                      {'jwA': _landing(), 'jwB': _image(peak=0.0)})
+    assert not v.tested[0] and not v.drop[0]
+
+
+def test_restored_test_is_off_without_a_fraction():
+    v = _run_restored([(0, 0, 400.0, 'jwA')],
+                      {'jwA': _landing(), 'jwB': _image(peak=0.0)}, frac=None)
+    assert not v.drop.any() and not v.tested.any()
+
+
+def test_restored_snowball_detection_is_removed(monkeypatch, tmp_path, capsys):
+    """The daophot row under the snowball is the snowball's own detection: the
+    other exposures show nothing there, so it goes with the vetoed row."""
+    images = _snowball_images()
+    for key in ('jwB', 'jwC'):
+        images[key][0][100, 100] = 10.0          # the faint star is not there
+    M, cat = _replace_setup(monkeypatch, tmp_path, images)
+    monkeypatch.setenv(ENV, '0.05')
+    M.replace_saturated(cat, 'f182m', basepath=str(tmp_path) + '/')
+    assert len(cat) == 2
+    assert list(np.asarray(cat['flux'], float)) == [2.0e4, 300.0]
+    assert list(cat['replaced_saturated']) == [True, False]
+    out = capsys.readouterr().out
+    line = [ln for ln in out.splitlines() if 'snowball veto' in ln
+            and 'vetoed' in ln]
+    assert len(line) == 1
+    assert '1 daophot row(s) restored, 1 of them dropped' in line[0]
+    assert 'removed 1 restored daophot row(s)' in out
+
+
+def test_restored_row_without_other_cover_is_kept_and_listed(
+        monkeypatch, tmp_path, capsys):
+    """Exposure jwB covers the vetoed satstar's core; DO_NOT_USE pixels hide the
+    core of its daophot row 1.2 px away, so no other exposure covers that row:
+    it is kept and listed."""
+    images = _snowball_images()
+    del images['jwC']
+    sci, dq = images['jwB']
+    sci[100, 100] = 10.0
+    # the daophot row's core (radius 1.5 px around (100, 101.2))
+    for x, y in ((100, 100), (100, 101), (100, 102), (99, 101), (101, 101),
+                 (99, 102), (101, 102)):
+        dq[y, x] = V.DQ_DO_NOT_USE
+    M, cat = _replace_setup(monkeypatch, tmp_path, images)
+    ra1, dec1 = _sky(0, 1.2)
+    cat['skycoord'][0] = SkyCoord(ra1 * u.deg, dec1 * u.deg)
+    monkeypatch.setenv(ENV, '0.05')
+    M.replace_saturated(cat, 'f182m', basepath=str(tmp_path) + '/')
+    assert list(np.asarray(cat['flux'], float)) == [400.0, 2.0e4, 300.0]
+    out = capsys.readouterr().out
+    line = [ln for ln in out.splitlines() if 'snowball veto' in ln
+            and 'vetoed' in ln]
+    assert len(line) == 1
+    assert '0 of them dropped' in line[0]
+    assert '1 kept with no other covering exposure' in line[0]
+    listed = [ln for ln in out.splitlines()
+              if 'kept with no other covering exposure (ra, dec, flux)' in ln]
+    assert len(listed) == 1 and f'{ra1:.6f}' in listed[0]
+
+
+# ---------------------------------------------------------------- flag_near_saturated
+
+def test_flag_near_saturated_leaves_out_vetoed_rows(monkeypatch, tmp_path, capsys):
+    M, cat = _replace_setup(monkeypatch, tmp_path, _snowball_images())
+    off = cat.copy()
+    M.flag_near_saturated(off, 'f182m', basepath=str(tmp_path) + '/')
+    assert list(off['near_saturated_f182m']) == [True, True, False]
+    monkeypatch.setenv(ENV, '0.05')
+    M.flag_near_saturated(cat, 'f182m', basepath=str(tmp_path) + '/')
+    # satstar 0 (on row 0) and satstar 2 are vetoed; satstar 1 is a real star
+    assert list(cat['near_saturated_f182m']) == [False, True, False]
+    line = [ln for ln in capsys.readouterr().out.splitlines()
+            if 'flag_near_saturated: snowball veto' in ln]
+    assert len(line) == 1
+    assert 'left out 2 vetoed satstar row(s) of 3' in line[0]
+    assert '1 of 2 flagged catalog row(s) are no longer' in line[0]
+
+
+def test_flag_near_saturated_is_unchanged_with_the_switch_off(monkeypatch,
+                                                             tmp_path, capsys):
+    M, cat = _replace_setup(monkeypatch, tmp_path, _snowball_images())
+    M.flag_near_saturated(cat, 'f182m', basepath=str(tmp_path) + '/')
+    assert list(cat['near_saturated_f182m']) == [True, True, False]
+    assert 'snowball veto' not in capsys.readouterr().out

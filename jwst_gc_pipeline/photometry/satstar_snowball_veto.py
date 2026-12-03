@@ -40,6 +40,21 @@ appended, so the daophot row it was paired with keeps its own flux and
 position and goes through the m7 vetting like any daophot row.  Pairing is
 computed with the vetoed rows present, so every other satstar row is paired
 exactly as without the switch.
+
+The restored daophot row is tested the same way (``evaluate_restored``), at its
+own position, with its own daophot flux as the flux, against the
+exposures other than the landing exposure of the vetoed row.  It is removed when
+at least one of them covers it, none has a SATURATED core pixel there, and their
+largest excess is below FRAC x ``PSF_PEAK_FRAC`` x its flux: the snowball's own
+daophot detection.  A restored row that no other exposure covers is kept and
+listed in the log.
+
+``flag_near_saturated`` (the cross-band merge) leaves the vetoed rows out of the
+satstar positions it flags neighbours of; it reaches the verdict through
+``veto_mask``, as ``replace_saturated`` does.
+
+The switch is off in code.  The tested recipe sets
+``SATSTAR_SNOWBALL_VETO_FRAC=0.05``.
 """
 import os
 import re
@@ -215,12 +230,30 @@ def evaluate(satstar_cat, exposures, frac, peak_frac=PSF_PEAK_FRAC,
                  & np.isfinite(ra) & np.isfinite(dec)
                  & np.isfinite(flux) & (flux > 0) & (np.char.str_len(expkey) > 0))
     threshold = np.where(candidate, frac * peak_frac * flux, np.nan)
+    n_other_cover, sat_other, max_excess = _other_exposures(
+        ra, dec, expkey, candidate, exposures, read_exposure)
+    veto = (candidate & (n_other_cover >= 1) & ~sat_other
+            & np.isfinite(max_excess) & (max_excess < threshold))
+    return Verdict(veto, candidate, n_other_cover, sat_other, max_excess,
+                   threshold)
+
+
+def _other_exposures(ra, dec, expkey, rows, exposures, read_exposure=None):
+    """``(n_other_cover, sat_other, max_excess)`` at the positions where ``rows``.
+
+    For each selected position, the exposures of ``exposures`` other than the
+    one whose key is ``expkey`` of that position: how many cover it, whether
+    one has a SATURATED core pixel there, and the largest ``core_excess`` of
+    those without one (NaN when none has an excess).  Frames are read only when
+    a position is selected.
+    """
+    n = len(ra)
     n_other_cover = np.zeros(n, int)
     sat_other = np.zeros(n, bool)
     max_excess = np.full(n, np.nan)
-    idx = np.nonzero(candidate)[0]
+    idx = np.nonzero(rows)[0]
     if len(idx) == 0 or not exposures:
-        return blank._replace(candidate=candidate, threshold=threshold)
+        return n_other_cover, sat_other, max_excess
     if read_exposure is None:
         read_exposure = _read_exposure
     for exp in exposures:
@@ -242,10 +275,46 @@ def evaluate(satstar_cat, exposures, frac, peak_frac=PSF_PEAK_FRAC,
                 sat_other[row] = True
             elif excess is not None and not (excess <= max_excess[row]):
                 max_excess[row] = excess
-    veto = (candidate & (n_other_cover >= 1) & ~sat_other
+    return n_other_cover, sat_other, max_excess
+
+
+#: per-row outcome of :func:`evaluate_restored`
+RestoredVerdict = namedtuple('RestoredVerdict', 'drop tested n_other_cover '
+                                                'sat_other max_excess threshold')
+
+
+def evaluate_restored(ra, dec, flux, landing_expkey, exposures, frac,
+                      peak_frac=PSF_PEAK_FRAC, read_exposure=None):
+    """Cross-exposure test of the daophot rows that vetoed satstar rows give back.
+
+    ``ra``, ``dec`` and ``flux`` are the restored daophot rows' own position and
+    flux, and ``landing_expkey`` the ``satstar_expkey`` of the vetoed satstar row
+    each was paired with.  The test is the veto's, applied to the restored row:
+    it is dropped (``drop``) when at least one exposure other than the landing one
+    covers its position, none of them has a SATURATED core pixel there, and their
+    largest excess (``core_excess``) is below ``frac`` x ``peak_frac`` x its own
+    flux.  A row with no other covering exposure is kept, and so is a row that is
+    not ``tested``: non-finite position, non-finite or non-positive flux, or no
+    landing key.
+    """
+    ra = np.atleast_1d(np.asarray(ra, dtype=float))
+    dec = np.atleast_1d(np.asarray(dec, dtype=float))
+    flux = np.atleast_1d(np.asarray(flux, dtype=float))
+    expkey = np.atleast_1d(np.asarray(landing_expkey)).astype(str)
+    n = len(ra)
+    if frac is None or n == 0:
+        return RestoredVerdict(np.zeros(n, bool), np.zeros(n, bool),
+                               np.zeros(n, int), np.zeros(n, bool),
+                               np.full(n, np.nan), np.full(n, np.nan))
+    tested = (np.isfinite(ra) & np.isfinite(dec) & np.isfinite(flux)
+              & (flux > 0) & (np.char.str_len(expkey) > 0))
+    threshold = np.where(tested, frac * peak_frac * flux, np.nan)
+    n_other_cover, sat_other, max_excess = _other_exposures(
+        ra, dec, expkey, tested, exposures, read_exposure)
+    drop = (tested & (n_other_cover >= 1) & ~sat_other
             & np.isfinite(max_excess) & (max_excess < threshold))
-    return Verdict(veto, candidate, n_other_cover, sat_other, max_excess,
-                   threshold)
+    return RestoredVerdict(drop, tested, n_other_cover, sat_other, max_excess,
+                           threshold)
 
 
 def _read_exposure(frame):
@@ -261,7 +330,8 @@ def veto_mask(satstar_cat, filtername, basepath, target=None, proposal_id=None,
     """``(mask, summary)`` for ``replace_saturated``, or ``(None, None)`` when off.
 
     ``mask`` marks the rows of ``satstar_cat`` that are vetoed; ``summary`` is a
-    dict of counts for the log line.
+    dict of counts for the log line, plus the band's ``exposures`` (a list of
+    ``Exposure``) for the test of the restored rows (``evaluate_restored``).
     """
     frac = veto_fraction()
     if frac is None:
@@ -278,19 +348,29 @@ def veto_mask(satstar_cat, filtername, basepath, target=None, proposal_id=None,
         n_sat_other=int((cand & verdict.sat_other).sum()),
         n_above=int((cand & (verdict.n_other_cover >= 1) & ~verdict.sat_other
                      & ~verdict.veto).sum()),
-        n_exposures=len(exposures), n_missing_frames=n_missing)
+        n_exposures=len(exposures), n_missing_frames=n_missing,
+        exposures=exposures)
     return verdict.veto, summary
 
 
-def format_summary(filtername, summary, n_restored, n_not_appended):
-    """The one log line ``replace_saturated`` prints per band."""
+def format_summary(filtername, summary, n_restored, n_not_appended,
+                   n_dropped=0, n_unverified=0):
+    """The one log line ``replace_saturated`` prints per band.
+
+    ``n_restored`` daophot rows were paired with a vetoed row; ``n_dropped`` of
+    them failed the cross-exposure test (``evaluate_restored``) and
+    ``n_unverified`` had no other covering exposure and are kept untested.
+    """
     s = summary
     return (f"replace_saturated: snowball veto {filtername} "
             f"({ENV_FRAC}={s['frac']:g}, threshold {s['frac']:g} x "
             f"{PSF_PEAK_FRAC:g} x flux_fit): vetoed {s['n_vetoed']} of "
             f"{s['n_candidates']} single-exposure satstar row(s) "
             f"({s['n_rows']} rows in all); {n_restored} daophot row(s) "
-            f"restored, {n_not_appended} row(s) not appended; kept "
+            f"restored, {n_dropped} of them dropped (excess in the other "
+            f"exposures below {s['frac']:g} x {PSF_PEAK_FRAC:g} x their own "
+            f"flux), {n_unverified} kept with no other covering exposure; "
+            f"{n_not_appended} row(s) not appended; kept "
             f"{s['n_no_other']} with no other covering exposure, "
             f"{s['n_sat_other']} SATURATED in another exposure, "
             f"{s['n_above']} at or above the threshold; "
