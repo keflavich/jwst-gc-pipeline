@@ -722,7 +722,18 @@ these flag sets would remove the footgun of setting them individually.)*
     146 and 107 at N = 5, 10, 20 and 50, and 21, 18, 13 and 7 of them lie within
     3 px of an accepted satstar row.  Over their 48 F480M frames the counts are
     869, 776, 634 and 359, with 747, 665, 532 and 287 within 3 px of an accepted
-    row, so F480M is outside the default scope.
+    row, so F480M is outside the default scope.  A render test on o130 and o118
+    F212N (40 of the 57 craters), with the other switches of the e2e7 recipe:
+    in the merged-catalog residual without the footprint mask, N = 10 leaves 1
+    of the 40 craters listed and N = 5 none (craters deeper than 50 MJy/sr
+    129 -> 89 and 88 on the two tiles); leftovers above 100 MJy/sr stay at 31.
+    In the rebuilt data i2d the depth of the dip at the 40 discs (median of a
+    21 x 21 px box minus minimum of a 7 x 7 px box) falls from a median of 109
+    MJy/sr to 5 (N = 10) and 3 (N = 5).  The residual with the K = 4 footprint
+    mask is unchanged pixel for pixel, because its DQ_SAT dilation already
+    blanks the discs.  The largest change beside an accepted satstar row is in
+    the data i2d: dropping one frame's SATURATED core pixel at -14 ERR raises
+    the core of a 1.54e6 star by up to 1468 MJy/sr (core 18501 MJy/sr).
   - The last three together (`SINGLE_EXPOSURE_EVENT_MASK=1
     NEGATIVE_PIXEL_MASK_NSIGMA=50 MERGE_ROW_RESID_SUPPORT_MIN=0.3`): craters
     489 -> 132 (deeper than 200 MJy/sr 166 -> 52, than 500 71 -> 24, than 1000
