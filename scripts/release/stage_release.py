@@ -313,11 +313,10 @@ FIELDS = {
         # `--joint-catalog-dir` names one explicitly.
         "joint_catalog_root": Path("/orange/adamginsburg/jwst/gc-treasury/catalogs_joint"),
         # Instruments whose detector frames `--exposures-from-disk` stages.
-        # NIRCam only: the per-visit image-WCS roll (`image_roll_wcs.py`)
-        # rotates NIRCam frames, and the MIRI F770W parallels still carry
-        # neither that roll nor their bulk correction (#956).  The joint
-        # catalog's roll gate refuses a release that holds an unrotated frame,
-        # so the MIRI frames stay in v1.8 until both corrections exist.
+        # NIRCam only: the MIRI F770W frames stay in v1.8 until they have
+        # been regenerated from `_cal` with the field roll and the inherited
+        # bulk shift (#956, #1402) and checked.  The joint catalog's roll gate
+        # refuses a release that holds an unrotated frame.
         "exposure_instruments": ["NIRCam"],
     },
     "gc2211": {

@@ -130,7 +130,8 @@ def test_gwcs_rotation_about_common_pivot():
 # assign_wcs builds, so adjust_wcs, the pivot lookup and the SIP sync all run
 # for real; no CRDS or real data needed.
 
-def _synthetic_frame(path, raoffset=None, program='10678', observation='135'):
+def _synthetic_frame(path, raoffset=None, program='10678', observation='135',
+                     v2_ref=-82.0, v3_ref=-497.0):
     from astropy import coordinates as coord
     from astropy import units as u
     from astropy.modeling import models as M
@@ -144,7 +145,7 @@ def _synthetic_frame(path, raoffset=None, program='10678', observation='135'):
     m.meta.observation.observation_number = observation
     m.meta.observation.visit_number = '001'
     wi = m.meta.wcsinfo
-    wi.v2_ref, wi.v3_ref, wi.roll_ref = -82.0, -497.0, 90.2
+    wi.v2_ref, wi.v3_ref, wi.roll_ref = v2_ref, v3_ref, 90.2
     wi.ra_ref, wi.dec_ref = 266.85, -28.34
     wi.v3yangle, wi.vparity = -0.55, -1
     det2v = ((M.Shift(-32) & M.Shift(-32)) | (M.Scale(0.031) & M.Scale(0.031))
@@ -483,3 +484,54 @@ def test_image_roll_wcs_stamps_pivot_shift(tmp_path, monkeypatch):
                                 delta_dec=(t1[1] - t0[1]) * u.arcsec)
         m.save(ref, overwrite=True)
     assert _dev_mas(np.array(_sky(fn)), np.array(_sky(ref))).max() < 0.1
+
+
+# --------------------------------------------------------------------------
+# roll_translation_arcsec / ensure_roll_before_shift (#1402)
+
+#: MIRI imager reference point, about 7' from the NIRCam pivot.
+_MIRI_V = dict(v2_ref=-453.6, v3_ref=-373.8)
+
+
+def _ref_point(fn):
+    """Sky position of the synthetic frame's reference point (pixel 32, 32)."""
+    from jwst.datamodels import ImageModel
+    ra, dec = ImageModel(fn).meta.wcs(32.0, 32.0)
+    return np.array([float(ra), float(dec)])
+
+
+@pytest.mark.parametrize("shift", [None, (-4.4, -19.9)])
+def test_translation_matches_the_roll_applied_to_a_gwcs(tmp_path, monkeypatch, shift):
+    """Header-only translation equals what the roll does to the GWCS, whether
+    the frame is rolled before or after an alignment shift."""
+    monkeypatch.setenv("ROLL_CORRECTION_ARCSEC", "30.0")
+    virgin = _synthetic_frame(tmp_path / "virgin.fits", **_MIRI_V)
+    ref0 = _ref_point(virgin)
+    rc.ensure_roll_correction(virgin, verbose=False)
+    moved = (_ref_point(virgin) - ref0) * 3600                 # coord arcsec
+    assert np.hypot(*moved) > 0.03
+    fn = _synthetic_frame(tmp_path / "syn.fits", **_MIRI_V)
+    if shift is not None:
+        _shift(fn, *shift)
+    rc.ensure_roll_correction(fn, verbose=False)
+    got = rc.roll_translation_arcsec(fits.getheader(fn, ('SCI', 1)))
+    assert got == pytest.approx(tuple(moved), abs=1e-4)
+
+
+def test_ensure_roll_before_shift_rolls_only_an_unshifted_frame(tmp_path, monkeypatch):
+    monkeypatch.setenv("ROLL_CORRECTION_ARCSEC", "30.0")
+    monkeypatch.delenv("ROLL_CORRECTION", raising=False)
+    shifted = _synthetic_frame(tmp_path / "shifted.fits", raoffset=1.0)
+    assert rc.ensure_roll_before_shift(shifted, verbose=False) is None
+    assert rc.MARKER not in fits.getheader(shifted, ('SCI', 1))
+    virgin = _synthetic_frame(tmp_path / "virgin.fits")
+    assert rc.ensure_roll_before_shift(virgin, verbose=False) == rc.ROLL_APPLY_FULL
+    assert rc.ensure_roll_before_shift(virgin, verbose=False) == rc.ROLL_SKIP_CURRENT
+
+
+def test_ensure_roll_before_shift_honors_the_off_switch(tmp_path, monkeypatch):
+    monkeypatch.setenv("ROLL_CORRECTION_ARCSEC", "30.0")
+    monkeypatch.setenv("ROLL_CORRECTION", "0")
+    fn = _synthetic_frame(tmp_path / "virgin.fits")
+    assert rc.ensure_roll_before_shift(fn, verbose=False) is None
+    assert rc.MARKER not in fits.getheader(fn, ('SCI', 1))

@@ -34,7 +34,10 @@ Products
   projection).  A multi-visit mosaic (brick 1182 o004, cloudc 2221 o002,
   cloudef 2092 o002) gets the best single similarity to the per-pixel
   catalog model; the residual is measured and stored (``ROLLIRES``) and the
-  write is refused above ``--i2d-tol-mas``.
+  write is refused above ``--i2d-tol-mas``.  A mosaic resampled from frames
+  that were already rolled is reported ``born-rolled`` and left alone, and one
+  whose frames cannot say which it is, is refused
+  (:func:`built_from_rolled_frames`).
 
 MIRI imager
 ~~~~~~~~~~~
@@ -48,6 +51,12 @@ MIRI parallels of 10678 are the case this exists for.  Rotating about the
 NIRCam pivot leaves a translation at MIRI (roll x separation); a MIRI bulk
 offset (issue #956) absorbs it only if that offset is fit AFTER the roll,
 so fit MIRI bulk offsets on rolled frames, never before.
+
+A band that inherits its bulk shift (10678 MIRI, ``alignment_config``) is
+rolled by the reducer before it is shifted
+(``roll_correction.ensure_roll_before_shift``).  This module refuses an
+aligned frame that records an inherited shift (``ALIGNINH``) and no
+``ROLLCORR``; re-create it from its ``_cal``.
 
 Provenance, idempotency, reversibility
 --------------------------------------
@@ -63,9 +72,11 @@ whose locked offsets table predates the roll
 ``locked-table`` and left unrolled, as ``fix_alignment`` leaves it.  The
 original WCS cards are kept in a header-only ``ROLLWBAK`` extension and the
 original GWCS under ``meta.roll_backup_wcs``; :func:`restore_product`
-reverts exactly.  Writes go to a temporary file in the same directory and
-``os.replace`` it over the original, so a crash leaves the original intact.
-Symlinks are refused.
+reverts the WCS exactly and records ``ROLLWAS`` (first roll recorded, kept
+across undo/re-roll cycles) and ``ROLLUNDO`` (last restore) for the double-roll
+check.  Writes go to a temporary file in the same directory and ``os.replace``
+it over the original, so a crash leaves the original intact.  Symlinks are
+refused.
 
 Interaction with the rest of the pipeline
 -----------------------------------------
@@ -394,6 +405,12 @@ def rotate_frame(fn, roll_arcsec, visit_pivot, *, visit_key='', table_sha='',
     if sci.get(PENDING):
         raise ImageRollError(f"{fn}: carries {PENDING}; a previous apply crashed. "
                              f"Refusing to guess the GWCS state.")
+    donor = str(sci.get('ALIGNINH', 'none'))
+    if donor != 'none':
+        raise ImageRollError(
+            f"{fn}: inherited its bulk shift from {donor} and carries no {MARKER}. "
+            f"Rotating it now would leave the roll translation in that shift; "
+            f"re-create it from its _cal, where the reducer rolls before shifting.")
     lineage = None
     if 'RAOFFSET' not in sci and fn.endswith('_cal.fits'):
         lineage = _lineage_offset(fn)
@@ -558,6 +575,115 @@ def _i2d_gwcs_with(w0, crval, pc):
     return w1
 
 
+#: A frame rolled by this module gets its ``DATE`` from that save, seconds
+#: before ``ROLLDATE``.
+ROLL_STAMP_SLACK_S = 60.0
+
+
+def _seconds_after(stamp, other):
+    """Seconds from the UTC stamp ``other`` to ``stamp``."""
+    from astropy.time import Time
+    a, b = (Time(str(s).strip().rstrip('Z'), format='isot', scale='utc')
+            for s in (stamp, other))
+    return (a - b).sec
+
+
+def built_from_rolled_frames(fn):
+    """Whether the mosaic ``fn`` was resampled from frames already rolled.
+
+    A mosaic resampled from rolled frames is rolled but carries no
+    ``ROLLCORR``, because ``resample`` does not copy those cards.  ``HDRTAB``
+    names its inputs and records each input's ``DATE`` as it was when
+    resampled; the inputs beside the mosaic say when they were rolled.  An
+    input dated no earlier than its roll was rolled when it was resampled.  An
+    input rolled later by this module is the normal post-hoc order (mosaic made
+    from the unrolled frame, then both rolled).  The mosaic's own ``DATE`` is
+    not used: rolling a mosaic rewrites it.
+
+    Returns False when there is no input list or no input carries a roll.
+    Raises ``ImageRollError`` when the answer cannot be told (no listed input
+    is beside the mosaic; no input date is recorded; an input was restored and
+    the mosaic was resampled between that input's first roll and its restore;
+    an input records a roll without its date and was saved again since), when
+    the inputs disagree, when the reducer rolled an input after it was
+    resampled (the mosaic is older than its frames), or when an unrolled input
+    inherited its shift (``ALIGNINH``), which no roll applied now can correct.
+    """
+    with fits.open(fn) as hdul:
+        if 'HDRTAB' not in hdul or 'FILENAME' not in hdul['HDRTAB'].columns.names:
+            return False
+        table = hdul['HDRTAB']
+        names = [str(n) for n in table.data['FILENAME']]
+        dates = ([str(d) for d in table.data['DATE']]
+                 if 'DATE' in table.columns.names else [''] * len(names))
+    folder = os.path.dirname(os.path.abspath(fn))
+    present = [(os.path.join(folder, n), d) for n, d in zip(names, dates)
+               if os.path.isfile(os.path.join(folder, n))]
+    if names and not present:
+        raise ImageRollError(
+            f"{fn}: none of its {len(names)} input frames is beside it, so whether "
+            f"it was resampled from rolled frames cannot be told")
+    born, other = [], []
+    for path, resampled in present:
+        with fits.open(path) as hdul:
+            saved = str(hdul[0].header.get('DATE', ''))
+            h = hdul['SCI' if 'SCI' in hdul else 0].header
+        name = os.path.basename(path)
+        first, undone = h.get('ROLLWAS'), h.get('ROLLUNDO')
+        rolled, redone = h.get('ROLLDATE'), h.get('ROLLDDAT')
+        marked = bool(h.get(MARKER))
+        if (first or (marked and (rolled or redone))) and not resampled.strip():
+            raise ImageRollError(
+                f"{fn}: HDRTAB records no DATE for the rolled input {name}, so "
+                f"whether it was resampled from rolled frames cannot be told")
+        # a restore saves the frame seconds before ROLLUNDO, as a roll does
+        if (first and undone
+                and _seconds_after(resampled, first) >= -ROLL_STAMP_SLACK_S
+                and _seconds_after(resampled, undone) < -ROLL_STAMP_SLACK_S):
+            raise ImageRollError(
+                f"{fn}: its input {name} was rolled ({first}) and restored "
+                f"({undone}), and the mosaic was resampled in between "
+                f"({resampled}), so whether it holds the roll cannot be told; "
+                f"rebuild the mosaic")
+        if not marked:
+            donor = str(h.get('ALIGNINH', 'none'))
+            if donor != 'none':
+                raise ImageRollError(
+                    f"{fn}: its input {name} inherited its bulk shift from "
+                    f"{donor} and carries no {MARKER}; re-create the frames from "
+                    f"_cal and rebuild the mosaic")
+            other.append(path)
+            continue
+        if redone and _seconds_after(resampled, redone) < -ROLL_STAMP_SLACK_S:
+            raise ImageRollError(
+                f"{fn}: its input {name} was re-rolled ({redone}) after being "
+                f"resampled ({resampled}); rebuild the mosaic")
+        if rolled is None:
+            # without a roll date, only a frame re-rolled before the resample, or
+            # untouched since it, is known to have been rolled then
+            if not (resampled.strip() and (redone or (
+                    saved and abs(_seconds_after(resampled, saved))
+                    <= ROLL_STAMP_SLACK_S))):
+                raise ImageRollError(
+                    f"{fn}: its input {name} records no ROLLDATE and was saved "
+                    f"again after being resampled, so whether it was rolled then "
+                    f"cannot be told; rebuild the mosaic")
+            born.append(path)
+        elif _seconds_after(resampled, rolled) >= -ROLL_STAMP_SLACK_S:
+            born.append(path)
+        elif h.get('ROLLMODE') == MODE:
+            other.append(path)
+        else:
+            raise ImageRollError(
+                f"{fn}: its input {name} was rolled by the reducer ({rolled}) "
+                f"after being resampled ({resampled}); rebuild the mosaic")
+    if born and other:
+        raise ImageRollError(
+            f"{fn}: {len(born)} input(s) were rolled when resampled and "
+            f"{len(other)} were not; rebuild the mosaic")
+    return bool(born)
+
+
 def rotate_i2d(fn, model, *, visit_keys=(), table_sha='', dry_run=False, tol_mas=0.05,
                approx_tol_mas=3.0, allow_approx=False):
     """Header/GWCS-only rotation of an i2d mosaic.
@@ -567,12 +693,17 @@ def rotate_i2d(fn, model, *, visit_keys=(), table_sha='', dry_run=False, tol_mas
     ``tol_mas``; multi-visit models are approximated by one similarity and
     written only with ``allow_approx`` and a residual under
     ``approx_tol_mas``.
+
+    ``status`` is 'born-rolled' for a mosaic resampled from rolled frames
+    (:func:`built_from_rolled_frames`); it is left as it is.
     """
     from jwst.datamodels import ImageModel
     _check_writable(fn)
     sci = fits.getheader(fn, ('SCI', 1))
     if sci.get(MARKER):
         return dict(status='already', file=fn)
+    if built_from_rolled_frames(fn):
+        return dict(status='born-rolled', file=fn)
     if 'A_ORDER' in sci or sci.get('CTYPE1', '').endswith('-SIP'):
         raise ImageRollError(f"{fn}: i2d with SIP distortion; expected a plain TAN grid")
     # The GWCS update below needs the ASDF extension.  Some cataloging-written
@@ -717,6 +848,11 @@ def restore_product(fn):
             for k in _ROLL_KEYS:
                 if k in h:
                     del h[k]
+            first = h.get('ROLLWAS') or sci.get('ROLLDATE')
+            if first:
+                h['ROLLWAS'] = (first, 'UTC of the first roll recorded')
+            h['ROLLUNDO'] = (time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                             'UTC of the last roll restore')
             if fname_card is not None:
                 hl[0].header['FILENAME'] = fname_card
             keep = fits.HDUList([x for x in hl if x.name != BACKUP_EXT])
@@ -866,7 +1002,7 @@ def main(argv=None):
             c[0] += 1
             c[1] += rec['size_gb']
             manifest['files'].append(rec)
-            if st in ('rotated', 'restored', 'refused') or (st == 'dry-run'):
+            if st in ('rotated', 'restored', 'refused', 'born-rolled', 'dry-run'):
                 print(f"  {st:9s} {os.path.basename(p)} "
                       + ' '.join(f"{k}={rec[k]:.3f}" for k in ('verify_mas', 'max_mas',
                                                                 'gwcs_max_mas', 'seconds')

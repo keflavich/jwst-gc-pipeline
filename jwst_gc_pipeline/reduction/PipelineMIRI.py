@@ -888,6 +888,16 @@ def fix_alignment(fn, proposal_id=None, regionname='brick', field=None, basepath
     # the residual measured ON TOP of an already-shifted frame.  Replacing it
     # would silently drop w51's 0.2" and brick 002/001's (-1.01, 4.12)" the
     # moment their tables gained any MIRI row.
+    # An inherited bulk is resolved against the roll the frame carries
+    # (resolve_shift subtracts that translation, #1402), so roll BEFORE the
+    # shift, as the NIRCam reducer does.  Rolling afterwards would move the
+    # frame by the translation again.
+    from jwst_gc_pipeline.reduction.alignment_config import inherited_bulk
+    if inherited_bulk(proposal_id, field, 'mirimage') is not None:
+        from jwst_gc_pipeline.reduction.roll_correction import (
+            ensure_roll_before_shift)
+        ensure_roll_before_shift(fn)
+
     from jwst_gc_pipeline.reduction.unified_alignment import (
         resolve_shift, warn_or_raise_if_stale)
     _shift = resolve_shift(fn, proposal_id, field, filtername, 'mirimage',
