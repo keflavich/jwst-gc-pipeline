@@ -3283,17 +3283,20 @@ def single_exposure_event_masks(files):
     events_on = _single_exposure_events.event_mask_enabled()
     ramp_on = _single_exposure_events.ramp_event_enabled()
     nsigma = _single_exposure_events.negative_pixel_nsigma()
+    sat_nsigma = _single_exposure_events.negative_saturated_nsigma()
+    sat_filters = (_single_exposure_events.negative_saturated_filters()
+                   if sat_nsigma else ())
     spike_min = _single_exposure_events.positive_spike_min_excess()
     spike_unusable = _single_exposure_events.positive_spike_max_unusable()
     if spike_unusable and not spike_min:
         print(f"WARNING positive spikes: {_single_exposure_events.ENV_SPIKE_UNUSABLE}="
               f"{spike_unusable} has no effect while "
               f"{_single_exposure_events.ENV_SPIKE} is off", flush=True)
-    if not (events_on or ramp_on or nsigma or spike_min):
+    if not (events_on or ramp_on or nsigma or spike_min or sat_nsigma):
         return {}
     files = sorted({os.fspath(f) for f in files})
     key = (tuple((f, os.stat(f).st_size, os.stat(f).st_mtime_ns) for f in files),
-           events_on, ramp_on, nsigma, spike_min, spike_unusable)
+           events_on, ramp_on, nsigma, spike_min, spike_unusable, sat_nsigma, sat_filters)
     hit = _EVENT_MASK_CACHE.get(key)
     if hit is not None:
         return hit
@@ -3336,6 +3339,33 @@ def single_exposure_event_masks(files):
         print(f"negative pixels: {n_px} px below -{nsigma:g} ERR in {n_fr} of "
               f"{len(files)} frames set to DO_NOT_USE "
               f"(NEGATIVE_PIXEL_MASK_NSIGMA)", flush=True)
+    if sat_nsigma:
+        n_px = 0
+        n_fr = 0
+        n_scope = 0
+        for f in files:
+            with fits.open(f, memmap=False) as hdul:
+                try:
+                    band = filtername_from_header(hdul[0].header)
+                except ValueError as ex:
+                    raise ValueError(
+                        f"{_single_exposure_events.ENV_NEGATIVE_SAT}={sat_nsigma:g} "
+                        f"is set but the bandpass of {f} cannot be read, so the "
+                        f"scope {_single_exposure_events.ENV_NEGATIVE_SAT_FILTERS}="
+                        f"{','.join(sat_filters)} cannot be decided: {ex}") from ex
+                if band not in sat_filters:
+                    continue
+                n_scope += 1
+                neg = _single_exposure_events.saturated_negative_pixel_mask(
+                    hdul['SCI'].data, hdul['ERR'].data, hdul['DQ'].data, sat_nsigma)
+            if neg.any():
+                n_px += int(neg.sum())
+                n_fr += 1
+                masks[f] = masks[f] | neg if f in masks else neg
+        print(f"saturated negative pixels: {n_px} px below -{sat_nsigma:g} ERR in "
+              f"{n_fr} of {n_scope} frames in scope ({','.join(sat_filters)}; "
+              f"{len(files)} frames given) set to DO_NOT_USE "
+              f"(NEGATIVE_PIXEL_MASK_SATURATED_NSIGMA)", flush=True)
     if spike_min:
         t0 = time.time()
         n_sp = 0

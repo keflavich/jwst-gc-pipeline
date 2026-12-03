@@ -119,6 +119,17 @@ ENV_RAMP = 'SINGLE_EXPOSURE_EVENT_RAMP'
 #: environment switch of the extreme-negative-pixel mask; off unless set
 ENV_NEGATIVE = 'NEGATIVE_PIXEL_MASK_NSIGMA'
 
+#: environment switch of the SATURATED negative-pixel mask; off unless set
+ENV_NEGATIVE_SAT = 'NEGATIVE_PIXEL_MASK_SATURATED_NSIGMA'
+
+#: bandpasses the SATURATED negative-pixel mask acts on
+ENV_NEGATIVE_SAT_FILTERS = 'NEGATIVE_PIXEL_MASK_SATURATED_FILTERS'
+
+#: the scope of ``ENV_NEGATIVE_SAT`` when ``ENV_NEGATIVE_SAT_FILTERS`` is unset or blank
+DEFAULT_NEGATIVE_SAT_FILTERS = ('F212N',)
+
+_BANDPASS_RE = re.compile(r'^F\d{3,4}(W2|[WMN])$')
+
 #: environment switch of the isolated positive spike mask (MJy/sr); off unless set
 ENV_SPIKE = 'POSITIVE_SPIKE_MASK_MIN_EXCESS'
 
@@ -746,6 +757,26 @@ def negative_pixel_nsigma():
     return _env_threshold(ENV_NEGATIVE)
 
 
+def negative_saturated_nsigma():
+    """``NEGATIVE_PIXEL_MASK_SATURATED_NSIGMA``: ``None`` (off) when unset, blank
+    or 0; otherwise the number of ERR below zero at which a SATURATED pixel is
+    masked (``saturated_negative_pixel_mask``)."""
+    return _env_threshold(ENV_NEGATIVE_SAT)
+
+
+def negative_saturated_filters():
+    """The bandpasses of ``NEGATIVE_PIXEL_MASK_SATURATED_FILTERS`` (unset or blank:
+    ``DEFAULT_NEGATIVE_SAT_FILTERS``); a non-bandpass name raises ``ValueError``."""
+    raw = os.environ.get(ENV_NEGATIVE_SAT_FILTERS, '')
+    scope = tuple(tok.upper() for tok in raw.replace(',', ' ').split())
+    bad = [tok for tok in scope if not _BANDPASS_RE.match(tok)]
+    if bad:
+        raise ValueError(f'{ENV_NEGATIVE_SAT_FILTERS}={raw!r}: {bad} not bandpass '
+                         f"names (e.g. 'F212N' or 'F212N,F187N'; unset is "
+                         f"{','.join(DEFAULT_NEGATIVE_SAT_FILTERS)})")
+    return scope or DEFAULT_NEGATIVE_SAT_FILTERS
+
+
 def positive_spike_min_excess():
     """``POSITIVE_SPIKE_MASK_MIN_EXCESS``: ``None`` (off) when unset, blank or 0;
     otherwise the excess in MJy/sr over the local background that an isolated
@@ -774,7 +805,7 @@ def positive_spike_max_unusable():
     return value
 
 
-def negative_pixel_mask(sci, err, dq, nsigma):
+def negative_pixel_mask(sci, err, dq, nsigma, include_saturated=False):
     """Bool mask of the pixels whose SCI is finite and below ``-nsigma * ERR``
     (``err`` finite and > 0), and that carry neither SATURATED nor DO_NOT_USE.
 
@@ -787,9 +818,17 @@ def negative_pixel_mask(sci, err, dq, nsigma):
     err = np.asarray(err, dtype=float)
     dq = np.asarray(dq)
     usable = np.isfinite(sci) & np.isfinite(err) & (err > 0)
-    unflagged = (dq & (DO_NOT_USE | SATURATED)) == 0
+    excluded = DO_NOT_USE if include_saturated else (DO_NOT_USE | SATURATED)
+    unflagged = (dq & excluded) == 0
     with np.errstate(invalid='ignore'):
         return usable & unflagged & (sci < -float(nsigma) * err)
+
+
+def saturated_negative_pixel_mask(sci, err, dq, nsigma):
+    """Bool mask of the SATURATED pixels without DO_NOT_USE whose SCI is finite
+    and below ``-nsigma * ERR`` (``err`` finite and > 0)."""
+    sat = (np.asarray(dq) & SATURATED) != 0
+    return sat & negative_pixel_mask(sci, err, dq, nsigma, include_saturated=True)
 
 
 def find_positive_spikes(sci, dq, min_excess, isolation=SPIKE_ISOLATION,
