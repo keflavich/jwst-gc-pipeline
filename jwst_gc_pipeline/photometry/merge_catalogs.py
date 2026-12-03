@@ -66,6 +66,7 @@ from jwst_gc_pipeline.photometry.satstar_wcs_refresh import (
     frame_path_for_satstar_catalog, refresh_satstar_skycoords,
     satstar_frame_state_signature)
 from jwst_gc_pipeline.photometry.satstar_columns import finalize_satstar_columns
+from jwst_gc_pipeline.photometry import satstar_snowball_veto
 from jwst_gc_pipeline.photometry.satstar_zf_status import (
     satstar_zf_status, satstar_zf_summary, zf_fit_fraction)
 from jwst_gc_pipeline.photometry.satstar_phase_selection import (
@@ -4934,20 +4935,45 @@ def flag_near_saturated(cat, filtername, radius=None, target='brick',
     satfinite = np.isfinite(satstar_coords.ra.deg) & np.isfinite(satstar_coords.dec.deg)
     catfinite = np.isfinite(cat_coords.ra.deg) & np.isfinite(cat_coords.dec.deg)
 
+    # SNOWBALL VETO (opt-in, SATSTAR_SNOWBALL_VETO_FRAC): a satstar row that
+    # replace_saturated vetoes is not a saturated star, so it flags no
+    # neighbour either.  The verdict is the one replace_saturated reaches on the
+    # same rows (satstar_snowball_veto.veto_mask).
+    _snow, _snow_summary = satstar_snowball_veto.veto_mask(
+        satstar_cat, filtername, basepath, target=target,
+        proposal_id=proposal_id, field=field, phase=phase,
+        frame_variants=frame_variants)
+    if _snow is not None:
+        _snow = _snow[satfinite]
     satstar_cat = satstar_cat[satfinite]
     satstar_coords = satstar_coords[satfinite]
 
-    valid_cat_inds = np.where(catfinite)[0]
-    if len(valid_cat_inds) > 0 and len(satstar_cat) > 0:
-        idx_cat_sub, idx_sat, sep, _ = satstar_coords.search_around_sky(cat_coords[catfinite], radius)
-        idx_cat = valid_cat_inds[idx_cat_sub]
-    else:
-        idx_cat = np.array([], dtype=int)
-
-    near_sat = np.zeros(len(cat), dtype='bool')
-    near_sat[idx_cat] = True
+    near_sat = _near_satstar_rows(cat_coords, catfinite, satstar_coords, radius)
+    if _snow is not None:
+        _kept = _near_satstar_rows(cat_coords, catfinite,
+                                   satstar_coords[~_snow], radius)
+        print(f"flag_near_saturated: snowball veto {filtername} "
+              f"({satstar_snowball_veto.ENV_FRAC}={_snow_summary['frac']:g}): "
+              f"left out {int(_snow.sum())} vetoed satstar row(s) of "
+              f"{len(_snow)}; {int((near_sat & ~_kept).sum())} of "
+              f"{int(near_sat.sum())} flagged catalog row(s) are no longer "
+              f"near_saturated_{filtername} (within {radius} of a vetoed row "
+              f"only)", flush=True)
+        near_sat = _kept
 
     cat.add_column(near_sat, name=f'near_saturated_{filtername}')
+
+
+def _near_satstar_rows(cat_coords, catfinite, satstar_coords, radius):
+    """Rows of ``cat_coords`` (finite where ``catfinite``) within ``radius`` of a
+    position of ``satstar_coords`` (all finite)."""
+    near_sat = np.zeros(len(cat_coords), dtype='bool')
+    valid_cat_inds = np.where(catfinite)[0]
+    if len(valid_cat_inds) > 0 and len(satstar_coords) > 0:
+        idx_cat_sub, _idx_sat, _sep, _ = satstar_coords.search_around_sky(
+            cat_coords[catfinite], radius)
+        near_sat[valid_cat_inds[idx_cat_sub]] = True
+    return near_sat
 
 
 
@@ -5307,6 +5333,57 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
             idx_cat = idx_cat[_keep1]
             idx_sat = idx_sat[_keep1]
 
+    # SNOWBALL VETO (opt-in, SATSTAR_SNOWBALL_VETO_FRAC; satstar_snowball_veto):
+    # a single-exposure satstar row that the other exposures of the band do
+    # not see (a cosmic-ray snowball) overwrites nothing and is not appended,
+    # so the daophot row it was paired with keeps its own photometry and goes
+    # through the m7 vetting as a daophot row.  The pairing above ran with the
+    # vetoed rows present, so every other row pairs as without the switch.
+    # A restored daophot row passes the same test at its own position and flux:
+    # one that no exposure besides the landing exposure of its vetoed row shows
+    # (at >= FRAC x 0.1 x its daophot flux) is the snowball's own detection and
+    # is removed with the duplicates below.  A row that no other exposure covers
+    # is kept and listed.
+    _snow_sat = np.array([], dtype=int)
+    _snow_cat = np.array([], dtype=int)
+    _snow_drop = np.array([], dtype=int)
+    _snow, _snow_summary = satstar_snowball_veto.veto_mask(
+        satstar_cat, filtername, basepath, target=target,
+        proposal_id=proposal_id, field=field, phase=phase,
+        frame_variants=frame_variants)
+    if _snow is not None:
+        _paired = (_snow[idx_sat] if len(idx_sat)
+                   else np.zeros(0, dtype=bool))
+        _snow_cat = idx_cat[_paired]
+        _snow_cat_sat = idx_sat[_paired]
+        _snow_sat = np.nonzero(_snow)[0]
+        idx_cat = idx_cat[~_paired]
+        idx_sat = idx_sat[~_paired]
+        _rcol = ('flux' if 'flux' in cat.colnames
+                 else ('flux_fit' if 'flux_fit' in cat.colnames else None))
+        _rflux = (np.asarray(cat[_rcol], dtype=float)[_snow_cat]
+                  if _rcol is not None else np.full(len(_snow_cat), np.nan))
+        _rkey = (np.asarray(satstar_cat['satstar_expkey']).astype(str)[_snow_cat_sat]
+                 if 'satstar_expkey' in satstar_cat.colnames
+                 else np.full(len(_snow_cat), ''))
+        _rsky = cat_coords[_snow_cat]
+        _rv = satstar_snowball_veto.evaluate_restored(
+            _rsky.ra.deg, _rsky.dec.deg, _rflux, _rkey,
+            _snow_summary['exposures'], _snow_summary['frac'])
+        _snow_drop = _snow_cat[_rv.drop]
+        _unverified = _rv.tested & (_rv.n_other_cover == 0)
+        print(satstar_snowball_veto.format_summary(
+            filtername, _snow_summary, len(_snow_cat),
+            len(_snow_sat) - len(_snow_cat), n_dropped=len(_snow_drop),
+            n_unverified=int(_unverified.sum())), flush=True)
+        if _unverified.any():
+            print(f"replace_saturated: snowball veto {filtername}: restored "
+                  f"daophot row(s) kept with no other covering exposure "
+                  f"(ra, dec, flux): "
+                  + "; ".join(f"({_rsky[k].ra.deg:.6f}, {_rsky[k].dec.deg:.6f}, "
+                              f"{_rflux[k]:.4g})"
+                              for k in np.nonzero(_unverified)[0]), flush=True)
+
     # FAINT-REPLACEMENT GUARD (2026-07-10): a satstar flux must EXCEED the
     # daophot flux it overwrites.  A truly saturated core CLIPS the daophot
     # flux low, so satstar >= daophot always holds for a genuine saturated
@@ -5335,11 +5412,14 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
             _vetoed_cat = idx_cat[_fainter]
             idx_cat = idx_cat[~_fainter]
             idx_sat = idx_sat[~_fainter]
+    # a snowball-vetoed satstar is left out of the add list like a
+    # faint-guarded one (its daophot row, if any, stays as it is)
+    _vetoed_sat = np.concatenate([_vetoed_sat, _snow_sat]).astype(int)
 
     # rows that lost their satstar to a nearer row whose replacement goes
     # ahead: duplicates of that row, removed after every index-based write
     _dup_rows = np.setdiff1d(_lost_cat[np.isin(_lost_sat, idx_sat)],
-                             np.concatenate([idx_cat, _vetoed_cat]))
+                             np.concatenate([idx_cat, _vetoed_cat, _snow_cat]))
 
     replaced_sat = np.zeros(len(cat), dtype='bool')
     replaced_sat[idx_cat] = True
@@ -5642,7 +5722,13 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
         print(f"replace_saturated: removed {len(_dup_rows)} row(s) within "
               f"{radius} of a satstar already written to a nearer row "
               f"({filtername})", flush=True)
-        cat.remove_rows(_dup_rows)
+    if len(_snow_drop):
+        print(f"replace_saturated: removed {len(_snow_drop)} restored daophot "
+              f"row(s) that no exposure besides the snowball's own shows "
+              f"(snowball veto, {filtername})", flush=True)
+    _drop_rows = np.union1d(_dup_rows, _snow_drop).astype(int)
+    if len(_drop_rows):
+        cat.remove_rows(_drop_rows)
 
 
 def main():
