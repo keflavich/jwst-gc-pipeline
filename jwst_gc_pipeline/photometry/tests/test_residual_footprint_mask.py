@@ -159,6 +159,48 @@ def test_switch_typo_raises_naming_the_variable(monkeypatch, name, value):
         fm.mask_params()
 
 
+def test_a_plain_kfac_applies_to_every_band(monkeypatch):
+    monkeypatch.setenv(fm.ENV_KFAC, '4')
+    assert fm.kfac_values() == 4.0
+    assert fm.mask_params('F212N') == fm.mask_params('F480M') == fm.mask_params() == (4.0, 2.0)
+
+
+def test_per_band_kfac_pairs_set_the_bands_they_name(monkeypatch):
+    monkeypatch.setenv(fm.ENV_KFAC, ' F212N=4, f480m=3 ')
+    assert fm.kfac_values() == {'F212N': 4.0, 'F480M': 3.0}
+    assert fm.mask_params('F212N') == (4.0, 2.0)
+    assert fm.mask_params('f480m') == (3.0, 2.0)
+    # a band no pair names is off, and its margin is not read
+    monkeypatch.setenv(fm.ENV_MARGIN, 'not a number')
+    assert fm.mask_params('F405N') == (0.0, 2.0)
+
+
+def test_per_band_kfac_without_a_band_is_the_largest_value(monkeypatch):
+    monkeypatch.setenv(fm.ENV_KFAC, 'F212N=0,F480M=3')
+    assert fm.mask_params() == (3.0, 2.0)
+    assert fm.mask_params('F212N') == (0.0, 2.0)
+    monkeypatch.setenv(fm.ENV_KFAC, 'F212N=0,F480M=0')
+    assert fm.mask_params() == (0.0, 2.0)
+
+
+def test_per_band_kfac_turns_the_other_settings_on_when_any_band_is_on(monkeypatch):
+    monkeypatch.setenv(fm.ENV_KFAC, 'F480M=3')
+    monkeypatch.setenv(fm.ENV_EDGE_PX, '8')
+    monkeypatch.setenv(fm.ENV_DQSAT_PX, '4')
+    assert fm.edge_params() == 8.0
+    assert fm.dqsat_params() == (4.0, fm.DEFAULT_DQSAT_MIN_PX)
+
+
+@pytest.mark.parametrize('value', [
+    'F212N', 'F212N=', '=4', 'F212N=4,4', '4,F480M=3', 'F212N=4,F212N=3', 'F212N=-1',
+    'F212N=nan', 'F212N=abc', 'F212N=4=3', 'F2 12N=4',
+])
+def test_per_band_kfac_typo_raises_naming_the_variable(monkeypatch, value):
+    monkeypatch.setenv(fm.ENV_KFAC, value)
+    with pytest.raises(ValueError, match=fm.ENV_KFAC):
+        fm.mask_params('F212N')
+
+
 def test_the_ring_extension_is_off_by_default_and_unread_while_it_is_off(monkeypatch):
     assert fm.ring_params() == (None, 0.0)
     # the mask itself is off: neither ring variable is read
@@ -308,6 +350,15 @@ def test_applies_to_needs_the_switch_on_and_the_pass_selected(monkeypatch):
     assert not fm.applies_to(None) and not fm.applies_to('')
     monkeypatch.setenv(fm.ENV_PASSES, 'm3, m7')
     assert [label for label in fm.PASS_LABELS if fm.applies_to(label)] == ['m3', 'm7']
+
+
+def test_applies_to_follows_the_per_band_kfac(monkeypatch):
+    monkeypatch.setenv(fm.ENV_KFAC, 'F212N=4,F480M=3')
+    assert fm.applies_to('m7', 'F212N') and fm.applies_to('m7', 'F480M')
+    assert not fm.applies_to('m7', 'F405N')
+    assert not fm.applies_to('m6', 'F212N')
+    monkeypatch.setenv(fm.ENV_KFAC, 'F212N=0,F480M=3')
+    assert not fm.applies_to('m7', 'F212N') and fm.applies_to('m7', 'F480M')
 
 
 def test_a_stray_pass_list_cannot_break_a_run_with_the_switch_off(monkeypatch):
