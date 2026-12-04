@@ -677,6 +677,42 @@ these flag sets would remove the footgun of setting them individually.)*
   away (+0.10 → +0.22 mag fainter than dolphot); the F150W per-exposure fits
   are biased faint, and the brightest-of-N selection happened to offset part
   of that.  `SATSTAR_FLUX_STAT=brightest` restores the old statistic.
+- **Second-pass single-exposure guard** (opt-in,
+  `SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD`): the mutual-nearest second pass of
+  `replace_saturated` (separations from the tight per-band radius out to
+  min(0.5″, 1.5 FWHM), 0.05–0.108″ in F212N) pairs a satstar with its nearest
+  daophot row and overwrites that row's flux and position with the
+  satstar's.  A satstar fitted in one exposure only can be a cosmic-ray
+  snowball or another one-exposure event beside a real star; the pairing then
+  removes the star's row and the merged-catalog residual shows the star
+  unsubtracted.  With the switch on, a second-pass pair whose satstar has
+  `n_frames_fit` 1 and whose daophot row has `nmatch` ≥ 3 is not made: the
+  row keeps its own photometry and the satstar is appended as its own row.
+  The merged row does not record which exposures it averaged, so the
+  threshold is 3: with three or more exposures, at least two are exposures
+  other than the satstar's landing exposure.  Pairs from the tight-radius
+  pass are not changed.  One log line per band gives the number of guarded
+  pairs out of the second-pass pairs.
+  Example, gc-treasury 10678 o045 F212N (merged-catalog residual leftover at
+  render pixel 2612,2415): a satstar of `flux_fit` 11366 fitted only in
+  exposure 1 of nrca1 paired at 0.066″ with a daophot row of flux 1765
+  (0.155 of the satstar flux, `nmatch` 4).  The star's per-frame daophot
+  fluxes in exposures 2–4 are 1831, 1807 and 1775, and the F480M vetted
+  catalog has a row 0.004″ from it (flux 219).  The flux ratio is below the
+  0.2 floor of the second-pass neighbour guard (`SATSTAR_SECOND_PASS_NEIGHBOUR_FRAC_MIN`,
+  PR #1360), and the snowball veto (`SATSTAR_SNOWBALL_VETO_FRAC=0.05`,
+  PR #1410) keeps the satstar because the largest core excess in the other
+  covering exposures, 160, is the real star's light and exceeds the
+  threshold of 56.8.
+  Census on the 10678 tiles o045, o105, o118, o130 and o138, with the
+  snowball veto, the continuous near-saturation distance (#1394) and the
+  other switches of the tested recipe on: 8 F212N second-pass pairs have a
+  one-exposure satstar and a row with `nmatch` ≥ 3 (o045 3, o105 4, o138 1,
+  o118 and o130 none) out of 758 F212N second-pass pairs; F480M has none of
+  its 34.  All 8 rows carry 0.050–0.199 of the satstar flux, below the
+  neighbour guard's floor.  In the residual rendered without the footprint
+  mask, the 13 px box maximum at the 8 daophot positions is 52–146 MJy/sr;
+  the K=4 footprint mask covers all 8 boxes.
 - **Post-merge off-FOV cleanup** (`_clean_offfov_dups_and_offfield`): off-FOV
   `replaced_saturated` rows within 1.0″ collapse to one row (the per-frame fits of
   an off-FOV star scatter wider than the 0.15″ dedup). In-field rows follow
@@ -1776,6 +1812,7 @@ consolidated catalog silently goes stale again the next time a frame moves.
 | `SATSTAR_DEDUP_ARCSEC` | 0.15 | consolidation dedup radius (`merge_catalogs`) |
 | `SATSTAR_FLUX_STAT` | median | consolidated `flux_fit`: `median` of the per-exposure fluxes, or `brightest` (the representative's own flux, the old behaviour; kept as `flux_brightest_fit` either way) |
 | `SATSTAR_REPLACE_RADIUS_FWHM` | 1.5 | radius of `replace_saturated`'s mutual-nearest second pass (a satstar the tight per-band radius missed pairs with its clipped daophot row) in units of the band's PSF FWHM, capped at 0.5"; a fixed 0.5" (3–17 FWHM in NIRCam) let a satstar with no daophot row of its own overwrite its nearest neighbour star |
+| `SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD` | 0 (off) | `replace_saturated` second pass: a satstar with `n_frames_fit` 1 does not overwrite a daophot row with `nmatch` ≥ 3; the row stays and the satstar is appended (section 6).  `1`, `true`, `yes` or `on` turn it on; a value other than these, `0`, `false`, `no`, `off` or blank raises `ValueError` |
 | `SATSTAR_REPLACE_RADIUS_ARCSEC` | (unset) | fixed second-pass radius in arcsec, overriding `SATSTAR_REPLACE_RADIUS_FWHM`; 0.5 restores the radius used before the FWHM scaling, 0 disables the second pass |
 | `SATSTAR_FP_*` (11 vars: `_REJECT`, `_REJECT_RATIO`, `_REJECT_MIN_N`, `_REJECT_BRIGHTFRAC`, `_FLUXRATIO`, `_MERGE_MAX_ARCSEC`, `_COMP_ARCSEC`, `_BIG_ARCSEC`, `_BIGCORE_ARCSEC`, `_BIGCORE_MERGE_ARCSEC`, `_USE_ANCHOR`) | see `merge_catalogs.py` | false-positive rejection / merging at consolidation |
 | `SATSTAR_PIXSCALE_ARCSEC` | 0.063 | pixel scale used by those radii (no `FP_` in the name) |
