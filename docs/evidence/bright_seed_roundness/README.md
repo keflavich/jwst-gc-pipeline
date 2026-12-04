@@ -40,7 +40,9 @@ o138 F212N and o045 F480M
 tile-bands o105 F480M, o118 F480M, o130 F480M and o138 F480M
 ([below](#tile-level-ab-on-o105-o118-o130-and-o138-f480m)) that render the
 window rows together with the exemption rows of #1377 into the m7 residual i2d.
-No vetting or finalize ran with the window on.
+Those A/Bs ran no vetting or finalize.  The fraction-floor test on o105
+([below](#fraction-floor-per-band-and-the-satstar-exclusion)) ran the m7 fan-out
+and the finalize, vetting included, with the window on in both arms.
 
 `scripts/realfunc.py` runs the committed `_build_i2d_augmented_seed` on the
 production m6 residual i2d of each Brick tile (o045, o105, o118, o130, o138), band
@@ -1274,6 +1276,122 @@ table, the number in parentheses is the row count of the production table.
   establishes which rows the seeds hold and says nothing about the fitted
   catalog.
 
+## Fraction floor per band and the satstar exclusion
+
+Five masked leftovers ≥ 200 MJy/sr of a four-tile run of the stack of open PRs
+are pairs 2–3 px apart: the m6 fit placed one row on the brighter member, and
+the fainter one stays in the residual with an unsubtracted fraction of 0.71–0.90
+(rounded; each fails only the fraction test) (o105 F212N (434, 3684) and (3245, 3878), o118 F212N (220, 4407), o118 F480M
+(368, 334), o138 F212N (7366, 4240)), below the floor 0.9.  The fraction floor
+now takes a value per band, with the parser of the ERR S/N floor
+([Per-band values](#per-band-values)): `--manual-seed-round-bright-frac-min
+F212N=0.7,F480M=0.9`.  A plain number applies to every band and a band that no
+pair names keeps 0.9, so a run with a plain number builds the same seeds as
+before.  The seed catalog records the floor of its band as `RBFRACMN`.
+
+`--manual-seed-round-bright-satstar-excl-px N` (default 0 = off; recipe 3) drops a
+bright-window detection within N pixels of the detection co-add of a row whose
+`replaced_saturated` is True in the band's own m6 vetted catalog, the catalog the
+m7 own-band seed is built from.  The distance is measured on the sky and divided
+by the pixel scale of the co-add (F212N 0.0312", F480M 0.0629").  Only the bright
+class is affected.  With N > 0, a reference catalog that is missing or has no
+`replaced_saturated` column cannot be applied, and the run gets no bright-window
+seed (the rule the window follows for a missing ERR plane); the seed catalog
+records N as `RBSATEXC`.
+
+### Tile-level test on o105 (floor 0.7 for every band, no exclusion)
+
+Two arms on o105, both bands, with the recipe of the four-tile run (bright window
+at roundness 1.5, ERR S/N floors `F212N=30,F480M=100`, the exemption floors of
+#1377) and the snowball veto of #1410 at 0.05 in the finalize and the render:
+arm P ran the m7 fan-out and the finalize with the floor at 0.7; arm X ran the
+finalize alone on a copy of the four-tile run's fan-out products (floor 0.9).
+Both renders of X equal those of the earlier run with the same finalize
+environment, so X is the control.  The renders are the masked and unmasked m7
+residual i2d (F212N with the SATURATED negative-pixel mask of #1408 at N = 5).
+Leftover = residual/data > 0.7 and peak ≥ the threshold; crater = depth > the
+threshold and depth/model > 0.3.
+
+The i2d seeds of P hold every row of X plus 20 F212N rows of the window (merged
+table; nrca +8, nrcb +12) and no F480M row: at F480M the same 7 merged-table
+detections pass the fraction test at 0.7 and at 0.9 (6 of them pass ERR S/N ≥ 100).
+
+| site | X: residual 3×3 max | P: residual 3×3 max | P row at the site |
+|---|---|---|---|
+| o105 F212N (434, 3684) | 366 | 22 | 4620 at 0.69 px |
+| o105 F212N (3245, 3878) | 217 | 21 | 2853 at 0.78 px |
+
+| render | leftovers ≥ 50 / 100 / 200 / 500, X | P | craters ≥ 50 / 100 / 200 / 500, X | P |
+|---|---|---|---|---|
+| F212N masked | 472 / 49 / 6 / 0 | 461 / 39 / 4 / 0 | 10 / 0 / 0 / 0 | 10 / 0 / 0 / 0 |
+| F212N unmasked | 597 / 113 / 34 / 12 | 586 / 103 / 30 / 10 | 86 / 79 / 39 / 14 | 86 / 79 / 39 / 14 |
+| F480M masked | 49 / 2 / 0 / 0 | 49 / 2 / 0 / 0 | 0 | 0 |
+| F480M unmasked | 199 / 133 / 126 / 99 | 199 / 133 / 126 / 99 | 20 / 18 / 12 / 8 | 20 / 18 / 12 / 8 |
+
+- The 11 masked F212N leftovers that P removes (66–358 MJy/sr) each lie within
+  0.1–1.2 px of a row that P adds.  P has no new masked leftover and no new crater
+  in any of the four renders.
+- Vetted rows: F212N 523,579 → 523,592: 14 rows added, each within 0.8 px of a
+  window seed of P, and 1 row lost (flux 199, 829 px from any added row; cause
+  not traced).  F480M unchanged (146,356).
+- The 14 added rows lie 2.0–3.4 px from their host (the brightest X row within
+  6 px), at 22–82 % of its flux.  Two of them (fluxes 33,715 and 11,423) lie 2.4–2.5
+  px from hosts that are `replaced_saturated`, whose flux the satstar fit fixes;
+  a companion and a misfit of the satstar core leave the same residual, and the
+  tile test cannot tell them apart.  On the other 12 the host flux drops by
+  3–20 %.
+- The F480M pixel is 2 F212N pixels, so a pair 0.06–0.11" apart gives one F480M
+  row for a real pair and for an artifact alike: 1 of the 14 rows has an F480M
+  row of its own (300 at 0.041" from it and 0.104" from the host).
+- Runtime: the m7 fan-out of P took 16.5 node-h over 8 shards, within the
+  16.7–21.3 node-h of three earlier o105 fan-outs; the finalize took 2.07 h
+  (X 2.11 h).
+
+### The exclusion on the o105 seeds (offline)
+
+The bright-window seeds of both arms, measured against the `replaced_saturated`
+rows of the m6 vetted catalogs of the same run (10,227 such rows in the F212N
+merged catalog, 1,687 in F480M), with N = 3:
+
+| arm, band | window seeds (merged) | within 3 px | distances of those (px) | vetted rows they made |
+|---|---|---|---|---|
+| P F212N | 60 | 5 | 2.78–2.89 | the 2 rows next to saturated hosts above |
+| P F480M | 6 | 0 | | |
+| X F212N | 40 | 0 | | |
+| X F480M | 6 | 0 | | |
+
+At N = 3 the exclusion removes the seeds of those 2 rows and 3 more seeds that
+made no vetted row in P; the 3 nearest kept seeds lie 3.22–3.54 px from a
+`replaced_saturated` row and also made no vetted row.  The 5 removed seeds lie
+0.11–0.22 px inside the radius.  At the floor 0.9 no window seed of o105 is within
+3 px of such a row.
+
+### Purity against an independent Brick visit (seed level)
+
+No Brick m7 run exists with the floor 0.7, so the window ran on each Brick band's
+m6 residual i2d minus its smoothed background, with the band's own m6 vetted
+catalog as the previous catalog, at 0.9 and at 0.7.  A seed of visit 2221/o001
+(F182M, F187N, F212N, F405N, F410M, F466N) counts as confirmed when a row of
+visit 1182/o004 lies within 60 mas, and the reverse for the o004 F200W and
+F444W seeds.  Catalog A is the o004 catalog of the matching wavelength (F200W
+or F444W), and for the reverse direction the o001 F182M + F212N or F410M
+catalogs; catalog B is every catalog of the other visit.  Chance is the
+matched fraction at the same offset from the host rotated by 60, 120, 240 and
+300°.  purity = (f − c)/(1 − c) with f the matched fraction and c the chance
+fraction, and its standard error is √(f(1 − f)/n)/(1 − c).  Only seeds within
+1" of a row of the other visit's catalog A count.
+
+| group | n | purity A | purity B |
+|---|---|---|---|
+| faint pair members that the catalogs already hold (1.5–4 px from a row ≥ 2× their flux) | 91,594 | 0.55 ± 0.00 | 0.64 ± 0.00 |
+| window seeds at fraction ≥ 0.9 | 74 | 0.52 ± 0.06 | 0.74 ± 0.06 |
+| window seeds at fraction 0.7–0.9 | 161 | 0.61 ± 0.04 | 0.79 ± 0.04 |
+
+The seeds that the floor 0.7 adds confirm at least as often as the seeds of the
+floor 0.9.  120 of the 161 are F200W seeds of 1182/o004 and 5 are long-wavelength
+seeds, so the measurement is close to a short-wavelength one.  It is seed level:
+the m7 fit and the vetting can move or drop a seed.
+
 ## Scripts
 
 - `scripts/realfunc.py`: pass A and pass B of the committed function on one tile
@@ -1285,7 +1403,8 @@ table, the number in parentheses is the row count of the production table.
 - `scripts/holeguard.py`: the masked blob near given positions.
 - `scripts/widthfig.py`: the cutout figure above.
 - Unit tests: `jwst_gc_pipeline/photometry/tests/test_seed_round_bright.py` (the
-  bright window, the floor of each band and the keyword `RBSNRMIN`),
+  bright window, the ERR S/N and fraction floors of each band, the keywords
+  `RBSNRMIN`, `RBFRACMN` and `RBSATEXC`, and the satstar exclusion),
   `jwst_gc_pipeline/photometry/tests/test_band_option.py` (the parser of per-band
   values, the resolution for one band, the `optparse` callback and the call
   sites) and `jwst_gc_pipeline/photometry/tests/test_phase_seed_switches.py` (the
@@ -1294,9 +1413,10 @@ table, the number in parentheses is the row count of the production table.
 ## Caveats
 
 - Seed counts, one-frame replays and tile-level A/Bs (F212N and F480M on o045,
-  o105, o118, o130 and o138, with the exemption rows of #1377).  No vetting or
-  finalize ran with the window on; the effect on the vetting survival of the
-  new rows and on photometry is not measured.  The F480M tile-level A/Bs carry
+  o105, o118, o130 and o138, with the exemption rows of #1377).  Only the
+  fraction-floor test on o105 ran the vetting and the finalize with the window
+  on; on the other tiles the vetting survival of the new rows and the effect on
+  photometry are not measured.  The F480M tile-level A/Bs carry
   the exemption rows of #1377 at the floor 150, which the recipe leaves off at
   F480M, so no tile-level run tested the window rows alone at F480M.
 - The window reaches the 19 ROUND targets of the probe at most (9 at F480M, 10 at
