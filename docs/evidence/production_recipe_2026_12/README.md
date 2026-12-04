@@ -28,8 +28,13 @@ Summary:
   - o118, floor with the exclusion: masked F212N 16 → 15 and masked F480M 6 → 5.
   - Neither run adds a leftover or a crater.
 - **Guard A replay** (finalize only, o045, o105, o138): it clears the unmasked F212N leftover at o045 (2612,2415), with a box max of 139 → 8 MJy/sr. It adds no feature ≥100 MJy/sr (section 3.9).
-- **No finished run has used the whole recipe in one code tree.** Section 1.4 says which run carried which part.
-- **Pending:** e9, the whole-recipe run on the reference branch (section 5).
+- **Whole recipe, e9** (section 3.10). The recipe was run end-to-end once, on `recipe-2026-12-reference` @ 77160018, over five tiles (o045, o105, o118, o130, o138). Against e2e8, with leftovers counted at ≥50 / 100 / 200 / 500 / 1000 MJy/sr:
+  - four-tile masked F212N leftovers 842 / 79 / 11 / 1 / 0 → 821 / 64 / 7 / 1 / 0; o045 masked F212N 662 / 77 / 9 / 0 / 0 → 652 / 69 / 7 / 0 / 0;
+  - masked F480M leftovers, four tiles 194 / 17 / 1 / 0 / 0 → 193 / 16 / 0 / 0 / 0, o045 56 / 6 / 2 / 0 / 0 → 55 / 5 / 1 / 0 / 0;
+  - crater counts unchanged in both bands, both renders and all five tiles;
+  - the box scans find 0 regressions ≥100 MJy/sr against e2e8 (5 tiles × 2 bands × 2 renders) and against the guard A replay (3 tiles, F212N, 2 renders);
+  - two faint vetted rows are lost, listed under "Known side effects" in section 3.10.
+- **Open for the maintainer** (section 5): the code default of guard A, and the draft/ready status of this PR and of the 26 PRs.
 
 Paths under `<scratch>` are the working directories of the runs; they are outside the repository.
 Every number below comes from a file under `results/` in this folder; the file is named
@@ -62,8 +67,8 @@ Notes:
   - The recipe passes 1.5 explicitly, so both give the same value.
 - The code defaults of the two #1413 options stay at 0.9 and 0 (off).
 
-Sources: `results/env/e8_opt_o105.txt` (first eight options) and
-`results/env/pair8_P_fanout_o118.txt` (all ten). "PR that introduces it" and "on main" come from
+Sources: `results/env/e8_opt_o105.txt` (first eight options),
+`results/env/pair8_P_fanout_o118.txt` (all ten) and `results/env/e9_opt_<tile>.txt` (all ten, e9). "PR that introduces it" and "on main" come from
 `results/merge/scan_prs.txt`; section 6 says how that file is made.
 
 ### 1.2 Environment switches
@@ -131,6 +136,11 @@ snapshots `results/env/e8g_opt_<tile>.txt` (o045, o105, o138) set it to `1`. Apa
 line, they differ from the e2e8 ones only in the submit time, `GC_BASEPATH_OVERRIDE`,
 `PIPE_ROOT` and one `MODULESHOME` line.
 
+The e9 snapshots `results/env/e9_opt_<tile>.txt` (five tiles) set the guard to `1` and pass all ten
+options of section 1.1. Against `e8_opt_o105.txt`, `e9_opt_o105.txt` differs in `EXTRA_ARGS` (the two
+#1413 options), the guard line, the submit time, `GC_BASEPATH_OVERRIDE`, `PIPE_ROOT` and one
+`MODULESHOME` line.
+
 ### 1.3 What the e2e8 switches act on
 
 From `results/e2e8/e2e8_result_excerpt.md` ("Tree and environment", "Switch log checks"):
@@ -144,14 +154,14 @@ From `results/e2e8/e2e8_result_excerpt.md` ("Tree and environment", "Switch log 
 
 ### 1.4 Which run carried which part
 
-| part | e2e8 (`e8`, five tiles) | e8g (guard A replay: o045, o105, o138) | pair7 P (o105) | pair8 P8 (o118) | e9 (pending; five tiles) |
+| part | e2e8 (`e8`, five tiles) | e8g (guard A replay: o045, o105, o138) | pair7 P (o105) | pair8 P8 (o118) | e9 (whole recipe, five tiles) |
 |---|---|---|---|---|---|
 | code tree | af8c0d24 (local) | af8c0d24 + 8dcb3ff1 + 1a901540 (local) | ba0e5f41 (local) | 0819e954 (local) | `recipe-2026-12-reference` @ 77160018 |
-| stages | fan-out, finalize, renders | finalize and renders, on copies of the e8 fan-out products | fan-out, finalize, renders | fan-out, finalize, renders | opt arm |
+| stages | fan-out, finalize, renders | finalize and renders, on copies of the e8 fan-out products | fan-out, finalize, renders | fan-out, finalize, renders | fan-out, finalize, renders |
 | e7 options and environment | yes | yes | yes | yes | yes |
 | `MERGEDCAT_FOOTPRINT_MASK_KFAC` | `F212N=4,F480M=3` | `F212N=4,F480M=3` | `4` | `4` | `F212N=4,F480M=3` |
-| snowball veto 0.05 | fan-out, finalize, renders | as e8 | finalize, renders | finalize, renders | yes |
-| Fix A (`NEGATIVE_PIXEL_MASK_SATURATED_*`) | fan-out, finalize, renders | as e8 | renders | renders | yes |
+| snowball veto 0.05 | fan-out, finalize, renders | as e8 | finalize, renders | finalize, renders | as e8 |
+| Fix A (`NEGATIVE_PIXEL_MASK_SATURATED_*`) | fan-out, finalize, renders | as e8 | renders | renders | as e8 |
 | fraction floor | 0.9 (default) | 0.9 (fan-out of e8) | 0.7, one value for both bands | `F212N=0.7,F480M=0.7` | `F212N=0.7,F480M=0.7` |
 | satstar exclusion | off | off | off | 3 px | 3 px |
 | guard A | off | `1` | off | off | `1` |
@@ -172,13 +182,13 @@ Contents of the three trees:
   - a5398456 and b4bc77a0 are the e8g integrations of the two guard A commits;
   - 77160018 is the #1414 docs commit bd78321f.
 - Its `merge_catalogs.py` and `test_merge_catalogs_regressions.py` are byte-identical to the e8g tree: `git diff 1a901540 77160018` on those two files is empty.
-- No finished run has used the reference branch.
+- e9 ran on the reference branch, so the recipe was run end-to-end once on `recipe-2026-12-reference` @ 77160018 (section 3.10).
 
 Sources:
-- `results/env/` (the e8, e8g, pair7 and pair8 snapshots);
+- `results/env/` (the e8, e8g, pair7, pair8 and e9 snapshots);
 - the e2e8 excerpt and `results/e2e8g/guardA_replay_excerpt.md`;
 - `results/pair8_o118/pr1413_o118_comment.md`;
-- for e9, the plan of 2026-12-04 in section 5.
+- `results/e2e9/e2e9_recipe_excerpt.md` (e9 tree, environment and command line).
 
 The pair renders set Fix A on F212N only and keep every e7 mask variable. Their K is 4 in both bands.
 
@@ -343,6 +353,8 @@ Renders:
 - `e8nm`, `e8fin`: e2e8, unmasked and masked.
 - `ctl6fin`: o045 control of the e2e o045 stack, every switch off.
 - `opt2nm`, `opt2fin`: o045 opt run 2 of the same stack, an older recipe.
+- `e8gnm`, `e8gfin`: the guard A replay (section 3.9).
+- `e9nm`, `e9fin`: e9, the whole recipe, unmasked and masked (section 3.10).
 
 "masked %" is the share of the finite data pixels that are NaN in the masked render. A
 feature inside a masked region has no counterpart in the masked render.
@@ -474,6 +486,8 @@ Source: `results/pair8_o118/` (`deltas.json`, `sites.json`, `newrows.json`), als
 - **Sites** (3×3 residual maximum):
   - F480M site 11, (368,334): 259 → 15, with a new row of flux 4309 at 0.84 px.
   - F212N site 10, (220,4407): 427 → 349, with a new row of 3403 at 0.40 px; see section 4.
+    The 349 is the residual 2.2 px from the site, at (218,4406) (`pr1413_o118_comment.md`), which lies
+    outside a 3×3 box. e9 measures the 3×3 maximum at the site as 268.9 (section 3.10).
 - **Rows.** F212N 298,586 → 298,591 (5 added, 0 lost). F480M 140,281 → 140,282: one X8 row of flux 6818 was replaced by rows of 5418 and 4309.
 - **Changes.** No new leftover or crater; no matched feature changed by more than 10 %.
 
@@ -578,35 +592,205 @@ F480M: the guard keeps 0 pairs in every call.
   - post: 0:10:05, 0:09:44 and 0:18:45.
   - The jobs ran on other nodes than e8, so no difference is attributed to the guard.
 
+### 3.10 e9: the whole recipe in one tree (five tiles)
+
+Source: `results/e2e9/`. The working notes are `e2e9_result_excerpt.md`; the tree, environment and
+command line are in `e2e9_recipe_excerpt.md`. Each table below names the file it comes from.
+
+**The run.**
+- Tree: `recipe-2026-12-reference` @ 77160018 (section 1.4). The recipe excerpt reports 192 tests passed on that commit.
+- Environment: section 1.2, with `SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD=1`. Options: all ten of section 1.1. Snapshots: `results/env/e9_opt_<tile>.txt`.
+- Inputs: staged per tile from the same plans as e2e8; the recipe excerpt reports each plan byte-identical to the e8 plan of the tile.
+- Jobs: 50 (per tile 8 fan-out shards, finalize and post), submitted 2026-12-04 07:30 EST, all COMPLETED with exit 0:0 (`e9_sacct_final.txt`).
+- References: e8 on all five tiles; e8g on o045, o105 and o138 in F212N (the bands and tiles of the replay).
+
+**Switch log lines.**
+- Fraction floor and exclusion: `fanout_switch_lines.txt` holds the unique bright-window lines of the fan-out logs. Every tile and band prints "at unsubtracted fraction >= 0.7".
+- The exclusion dropped 12 detections on the merged co-adds: 6 on o045 F212N, 5 on o105 F212N, 1 on o118 F480M, 0 elsewhere.
+- Guard A: `<tile>_guard_log.txt` holds the `replace_saturated` lines of each finalize log (table below).
+- The other finalize switches (per-band K, the snowball veto, the spike mask, the partial-box merge, Fix A) are reported present on all five tiles in the "Switch log lines" section of the e9 notes.
+
+**Scores, F212N** (`<tile>_compare_F212N.txt`; leftovers ≥50/100/200/500/1000; craters ≥50/200/500 MJy/sr):
+
+| tile | render | e8 | e9 |
+|---|---|---|---|
+| o105 | masked | 472/49/6/0/0; 10/0/0 | 461/39/4/0/0; same craters |
+| o105 | unmasked | 597/113/34/12/7; 86/39/14 | 585/103/32/12/7; same craters |
+| o118 | masked | 79/16/4/1/0; 5/0/0 | 74/15/3/1/0; same craters |
+| o118 | unmasked | 94/18/7/3/1; 51/23/2 | 89/17/6/3/1; same craters |
+| o130 | masked | 50/1/0/0/0; 5/0/0 | same |
+| o130 | unmasked | 69/12/11/4/2; 23/6/2 | same |
+| o138 | masked | 241/13/1/0/0; 8/0/0 | 236/9/0/0/0; same craters |
+| o138 | unmasked | 326/56/28/20/13; 75/23/8 | 320/52/27/20/13; same craters |
+| four tiles | masked | 842/79/11/1/0; 28/0/0 | 821/64/7/1/0; same craters |
+| four tiles | unmasked | 1086/199/80/39/23; 235/91/26 | 1063/184/76/39/23; same craters |
+| o045 | masked | 662/77/9/0/0; 9/0/0 | 652/69/7/0/0; same craters |
+| o045 | unmasked | 816/157/42/21/14; 115/51/12 | 803/147/40/21/14; same craters |
+
+The guard A replay (e8g) scored o045, o105 and o138 like e8 in the masked render. In the unmasked render
+it scored 814/156, 596/113 and 325/56 at ≥50/≥100 (section 3.9).
+
+**Scores, F480M** (`<tile>_compare_F480M.txt`; same columns):
+
+| tile | render | e8 | e9 |
+|---|---|---|---|
+| o105 | masked | 53/2/0/0/0; 1/0/0 | same |
+| o105 | unmasked | 199/133/126/99/77; 20/12/8 | same |
+| o118 | masked | 45/6/1/0/0; 0/0/0 | 44/5/0/0/0; same craters |
+| o118 | unmasked | 111/63/51/45/36; 5/4/3 | 110/62/50/45/36; same craters |
+| o130 | masked | 53/5/0/0/0; 0/0/0 | same |
+| o130 | unmasked | 82/26/18/14/11; 1/0/0 | same |
+| o138 | masked | 43/4/0/0/0; 0/0/0 | same |
+| o138 | unmasked | 89/43/36/35/32; 0/0/0 | same |
+| four tiles | masked | 194/17/1/0/0; 1/0/0 | 193/16/0/0/0; same craters |
+| four tiles | unmasked | 481/265/231/193/156; 26/16/11 | 480/264/230/193/156; same craters |
+| o045 | masked | 56/6/2/0/0; 0/0/0 | 55/5/1/0/0; same craters |
+| o045 | unmasked | 218/162/152/118/99; 31/26/7 | 216/160/150/118/99; same craters |
+
+The masked share equals e8 to the third decimal in every tile and band (`masked_fraction_lines.txt`;
+the e8 values are in sections 3.2 and 3.3; o045 is 15.599 % in F212N and 16.055 % in F480M).
+
+**Regressions** (13 px box, threshold 100 MJy/sr, both directions; `<tile>_scan_<e9 render>_<reference>_<band>.txt`):
+- Against e8: 0 leftover regressions and 0 crater regressions in each of the 20 scans (5 tiles × 2 bands × 2 renders).
+- Against e8g: 0 in each of the 6 scans (o045, o105, o138; F212N; 2 renders).
+
+**Improvements and the switch at each.** The same scans count these improvements ≥100 MJy/sr. The
+`scan` lines of `rows_<tile>_<band>.txt` give the e9 bright seed and the added vetted row nearest to
+each one.
+
+| tile, band | masked | unmasked | switch at the improvements |
+|---|---|---|---|
+| o045 F212N | 7 | 9 | floor at all 7 masked; the unmasked render adds (7634,2231), floor, and (2612,2415), guard A |
+| o105 F212N | 8 | 8 | floor |
+| o138 F212N | 4 | 4 | floor |
+| o118 F480M | 1 | 1 | floor (site 11) |
+| the other six tile-bands | 0 | 0 | |
+
+- Floor: at each of the 41 floor improvements (both renders counted) there is an e9 bright seed 0.20–0.73 px from the feature and an added vetted row 0.09–0.84 px from it. In masked F212N the floor accounts for all 19 improvements.
+- Guard A: at o045 (2612,2415) the e9 row lies 0.02″ from a row that only e8g has, and the unmasked box maximum falls 139 → 8 MJy/sr, as in the replay. The masked render covers this site.
+- The exclusion removed no e8 bright seed on any tile: the `excl` site count is 0 in every rows file. Each of the 12 detections it dropped was therefore one that e8 did not seed, admitted by the lower floor.
+- Largest masked improvements (box maximum, e8 → e9): o105 F212N (434,3684) 358 → 22 (site 4); o045 F212N (2511,4439) 296 → 35; o138 F212N (7366,4240) 287 → 74 (site 12); o118 F480M (368,334) 253 → 19 (site 11); o045 F212N (2178,3340) 234 → 51; o105 F212N (3245,3878) 209 → 21 (site 5).
+- o045 F480M: the compare script lists (1253,1130) as cleared, 422 → 0, in both renders, and (4020,1943), 289 → 0, in the unmasked render. The floor added rows of flux 6128 and 2075 there. The scan counts neither. The e9 notes give the 3×3 maximum at (1253,1130) as 433.2 → 36.6, with a peak of 312 (e8: 318) 5 px west, inside the 13 px box. They give the 3×3 maximum at (4020,1943) as 298.9 → 207.3; the masked render covers that site.
+
+**Pair sites** (3×3 maximum at the site pixel, equal in the masked and unmasked renders; `sites.md`):
+
+| site | tile, band (x,y) | e8 | e9 | e9 vetted rows nearest the site (flux at px) | e9 bright seed |
+|---|---|---|---|---|---|
+| 4 | o105 F212N (434,3684) | 365.8 | 22.3 | 4620 at 0.68; 5882 at 2.94 | 0.43 px |
+| 5 | o105 F212N (3245,3878) | 216.7 | 18.5 | 2853 at 0.82; 3884 at 3.35 | 0.27 px |
+| 10 | o118 F212N (220,4407) | 427.5 | 268.9 | 3403 at 0.42; 7134 at 3.1 | 0.42 px |
+| 11 | o118 F480M (368,334) | 258.9 | 13.9 | 4309 at 0.84; 5418 at 3.56 | 0.40 px |
+| 12 | o138 F212N (7366,4240) | 291.0 | 13.4 | 3630 at 0.59; 5458 at 2.88 | 0.61 px |
+
+- In e8 the nearest bright seed was 521–2444 px from each site.
+- Site 12 had not been run under the floor before e9. It is cleared.
+- Site 10 is partly cleared. The compare script lists it as cleared, 423 → 0 (`o118_compare_F212N.txt`).
+  - That "0" is the leftover value the script assigns once the peak no longer passes residual/data > 0.7. The residual there is still positive.
+  - The 3×3 maximum at the site is 268.9. The e9 notes give the 13×13 maximum as 349.4, so the scan still finds a feature ≥100 MJy/sr there and counts no improvement.
+  - The 7134 row 3.1 px away keeps its e8 fit.
+
+**Guard A, F212N** (kept / second-pass pairs; `<tile>_guard_log.txt`):
+
+| tile | per-band nrca | nrcb | merged | cross-band nrca | nrcb | merged |
+|---|---|---|---|---|---|---|
+| o045 | 3 / 145 | 0 / 140 | 3 / 279 | 1 / 1 | 0 / 0 | 1 / 1 |
+| o105 | 4 / 138 | 1 / 121 | 5 / 257 | 3 / 3 | 0 / 0 | 3 / 3 |
+| o118 | 0 / 44 | 0 / 31 | 0 / 75 | 0 / 0 | 0 / 0 | 0 / 0 |
+| o130 | 1 / 26 | 0 / 28 | 1 / 53 | 0 / 0 | 0 / 0 | 0 / 0 |
+| o138 | 0 / 48 | 2 / 52 | 2 / 99 | 0 / 0 | 1 / 1 | 1 / 1 |
+
+- F480M: 0 kept in every call.
+- o105 and o138 equal the replay. o045 keeps the same counts, with one more second-pass pair in two calls (140 against 139, 279 against 278).
+- The pair census of the replay listed no pair on o118 or o130, and noted that it misses pairs whose row the dedup deletes (`guardA_replay_excerpt.md`). o118 keeps 0.
+- o130 keeps 1 row, which the census missed:
+  - the e9 notes give it flux 161.7, qfit 1.07 and nmatch 3, 0.61″ from a replaced satstar of flux 1.06e6;
+  - it is the one row the o130 F212N raw m7 table gains (`rows_o130_F212N.txt`), and vetting removes it, so the o130 vetted table and both o130 renders equal e8.
+
+**Rows** (vetted m7 tables, matched at 0.05″; `rows_<tile>_<band>.{txt,json}`):
+
+| tile | band | e8 rows | e9 rows | added (floor / guard) | lost | bright seeds e8 → e9 |
+|---|---|---|---|---|---|---|
+| o045 | F212N | 584,464 | 584,478 | 14 (11 / 3) | 0 | 45 → 60 |
+| o045 | F480M | 145,442 | 145,443 | 2 (2 / 0) | 1 | 4 → 10 |
+| o105 | F212N | 523,579 | 523,595 | 17 (12 / 5) | 1 | 40 → 55 |
+| o105 | F480M | 146,356 | 146,356 | 0 | 0 | 6 → 6 |
+| o118 | F212N | 298,586 | 298,591 | 5 (5 / 0) | 0 | 11 → 16 |
+| o118 | F480M | 140,281 | 140,282 | 1 (1 / 0) | 0 | 10 → 12 |
+| o130 | F212N | 252,609 | 252,609 | 0 | 0 | 9 → 10 |
+| o130 | F480M | 140,064 | 140,065 | 1 (1 / 0) | 0 | 3 → 4 |
+| o138 | F212N | 475,046 | 475,054 | 8 (6 / 2) | 0 | 30 → 36 |
+| o138 | F480M | 160,082 | 160,082 | 0 | 0 | 2 → 2 |
+| all | F212N | | | 44 (34 / 10) | 1 | 135 → 177 |
+| all | F480M | | | 4 (4 / 0) | 1 | 25 → 34 |
+
+- Added floor rows: F212N fluxes 643–4620, F480M 620–6128.
+- Added guard rows: fluxes 81–1765. Each lies at the position of a row that only e8g has (3 on o045, 5 on o105, 2 on o138), the same rows as in the replay.
+- The `replaced_saturated` row counts are equal in e8 and e9 on every tile and band.
+- The `.txt` files print at most 15 added rows; the `.json` files list them all.
+
+**Known side effects.** Two vetted rows are lost. Both are still in the raw m7 table of e9, and vetting removes them.
+- **o105 F212N, flux 199.4**, at (266.6700515, −28.6412859), pixel (3555,3109).
+  - This is the row that the guard A replay also loses (section 3.9). There its residual peak goes from 6.7 to 24.2 MJy/sr, below the 50 MJy/sr leftover threshold.
+  - The nearest floor seed is 829 px away and the nearest guard row 40″ away. We attribute the loss to guard A because the replay, which adds only the guard, loses the same row.
+  - Which vetting test removes it was not traced. The o105 F212N scans find no regression.
+- **o045 F480M, flux 124.5**, at (266.2146866, −29.0843674).
+  - It lies 0.71″ (about 11 px) from the new floor row of flux 6128 at (266.2149109, −29.0843491), which cleared the (1253,1130) leftover.
+  - We attribute it to the floor: guard A keeps no F480M pair, and the exclusion removed no e8 seed.
+  - The e9 notes give the 3×3 maximum at the row as 15.2 in e8 and 20.8 in e9, below the 50 MJy/sr leftover threshold.
+
+**KNOT** (`knot_table_e9.md`, against `results/e2e8/knot_table_e8.md`): the KNOT counts equal e8 in every tile, render and threshold, so the e9 reductions all fall in the without-KNOT column. Four tiles, masked, all / KNOT / without KNOT: 821 / 22 / 799 at ≥50, 64 / 7 / 57 at ≥100, 7 / 2 / 5 at ≥200.
+
+**Runtime** (`e9_sacct_final.txt`; e8 from `results/runtime_sacct.txt`):
+
+| tile | fan-out shard-h e8 → e9 | longest shard e8 → e9 | finalize e8 → e9 | post e8 → e9 |
+|---|---|---|---|---|
+| o045 | 35.02 → 26.70 | 4:59:19 → 3:49:44 | 2:15:41 → 2:16:05 | 0:15:02 → 0:14:41 |
+| o105 | 26.78 → 16.94 | 4:23:11 → 2:17:15 | 2:07:00 → 2:07:21 | 0:23:58 → 0:13:01 |
+| o118 | 9.82 → 9.86 | 1:27:40 → 1:26:23 | 1:35:00 → 1:30:57 | 0:12:54 → 0:12:42 |
+| o130 | 8.89 → 8.95 | 1:16:44 → 1:18:12 | 1:28:41 → 3:06:34 | 0:10:23 → 0:11:46 |
+| o138 | 13.45 → 13.09 | 1:52:25 → 1:50:15 | 1:52:51 → 1:57:00 | 0:13:00 → 0:13:00 |
+
+- Finalize on o045, o105, o118 and o138 is within 5 % of e8 (−4.3 % to +3.7 %).
+- Fan-out shard-hours on o118, o130 and o138 are within 3 % of e8. On o045 and o105 they are 24 % and 37 % lower. e9 keeps every e8 bright seed and adds more, so fewer fits do not explain the drop. Node and file-system load is one candidate; the cause was not traced.
+- o130 finalize took 3:06:34 against 1:28:41 (+110 %).
+  - It ran on c0710a-s30; e8 ran on c0711a-s30.
+  - The e9 notes report one render step at 4224 s against 644 s in e8. That timing is not in the finalize log lines checked for this README; the catalog-matching steps there took similar times in both runs (for example 17.7 s and 21.0 s).
+  - The o130 vetted table and both renders equal e8, and the guard kept one raw row there.
+  - We read the time as node or file-system load at the time. The o045 finalize ran on the same node later (11:20–13:37) and took its e8 time. The cause was not traced.
+- The CRDS cache was unchanged on all five tiles (`opt_<tile>_crds_diff.txt`).
+
 ## 4. Known accepted sites
 
 | site | band, render | value (MJy/sr) | cause | status | source |
 |---|---|---|---|---|---|
 | o045 (788,2389) | F212N unmasked, crater | depth 163 in e8nm; 87 in opt2nm and ctl6fin | #1395: the merge leaves out an exposure-6 row that fitted 0.40 of its box, and the larger flux deepens an existing over-subtraction | accepted 2026-12-03; all 81 pixels of its box are NaN in the masked render | e2e8 excerpt |
-| o045 (2612,2415) | F212N unmasked, leftover | residual max 146 in e8nm; 7 in opt2nm and ctl6fin | #1394 adds an exposure-1 row next to a single-exposure satstar; the merge and `replace_saturated` then lose the real star | guard A (#1414), now in the recipe, clears it in the e8g replay (box max 139 → 8, section 3.9); e9 checks it under the whole recipe | e2e8 excerpt, `results/e2e8g/` |
-| o118 (220,4407), site 10 | F212N, leftover | 3×3 max 427 → 349 under the recipe floor | two-component site with one fitted row. The new row's core is over-subtracted (−85, −90). A residual of 349 remains 2.2 px away at (218,4406), where residual/data ≈ 0.59. The leftover rule does not count it. | accepted 2026-12-04 as a known two-component site | `pr1413_o118_comment.md`, `sites.json` |
+| o045 (2612,2415) | F212N unmasked, leftover | residual max 146 in e8nm; 7 in opt2nm and ctl6fin | #1394 adds an exposure-1 row next to a single-exposure satstar; the merge and `replace_saturated` then lose the real star | cleared by guard A (#1414): box max 139 → 8 in the e8g replay (section 3.9) and again in e9 under the whole recipe (section 3.10) | e2e8 excerpt, `results/e2e8g/`, `results/e2e9/` |
+| o118 (220,4407), site 10 | F212N, leftover | 3×3 max 427.5 (e8) → 268.9 (e9); 13×13 max 349.4 in e9 | two-component site with one fitted row. The new row's core is over-subtracted (−85, −90). A residual of 349 remains 2.2 px away at (218,4406), where residual/data ≈ 0.59. The leftover rule does not count it. | accepted 2026-12-04 as a known two-component site | `pr1413_o118_comment.md`, `results/e2e9/sites.md` |
 | o105 (9362,1291), site 1 | F212N masked, leftover | 201 | merge-lost row; it needs a merge split of two components 0.7 FWHM apart | accepted 2026-12-03 | diag12 excerpt (table, item 3) |
 | o105 (5368,4587), site 6 | F212N masked, leftover | 345 | real unseeded star in one exposure, with one DO_NOT_USE pixel at the core; no F480M frame covers it | accepted 2026-12-03 | diag12 excerpt |
 | o118 (330,111), site 7 | F212N masked, leftover | 939 | real unseeded star in one exposure; the F480M row lies at 0.012″ | accepted 2026-12-03 | diag12 excerpt |
 | o105 (7030,3275) and (6529,3558), sites 2 and 3 | F212N masked, leftovers | 254, 245 | F212N-only elongated knots, likely line emission | counted apart by the KNOT flag (section 3.4) | diag12 excerpt (item 2) |
 | o118 (637,3732) and (641,3740), sites 8 and 9 | F212N masked, leftovers | 308, 203 | they appear in the masked renders only, at the mask edge of a star 8.1 px away whose satstar fits were rejected; the "collapsed fit" mask rule as tested is not adopted (diag12 excerpt, item 4) | accepted 2026-12-04 as mask-edge sites | diag12 excerpt |
 
-To be checked in e9 (section 5):
-- **o138 (7366,4240), site 12** (287 MJy/sr, unsubtracted fraction 0.80):
-  - It passes the 0.7 floor at that gate.
-  - No finished run has tested it under the floor.
+Checked in e9 (section 3.10):
+- **o138 (7366,4240), site 12** (unsubtracted fraction 0.80, so it passes the 0.7 floor) is cleared.
+  - Its 3×3 maximum falls 291.0 → 13.4 MJy/sr, and its masked box maximum 287 → 74.
+  - The floor added a bright seed 0.61 px from it and a vetted row of flux 3630 at 0.59 px.
+- **o045 (788,2389)**: the o045 crater counts are unchanged in e9, and the scans find no crater regression.
+- **o045 (2612,2415)**: cleared, as listed in the table.
 
-## 5. Pending
+The two vetted rows that e9 loses are listed under "Known side effects" in section 3.10.
 
-- **e9, the whole-recipe run** (planned 2026-12-04, 8–12 h; its results will be added to this PR):
-  - tree: `recipe-2026-12-reference` @ 77160018;
-  - tiles: o045, o105, o118, o130, o138, opt arm;
-  - environment: section 1.2, with `SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD=1`;
-  - options: section 1.1, with `--manual-seed-round-bright-frac-min=F212N=0.7,F480M=0.7` and `--manual-seed-round-bright-satstar-excl-px=3`;
-  - checks: the tables of section 3, o045 (2612,2415) and (788,2389), and o138 site 12.
+## 5. Open items
 
-Guard A is no longer pending. It was added to the recipe on 2026-12-04, after the e8g replay
-(section 3.9) showed no new feature ≥100 MJy/sr.
+Nothing is pending from the runs: e9 has run, and guard A has been part of the recipe since
+2026-12-04. These decisions remain with the maintainer:
+- **Code default of guard A.** `SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD` is off by default in #1414,
+  and the recipe sets it to `1`.
+  - For changing the default: in e8g and e9 it clears o045 (2612,2415) and adds no feature ≥100 MJy/sr.
+  - Against: it loses the o105 F212N row of flux 199 (section 3.10, "Known side effects").
+- **Draft or ready.** This PR and the 26 PRs of section 2 are drafts. Marking them ready, the merges
+  and the six conflict resolutions stay with the maintainer.
 
 ## 6. Files
 
@@ -615,6 +799,7 @@ Guard A is no longer pending. It was added to the recipe on 2026-12-04, after th
   - `e8g_opt_<tile>.txt`: the guard A replay, o045, o105 and o138.
   - `pair7_P_fanout_o105.txt`, `pair7_P_finalize_o105.txt`.
   - `pair8_P_fanout_o118.txt`, `pair8_P_finalize_o118.txt`, `pair8_X_finalize_o118.txt`.
+  - `e9_opt_<tile>.txt`: e9, the five tiles.
 - `results/e2e8/`:
   - `score_tables.md` (all tiles and renders);
   - `knot_table_e8.md`, `knot_table_e7.md`, `knot_counts_e8.json`;
@@ -624,6 +809,15 @@ Guard A is no longer pending. It was added to the recipe on 2026-12-04, after th
   - `guard_rows.txt`, `extra_rows.txt`, `xband_rows.txt`, `diff_sites.txt`;
   - per tile: `<tile>_guard_log.txt`, `<tile>_compare_F212N.{txt,json}`, `<tile>_scan_*_F212N.txt`;
   - `opt_<tile>_sacct.txt`, `post_sacct_final.txt`, `opt_<tile>_crds_diff.txt`.
+- `results/e2e9/` (the whole recipe, five tiles; section 3.10):
+  - `e2e9_result_excerpt.md` (the e9 working notes) and `e2e9_recipe_excerpt.md` (tree, environment, command line);
+  - per tile and band: `<tile>_compare_<band>.{txt,json}` (scores) and `rows_<tile>_<band>.{txt,json}` (vetted and raw rows added and lost, bright seeds, the switch nearest each scan feature);
+  - box scans: `<tile>_scan_<e9 render>_<reference render>_<band>.txt`, against e8 on all tiles and against e8g on o045, o105 and o138 in F212N;
+  - `sites.md`, `sites.json` (pair sites 4, 5, 10, 11, 12);
+  - `knot_table_e9.md`, `knot_counts_e9.json`;
+  - per tile: `<tile>_guard_log.txt` (the `replace_saturated` lines of the finalize log), `opt_<tile>_crds_diff.txt`;
+  - `fanout_switch_lines.txt` (the floor and exclusion lines of the fan-out logs), `masked_fraction_lines.txt`;
+  - `e9_sacct_final.txt` (all 50 jobs).
 - `results/pair7_o105/`: `deltas.json`, `sites.json`, `newrows.json`, `brick_purity.md`.
 - `results/pair8_o118/`:
   - `deltas.json`, `sites.json`, `newrows.json`, `support.json`;

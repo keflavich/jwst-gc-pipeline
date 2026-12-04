@@ -1,0 +1,7 @@
+# o130 F480M
+vetted: {'n_e8': 140064, 'n_e9': 140065, 'e9_not_e8_1mas': 2, 'e8_not_e9_1mas': 1, 'added_005': 1, 'lost_005': 0}
+raw: {'n_e8': 161427, 'n_e9': 161428, 'e9_not_e8_1mas': 2, 'e8_not_e9_1mas': 1, 'added_005': 1, 'lost_005': 0}
+bright seeds e8 3 {'RBSNRMIN': 100.0}, e9 4 {'RBSNRMIN': 100.0, 'RBFRACMN': 0.7, 'RBSATEXC': 3.0}; sites {'floor': 1, 'excl': 0, 'rep_e8_only': 0, 'rep_e9_only': 0, 'n_rep_e8': 515, 'n_rep_e9': 515}
+added vetted rows (0.05"): 1 {'floor': 1}
+   flux      619.7 rep 0 floor      d_floor 0.56 px d_excl inf px d_rep inf" d_satrep9 7.394" d_e8g_only inf" (266.7857554, -28.3510883)
+lost vetted rows (0.05"): 0 {}

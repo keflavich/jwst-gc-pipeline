@@ -1,0 +1,29 @@
+o045 F480M: matching radius 3 px of 0.031223 arcsec = 0.094 arcsec; leftovers >= 100 MJy/sr in the pair tables
+
+tag                      L>=50    L>=100   L>=200   L>=500   L>=1000    craters >=50   >=200  >=500 
+e8fin                          56        6        2        0        0                 0      0      0
+e9fin                          55        5        1        0        0                 0      0      0
+e8nm                          218      162      152      118       99                31     26      7
+e9nm                          216      160      150      118       99                31     26      7
+
+e8fin                    >=200 by class: NOT_IN_M7_CATALOG 1, VETTED_BUT_UNSUBTRACTED 1, VETTED_OUT 0
+e9fin                    >=200 by class: NOT_IN_M7_CATALOG 1, VETTED_BUT_UNSUBTRACTED 0, VETTED_OUT 0
+e8nm                     >=200 by class: NOT_IN_M7_CATALOG 15, SATSTAR_NEAR 134, VETTED_BUT_UNSUBTRACTED 3, VETTED_OUT 0
+e9nm                     >=200 by class: NOT_IN_M7_CATALOG 15, SATSTAR_NEAR 133, VETTED_BUT_UNSUBTRACTED 2, VETTED_OUT 0
+
+=== e8fin -> e9fin: leftovers >= 100: 6 -> 5; cleared 1, reduced <0.5x 0, unchanged 5, worse >1.5x 0; new (no counterpart in e8fin) 0
+    cleared >= 200: 1 of 2; >= 500: 0 of 0; >= 1000: 0 of 0
+    cleared by class: VETTED_BUT_UNSUBTRACTED 1
+    new by class: 
+    cleared  ( 1253, 1130) VETTED_BUT_UNSUBTRACTED      422 ->       0
+    big craters: 0 -> 0; gone 0 (>= 200: 0), new 0 (>= 200: 0)
+
+=== e8nm -> e9nm: leftovers >= 100: 162 -> 160; cleared 2, reduced <0.5x 0, unchanged 160, worse >1.5x 0; new (no counterpart in e8nm) 0
+    cleared >= 200: 2 of 152; >= 500: 0 of 118; >= 1000: 0 of 99
+    cleared by class: SATSTAR_NEAR 1, VETTED_BUT_UNSUBTRACTED 1
+    new by class: 
+    cleared  ( 1253, 1130) VETTED_BUT_UNSUBTRACTED      422 ->       0
+    cleared  ( 4020, 1943) SATSTAR_NEAR                 289 ->       0
+    big craters: 31 -> 31; gone 0 (>= 200: 0), new 0 (>= 200: 0)
+
+wrote <scratch>/e2e9a/results/o045_compare_F480M.json
