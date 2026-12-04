@@ -5196,10 +5196,22 @@ def main(smoothing_scales={'f182m': 0.25, 'f187n':0.25, 'f212n':0.55,
                     type='float', default=MANUAL_DEFAULTS['manual_seed_round_bright_prom_min'],
                     help="Prominence floor of the bright-roundness i2d seeds (default 50).")
     parser.add_option("--manual-seed-round-bright-frac-min", dest="manual_seed_round_bright_frac_min",
-                    type='float', default=MANUAL_DEFAULTS['manual_seed_round_bright_frac_min'],
+                    type='string', action='callback', callback=band_option_callback,
+                    metavar='VALUE|BAND=VALUE,...',
+                    default=MANUAL_DEFAULTS['manual_seed_round_bright_frac_min'],
                     help="Floor of the unsubtracted fraction (3x3 peak of the detection image "
                          "over the 3x3 peak of the data co-add, both background-subtracted) of "
-                         "the bright-roundness i2d seeds (default 0.9).")
+                         "the bright-roundness i2d seeds (default 0.9).  A number applies to "
+                         "every band; BAND=VALUE pairs (F212N=0.7,F480M=0.9) set the bands they "
+                         "name and leave every other band at the default.")
+    parser.add_option("--manual-seed-round-bright-satstar-excl-px",
+                    dest="manual_seed_round_bright_satstar_excl_px",
+                    type='float', default=MANUAL_DEFAULTS['manual_seed_round_bright_satstar_excl_px'],
+                    help="Drop a bright-roundness i2d seed within this many pixels (of the "
+                         "detection co-add) of a replaced_saturated row of the band's own m6 "
+                         "vetted catalog (default 0 = off; recipe 3).  A run whose reference "
+                         "catalog is missing or has no replaced_saturated column gets no "
+                         "bright-roundness seed while this is on.")
     parser.add_option("--manual-seed-round-bright-width-min", dest="manual_seed_round_bright_width_min",
                     type='float', default=MANUAL_DEFAULTS['manual_seed_round_bright_width_min'],
                     help="Floor of the width across the short axis of a bright-roundness "
