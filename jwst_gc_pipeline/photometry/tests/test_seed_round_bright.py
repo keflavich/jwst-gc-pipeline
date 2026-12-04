@@ -25,7 +25,7 @@ from jwst_gc_pipeline.photometry import cataloging
 from jwst_gc_pipeline.photometry.band_option import band_mopt
 from jwst_gc_pipeline.photometry.cataloging import (_build_i2d_augmented_seed,
                                                    _minor_axis_sigma, _near_large_hole,
-                                                   _peak_fraction)
+                                                   _peak_fraction, _replaced_saturated_sky)
 from jwst_gc_pipeline.photometry.manual_defaults import MANUAL_DEFAULTS
 
 N = 140
@@ -133,13 +133,14 @@ def test_defaults_are_off():
     assert MANUAL_DEFAULTS['manual_seed_round_bright_prom_min'] == 50.0
     assert MANUAL_DEFAULTS['manual_seed_round_bright_frac_min'] == 0.9
     assert MANUAL_DEFAULTS['manual_seed_round_bright_width_min'] == 0.60
+    assert MANUAL_DEFAULTS['manual_seed_round_bright_satstar_excl_px'] == 0.0
 
 
 def test_options_are_wired_to_the_canonical_defaults():
     import inspect
     from jwst_gc_pipeline.photometry import crowdsource_catalogs_long as CL
     src = inspect.getsource(CL)
-    for name in ('max', 'snr_min', 'prom_min', 'frac_min', 'width_min'):
+    for name in ('max', 'snr_min', 'prom_min', 'frac_min', 'width_min', 'satstar_excl_px'):
         flag = '--manual-seed-round-bright-' + name.replace('_', '-')
         key = f'manual_seed_round_bright_{name}'
         assert f'"{flag}"' in src
@@ -151,7 +152,8 @@ def test_window_off_leaves_the_seed_table_unchanged(tmp_path):
     a, xy = _run(tmp_path / 'a')
     b, _ = _run(tmp_path / 'b', round_bright_max=0.0)
     assert 'seed_round_bright' not in a.colnames and 'seed_round_bright' not in b.colnames
-    assert 'RBSNRMIN' not in a.meta and 'RBSNRMIN' not in b.meta
+    for key in ('RBSNRMIN', 'RBFRACMN', 'RBSATEXC'):
+        assert key not in a.meta and key not in b.meta
     assert _row(xy, BRIGHT) is None
     assert a.colnames == b.colnames
     assert len(a) == len(b)
@@ -230,15 +232,17 @@ def test_pipeline_reads_the_floor_of_the_band_before_the_try():
                and getattr(c.func, 'id', None) == '_build_i2d_augmented_seed']
     kw = {k.arg: ast.unparse(k.value) for k in call.keywords}
     assert kw['round_bright_snr_min'] == '_rb_snr' and kw['round_bright_max'] == '_rb_max'
-    (read,) = [n for n in ast.walk(tree) if isinstance(n, ast.Assign)
-               and any(getattr(t, 'id', None) == '_rb_snr' for t in n.targets)]
-    assert ast.unparse(read.value.func) == 'band_mopt'
-    assert [ast.unparse(a) for a in read.value.args] == [
-        'opts_phase', "'manual_seed_round_bright_snr_min'", 'filt']
+    assert kw['round_bright_frac_min'] == '_rb_frac'
     (guard,) = [t for t in ast.walk(tree) if isinstance(t, ast.Try)
                 and 'i2d-augmented seed failed' in ast.unparse(t.handlers[0])]
     assert any(n is call for stmt in guard.body for n in ast.walk(stmt))
-    assert not any(n is read for stmt in guard.body for n in ast.walk(stmt))
+    for var, name in (('_rb_snr', 'snr_min'), ('_rb_frac', 'frac_min')):
+        (read,) = [n for n in ast.walk(tree) if isinstance(n, ast.Assign)
+                   and any(getattr(t, 'id', None) == var for t in n.targets)]
+        assert ast.unparse(read.value.func) == 'band_mopt'
+        assert [ast.unparse(a) for a in read.value.args] == [
+            'opts_phase', f"'manual_seed_round_bright_{name}'", 'filt']
+        assert not any(n is read for stmt in guard.body for n in ast.walk(stmt))
 
 
 def test_prominence_gate_rejects_the_knot(tmp_path):
@@ -258,6 +262,170 @@ def test_fraction_gate_rejects_the_residual_lobe(tmp_path):
     t, xy = _run(tmp_path / 'open', round_bright_max=1.5, round_bright_frac_min=0.0)
     i = _row(xy, LOBE)
     assert i is not None and bool(t['seed_round_bright'][i])
+
+
+def test_fraction_floor_is_the_value_of_the_band(tmp_path):
+    """``--manual-seed-round-bright-frac-min F182M=0,F212N=0.7`` gives each band its own floor
+    and a band that the option does not name the default 0.9.  The residual lobe (fraction
+    about 0.1) enters only at the floor of 0; the bright star (fraction 1) enters at every
+    floor; the seed table records the floor of its band."""
+    name = 'manual_seed_round_bright_frac_min'
+    opts = types.SimpleNamespace(**{name: 'F182M=0,F212N=0.7'})
+    seen = {}
+    for band in ('F182M', 'f212n', 'F480M'):
+        floor = band_mopt(opts, name, band)
+        t, xy = _run(tmp_path / band, round_bright_max=1.5, round_bright_frac_min=floor)
+        seen[band] = (floor, _row(xy, LOBE) is not None, _row(xy, BRIGHT) is not None,
+                      t.meta['RBFRACMN'])
+    assert seen == {'F182M': (0.0, True, True, 0.0), 'f212n': (0.7, False, True, 0.7),
+                    'F480M': (0.9, False, True, 0.9)}
+    # a plain number is the floor of every band, and the default is 0.9
+    for band in ('F182M', 'F480M'):
+        assert band_mopt(types.SimpleNamespace(**{name: '0.7'}), name, band) == 0.7
+        assert band_mopt(types.SimpleNamespace(), name, band) == 0.9
+
+
+def test_fraction_floor_option_takes_band_pairs_on_the_command_line():
+    """The command-line option stores a float for a plain number (as before) and a dict
+    for pairs, and stops the run on a malformed value."""
+    import optparse
+    from jwst_gc_pipeline.photometry import crowdsource_catalogs_long as CL
+    from jwst_gc_pipeline.photometry.band_option import band_option_callback
+    tree = ast.parse(inspect.getsource(CL))
+    (call,) = [c for c in ast.walk(tree) if isinstance(c, ast.Call)
+               and getattr(c.func, 'attr', None) == 'add_option' and c.args
+               and ast.literal_eval(c.args[0]) == '--manual-seed-round-bright-frac-min']
+    parser = optparse.OptionParser()
+    eval(compile(ast.fix_missing_locations(ast.Expression(call)), '<add_option>', 'eval'),
+         {'parser': parser, 'MANUAL_DEFAULTS': MANUAL_DEFAULTS,
+          'band_option_callback': band_option_callback})
+    dest = 'manual_seed_round_bright_frac_min'
+    assert getattr(parser.parse_args([])[0], dest) == 0.9
+    assert getattr(parser.parse_args(['--manual-seed-round-bright-frac-min=0.7'])[0], dest) == 0.7
+    assert getattr(parser.parse_args(['--manual-seed-round-bright-frac-min', 'F212N=0.7,F480M=0.9'])[0],
+                   dest) == {'f212n': 0.7, 'f480m': 0.9}
+    with pytest.raises(SystemExit):
+        parser.parse_args(['--manual-seed-round-bright-frac-min', '0.7,F480M=0.9'])
+
+
+# -- the satstar exclusion: a bright-window seed near a replaced_saturated row --------------
+
+def _satref(tmp_path, rows, column=True, masked=None):
+    """A reference catalog (as the band's own m6 vetted catalog) with one row per
+    (x, y, replaced_saturated) of ``rows``; ``column`` False leaves the column out and
+    ``masked`` lists the rows whose replaced_saturated entry is masked (written as ECSV,
+    since a FITS logical column does not keep a mask)."""
+    from astropy.table import MaskedColumn
+    os.makedirs(tmp_path, exist_ok=True)
+    xs, ys, rs = (np.array(v) for v in zip(*rows))
+    t = Table({'skycoord': _wcs().pixel_to_world(xs.astype(float), ys.astype(float)),
+               'flux': np.full(len(rows), 1e5)})
+    if column:
+        t['replaced_saturated'] = (MaskedColumn(rs.astype(bool), mask=np.isin(np.arange(len(rows)), masked))
+                                   if masked else rs.astype(bool))
+    path = os.path.join(str(tmp_path), 'ref_m6_vetted.' + ('ecsv' if masked else 'fits'))
+    t.write(path, overwrite=True)
+    return path
+
+
+def _excl(tmp_path, rows, px=3.0, **kw):
+    ref = _satref(tmp_path / 'ref', rows, **kw)
+    return _run(tmp_path / 'run', round_bright_max=1.5, round_bright_satstar_excl_px=px,
+                satstar_ref_path=ref)
+
+
+def test_satstar_exclusion_is_off_by_default(tmp_path):
+    """With a replaced-saturated row 2 px from the bright star and the exclusion at its
+    default 0, the star is a seed and the table has no RBSATEXC keyword."""
+    ref = _satref(tmp_path / 'ref', [(BRIGHT[0], BRIGHT[1] + 2, True)])
+    t, xy = _run(tmp_path / 'run', round_bright_max=1.5, satstar_ref_path=ref)
+    assert _row(xy, BRIGHT) is not None
+    assert 'RBSATEXC' not in t.meta
+
+
+def test_satstar_exclusion_drops_a_bright_seed_beside_a_replaced_saturated_row(tmp_path):
+    """3 px: the bright star 2 px from a replaced-saturated row is dropped; the stars of the
+    tight and loose windows keep their seeds although replaced-saturated rows sit 1-2 px
+    from them (the exclusion acts on the bright class only)."""
+    t, xy = _excl(tmp_path, [(BRIGHT[0], BRIGHT[1] + 2, True), (ROUND[0] + 1, ROUND[1], True),
+                             (LOOSE[0], LOOSE[1] - 2, True)])
+    assert _row(xy, BRIGHT) is None
+    assert _row(xy, ROUND) is not None and _row(xy, LOOSE) is not None
+    assert t.meta['RBSATEXC'] == 3.0
+    assert not np.any(t['seed_round_bright'])
+
+
+@pytest.mark.parametrize('rows, kept', [
+    ([(BRIGHT[0], BRIGHT[1] + 4.5, True)], True),       # beyond 3 px
+    ([(BRIGHT[0], BRIGHT[1] + 2, False)], True),        # near, but not replaced_saturated
+    ([(BRIGHT[0], BRIGHT[1] + 2, False), (BRIGHT[0] + 2.5, BRIGHT[1], True)], False),
+    ([(5.0, 130.0, True)], True),                        # replaced-saturated rows elsewhere only
+])
+def test_satstar_exclusion_radius_and_flag(tmp_path, rows, kept):
+    t, xy = _excl(tmp_path, rows)
+    i = _row(xy, BRIGHT)
+    assert (i is not None) == kept
+    if kept:
+        assert bool(t['seed_round_bright'][i])
+
+
+def test_satstar_exclusion_radius_is_in_pixels_of_the_detection_grid(tmp_path):
+    """A row 4.5 px (0.28") away: dropped at 5 px, kept at 4 px."""
+    rows = [(BRIGHT[0], BRIGHT[1] + 4.5, True)]
+    _, xy = _excl(tmp_path / 'five', rows, px=5.0)
+    assert _row(xy, BRIGHT) is None
+    _, xy = _excl(tmp_path / 'four', rows, px=4.0)
+    assert _row(xy, BRIGHT) is not None
+
+
+def test_satstar_exclusion_counts_a_masked_entry_as_false(tmp_path):
+    _, xy = _excl(tmp_path, [(BRIGHT[0], BRIGHT[1] + 2, True)], masked=[0])
+    assert _row(xy, BRIGHT) is not None
+
+
+@pytest.mark.parametrize('ref', ['none', 'missing', 'nocolumn'])
+def test_satstar_exclusion_without_a_usable_reference_drops_the_bright_class(tmp_path, ref):
+    """With the exclusion on, a reference that is not given, does not exist or has no
+    replaced_saturated column cannot be applied: no bright seed, the loose window as before."""
+    if ref == 'nocolumn':
+        path = _satref(tmp_path / 'ref', [(5.0, 130.0, True)], column=False)
+    else:
+        path = None if ref == 'none' else os.path.join(str(tmp_path), 'no_such_vetted.fits')
+    t, xy = _run(tmp_path / 'run', round_bright_max=1.5, round_bright_satstar_excl_px=3.0,
+                 satstar_ref_path=path)
+    assert _row(xy, BRIGHT) is None
+    assert not np.any(t['seed_round_bright'])
+    assert _row(xy, LOOSE) is not None and _row(xy, ROUND) is not None
+
+
+def test_replaced_saturated_sky(tmp_path):
+    assert _replaced_saturated_sky(None) == (None, 'no reference catalog')
+    sky, why = _replaced_saturated_sky(os.path.join(str(tmp_path), 'nope.fits'))
+    assert sky is None and 'missing' in why
+    path = _satref(tmp_path / 'a', [(10.0, 10.0, True), (20.0, 20.0, False), (30.0, 30.0, True)],
+                   masked=[2])
+    sky, why = _replaced_saturated_sky(path)
+    assert why is None and len(sky) == 1
+    x, y = _wcs().world_to_pixel(sky)
+    assert np.allclose([x[0], y[0]], [10.0, 10.0])
+    path = _satref(tmp_path / 'b', [(10.0, 10.0, False)])
+    sky, why = _replaced_saturated_sky(path)
+    assert why is None and len(sky) == 0
+    path = _satref(tmp_path / 'c', [(10.0, 10.0, True)], column=False)
+    sky, why = _replaced_saturated_sky(path)
+    assert sky is None and 'no replaced_saturated column' in why
+
+
+def test_pipeline_passes_the_own_band_m6_catalog_as_the_satstar_reference():
+    """At m7 the reference is the band's own m6 vetted catalog (the catalog of the
+    own-band seed); every other phase passes None (the bright window is off there)."""
+    tree = ast.parse(textwrap.dedent(inspect.getsource(cataloging.run_manual_pipeline)))
+    vals = sorted(ast.unparse(n.value) for n in ast.walk(tree) if isinstance(n, ast.Assign)
+                  and any(getattr(t, 'id', None) == '_satref' for t in n.targets))
+    assert vals == ['None', '_own[0]']
+    (own_seed,) = [c for c in ast.walk(tree) if isinstance(c, ast.Call)
+                   and getattr(c.func, 'id', None) == '_build_m7_band_seed']
+    assert ast.unparse(own_seed.args[1]) == '_own[0]'
 
 
 @pytest.mark.parametrize('data', ['none', 'missing', 'shape'])

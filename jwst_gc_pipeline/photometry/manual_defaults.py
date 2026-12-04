@@ -174,12 +174,19 @@ MANUAL_DEFAULTS = {
     # manual_seed_round_bright_frac_min AND width across the short axis >=
     # manual_seed_round_bright_width_min x the PSF standard deviation (a streak
     # or a single-pixel spike is thinner than a star; 0 = no cut).  No AUTO
-    # value.
+    # value.  The ERR S/N floor and the fraction floor take one number for
+    # every band or BAND=VALUE pairs (band_option); the values here are the
+    # defaults of a band that no pair names.
     'manual_seed_round_bright_max': 0.0,
     'manual_seed_round_bright_snr_min': 100.0,
     'manual_seed_round_bright_prom_min': 50.0,
     'manual_seed_round_bright_frac_min': 0.9,
     'manual_seed_round_bright_width_min': 0.60,
+    # opt-in (0 = off): a bright-window seed within this many pixels of the
+    # detection co-add of a replaced_saturated row of the band's own m6 vetted
+    # catalog is dropped (a satstar misfit and a companion of the saturated
+    # star leave the same residual).  Recipe value 3.
+    'manual_seed_round_bright_satstar_excl_px': 0.0,
     'manual_seed_sharp_lo': 0.4,
     'manual_seed_sharp_hi': 1.2,
     # -- per-pass prominence reject (ext-emission NIRCam; 0 = off)

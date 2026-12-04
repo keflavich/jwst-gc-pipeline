@@ -7635,6 +7635,27 @@ def _minor_axis_sigma(img, x, y, half=7, level=0.25):
     return out
 
 
+def _replaced_saturated_sky(path):
+    """``(SkyCoord, None)`` of the rows of catalog ``path`` whose
+    ``replaced_saturated`` is True (empty when there are none), or
+    ``(None, reason)`` when ``path`` is not given, does not exist, or has no
+    ``replaced_saturated`` column.  A masked entry counts as False."""
+    from astropy.coordinates import SkyCoord
+    if not path:
+        return None, 'no reference catalog'
+    if not os.path.exists(path):
+        return None, f'{os.path.basename(path)} is missing'
+    ref = Table.read(path)
+    if 'replaced_saturated' not in ref.colnames:
+        return None, f'{os.path.basename(path)} has no replaced_saturated column'
+    rs = np.asarray(np.ma.filled(ref['replaced_saturated'], False), dtype=bool)
+    ref = ref[rs]
+    if not len(ref):
+        return SkyCoord([], [], unit='deg'), None
+    sky = _L._resolve_seed_skycoords(ref)['skycoord']
+    return (sky if isinstance(sky, SkyCoord) else SkyCoord(sky)), None
+
+
 def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, *,
                               local_snr_min=5.0, roundlo=-0.5, roundhi=0.5,
                               sharplo=0.4, sharphi=1.2, bg_subtract_path=None,
@@ -7645,6 +7666,8 @@ def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, 
                               round_bright_max=0.0, round_bright_snr_min=100.0,
                               round_bright_prom_min=50.0, round_bright_frac_min=0.9,
                               round_bright_width_min=0.60,
+                              round_bright_satstar_excl_px=0.0,
+                              satstar_ref_path=None,
                               data_i2d_path=None,
                               label=''):
     """daofind on the merged i2d co-add, unioned with the previous vetted merged
@@ -7727,7 +7750,23 @@ def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, 
     (``--manual-seed-round-bright-snr-min F212N=30,F480M=100``; see
     :func:`band_option.parse_band_values`) and the caller passes this function
     the value of ``filtername``; the seed catalog records it as ``RBSNRMIN``
-    when the window is on.  A run without an ERR plane, without a
+    when the window is on.  The fraction floor takes a value per band in the
+    same way (``F212N=0.7,F480M=0.9``) and is recorded as ``RBFRACMN``.
+
+    ``round_bright_satstar_excl_px`` > 0 (opt-in; default 0 = off) drops a
+    bright-window detection within that many pixels of this grid of a row of
+    ``satstar_ref_path`` (the band's own m6 vetted catalog at m7) whose
+    ``replaced_saturated`` is True.  Beside a saturated star the satstar fit
+    fixes the host flux, and a misfit of its core leaves a residual peak that
+    passes the bright gates like a companion would: on o105 F212N the
+    fraction floor 0.7 added two rows 2.4-2.5 px from replaced-saturated
+    hosts at 52-65 % of the host flux, which the tile test cannot tell from
+    real companions.  The distance is measured on the sky and divided by the
+    pixel scale of the detection co-add.  The loose and tight windows are not
+    affected.  With the exclusion on, a reference that is missing or has no
+    ``replaced_saturated`` column cannot be applied, so the bright class is
+    dropped (as for a missing ERR plane); the value is recorded as
+    ``RBSATEXC``.  A run without an ERR plane, without a
     ``data_i2d_path`` that exists, or with a data co-add of another shape gets
     no bright detection (a gate cannot be applied, so the class is dropped).
     Admitted detections carry ``seed_round_bright`` = True in the seed catalog,
@@ -7928,6 +7967,32 @@ def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, 
             snr_basis = 'no ERR -> no S/N cut'
     else:
         snr_basis = '(none)'
+    if _bright and float(round_bright_satstar_excl_px) > 0 and len(det):
+        # beside a replaced-saturated star a satstar misfit and a companion leave
+        # the same residual peak, so the bright class keeps neither
+        _b = np.asarray(det['seed_round_bright'], dtype=bool)
+        if np.any(_b):
+            _ref, _why = _replaced_saturated_sky(satstar_ref_path)
+            drop = np.zeros(len(det), dtype=bool)
+            if _ref is None:
+                drop = _b
+                print(f"[{label}] i2d daofind bright roundness: satstar exclusion "
+                      f"{float(round_bright_satstar_excl_px):g} px cannot be applied ({_why}), "
+                      f"{int(_b.sum())} detection(s) dropped", flush=True)
+            else:
+                if len(_ref):
+                    xb, yb = _L._best_available_xy(det[_b])
+                    bsky = ww_i2d.pixel_to_world(np.asarray(xb, dtype=float),
+                                                 np.asarray(yb, dtype=float))
+                    _, sep, _ = bsky.match_to_catalog_sky(_ref)
+                    drop[np.where(_b)[0]] = (sep.arcsec
+                                             <= float(round_bright_satstar_excl_px) * pixscale_as)
+                print(f"[{label}] i2d daofind bright roundness: {int(_b.sum())} detection(s), "
+                      f"{int(drop.sum())} dropped within "
+                      f"{float(round_bright_satstar_excl_px):g} px of the {len(_ref)} "
+                      f"replaced_saturated row(s) of {os.path.basename(satstar_ref_path)}",
+                      flush=True)
+            det = det[~drop]
     print(f"[{label}] i2d daofind: {n_raw} -> {len(det)} after {snr_basis}",
           flush=True)
 
@@ -8034,8 +8099,12 @@ def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, 
     # (annotate_independent_detection matches them back at this radius)
     out.meta['DEDUPMAS'] = float(match_as * 1e3)
     if _bright:
-        # the ERR S/N floor of this band, only with the window on (see seed_round_bright)
+        # the ERR S/N and fraction floors of this band, only with the window on
+        # (see seed_round_bright)
         out.meta['RBSNRMIN'] = float(round_bright_snr_min)
+        out.meta['RBFRACMN'] = float(round_bright_frac_min)
+        if float(round_bright_satstar_excl_px) > 0:
+            out.meta['RBSATEXC'] = float(round_bright_satstar_excl_px)
     # keyed by (filter, module), not by shard -- see write_table_atomic
     write_table_atomic(out, outpath)
     print(f"[{label}] i2d-augmented seed: {len(prev_sky)} prev + {n_new} new i2d "
@@ -12764,6 +12833,9 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
                 vetted_prev = None
                 det_i2d = None
                 bg_sub = None
+                # the catalog whose replaced_saturated rows the bright window's
+                # satstar exclusion keeps away from (m7: the band's own m6 vetted)
+                _satref = None
                 if phase == 'm3':
                     vetted_prev = _merged_path('m2', module, filt, False).replace('.fits', f'{_vtok}_vetted.fits')
                     det_i2d = _data_i2d_path(module, filt)          # raw i2d
@@ -12811,6 +12883,7 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
                                 label=f'{phase}:{filt}')
                             det_i2d = resid_i2d_for_next.get((module, filt))  # m6 residual
                             bg_sub = bg_for_next.get((module, filt))          # minus m6 bg
+                            _satref = _own[0]
                         else:
                             print(f"manual [m7]: no m6 vetted {filt} catalog for "
                                   f"the own-band seed; cross-band seed only", flush=True)
@@ -12821,12 +12894,15 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
                     # previous phase's vetted catalog, or m7's band seed
                     _aug_base = prev_seed if phase == 'm7' else vetted_prev
                     # the bright window is for the final seed only; its ERR S/N
-                    # floor is the value of this band (read before the try: a bad
-                    # value must stop the run, not be swallowed by the except)
+                    # and fraction floors are the values of this band (read before
+                    # the try: a bad value must stop the run, not be swallowed by
+                    # the except)
                     _rb_max = (float(mopt(opts_phase, 'manual_seed_round_bright_max'))
                                if phase == 'm7' else 0.0)
                     _rb_snr = band_mopt(opts_phase, 'manual_seed_round_bright_snr_min', filt,
                                         label=f'{phase}:{filt}' if _rb_max > 0 else None)
+                    _rb_frac = band_mopt(opts_phase, 'manual_seed_round_bright_frac_min', filt,
+                                         label=f'{phase}:{filt}' if _rb_max > 0 else None)
                     try:
                         _sround = float(mopt(opts_phase, 'manual_seed_round_max'))
                         prev_seed = _build_i2d_augmented_seed(
@@ -12838,8 +12914,10 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
                             round_bright_max=_rb_max,
                             round_bright_snr_min=_rb_snr,
                             round_bright_prom_min=float(mopt(opts_phase, 'manual_seed_round_bright_prom_min')),
-                            round_bright_frac_min=float(mopt(opts_phase, 'manual_seed_round_bright_frac_min')),
+                            round_bright_frac_min=_rb_frac,
                             round_bright_width_min=float(mopt(opts_phase, 'manual_seed_round_bright_width_min')),
+                            round_bright_satstar_excl_px=float(mopt(opts_phase, 'manual_seed_round_bright_satstar_excl_px')),
+                            satstar_ref_path=_satref,
                             data_i2d_path=_data_i2d_path(module, filt),
                             sharplo=float(mopt(opts_phase, 'manual_seed_sharp_lo')),
                             sharphi=float(mopt(opts_phase, 'manual_seed_sharp_hi')),

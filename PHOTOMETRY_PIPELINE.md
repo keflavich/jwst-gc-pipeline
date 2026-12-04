@@ -219,9 +219,22 @@ differs between the bands: of the Brick candidates that pass the other tests,
 option takes a value per band: `--manual-seed-round-bright-snr-min F212N=30,F480M=100`
 (a plain number applies to every band, and a band that no pair names keeps 100).  A
 run without an ERR plane, or without the data co-add at the same grid, gets no such
-seed.  The seed catalog gains a `seed_round_bright` column and an `RBSNRMIN` keyword
-(the floor that the table's band used) when the window is on; with it off the
-catalog is unchanged.  Measurements: `docs/evidence/bright_seed_roundness/README.md`.
+seed.  The fraction floor takes a value per band in the same way
+(`--manual-seed-round-bright-frac-min F212N=0.7,F480M=0.9`; a plain number applies to
+every band, and a band that no pair names keeps 0.9).  At 0.7 the window also admits
+the fainter member of a pair 2–3 px apart whose brighter member the previous catalog
+fitted alone: on the o105 F212N tile that added 20 merged seeds and 14 vetted rows,
+and 0 F480M seeds.  Two of those 14 rows sit 2.4–2.5 px from replaced-saturated
+hosts, where a misfit of the satstar core leaves the same residual peak as a
+companion.  `--manual-seed-round-bright-satstar-excl-px N` (opt-in, default 0 = off;
+recipe 3) drops a bright-window seed within N pixels of the detection co-add of a
+`replaced_saturated` row of the band's own m6 vetted catalog; the tight and loose
+windows are not affected.  With it on, a run whose reference catalog is missing or
+has no `replaced_saturated` column gets no bright-window seed.  The seed catalog
+gains a `seed_round_bright` column and the keywords `RBSNRMIN` and `RBFRACMN` (the
+floors that the table's band used) when the window is on, plus `RBSATEXC` when the
+exclusion is on; with the window off the catalog is unchanged.  Measurements:
+`docs/evidence/bright_seed_roundness/README.md`.
 
 ### The fit (identical every phase)
 
@@ -448,8 +461,9 @@ still run after m6.
 | `--manual-seed-round-bright-max` | 0.0 (off, m7 seed only; no AUTO) | 0 | 0 | 0 |
 | `--manual-seed-round-bright-snr-min` (one number for every band or `BAND=VALUE` pairs such as `F212N=30,F480M=100`; a band that no pair names keeps 100) | 100 | 100 | 100 | 100 |
 | `--manual-seed-round-bright-prom-min` | 50 | 50 | 50 | 50 |
-| `--manual-seed-round-bright-frac-min` | 0.9 | 0.9 | 0.9 | 0.9 |
+| `--manual-seed-round-bright-frac-min` (one number for every band or `BAND=VALUE` pairs such as `F212N=0.7,F480M=0.9`; a band that no pair names keeps 0.9) | 0.9 | 0.9 | 0.9 | 0.9 |
 | `--manual-seed-round-bright-width-min` | 0.60 | 0.60 | 0.60 | 0.60 |
+| `--manual-seed-round-bright-satstar-excl-px` (0 = off; recipe 3) | 0 | 0 | 0 | 0 |
 | `--manual-seed-sharp-lo` / `-hi` | 0.4 / 1.2 | 0.4 / 1.2 | | |
 | `--manual-struct-noise-x` (`struct_x`) | 0.0 | 0.0 (off) | **1.0** (auto) | **5.0** m12–m4, **3.0** m5–m6 |
 | `--manual-struct-noise-y` (`struct_y`) | 0.0 | 0.0 (off) | **2.0** (auto) | **8.0** all phases |
