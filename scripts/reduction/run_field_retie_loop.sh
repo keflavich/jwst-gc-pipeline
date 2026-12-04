@@ -311,16 +311,32 @@ print(m2_correction_floor('${TARGET:-}', env={})[0])" 2>/dev/null || echo 0)
 # alignment_config.offsets_table_path is the single source of truth, and it is
 # what cataloging's own _astrom_offsets_channel delegates to.  OFFSETS_TBL
 # overrides it for a field that uses some third table.
-# INSTRUMENT (optional: nircam / miri / niriss) selects an instrument-scoped
-# alignment_config entry.  Set INSTRUMENT=miri for a MIRI parallel that shares
-# its observation number with a NIRCam prime: brick MIRI is 2221 o002, whose
-# unscoped entry is the cloudc NIRCam locked table, while its MIRI corrections
-# go to _consensus.csv.  Unset keeps the unscoped answer.
+# INSTRUMENT (nircam / miri / niriss) selects an instrument-scoped
+# alignment_config entry: a MIRI parallel that shares its observation number
+# with a NIRCam prime writes its corrections elsewhere -- brick MIRI is 2221
+# o002, whose unscoped entry is the cloudc NIRCam locked table, while m2 writes
+# its MIRI corrections to _consensus.csv.  Unset, it is read per band from
+# FILTERS (MIRI bands ask as miri, the rest get the unscoped answer, as
+# before).  If the bands then name different tables the loop refuses: it
+# watches one table, and would miss every correction written to the other.
 CONSENSUS_TBL="${OFFSETS_TBL:-}"
 if [ -z "$CONSENSUS_TBL" ]; then
     CONSENSUS_TBL=$(PYTHONPATH="${PIPE_ROOT:-}:${PYTHONPATH:-}" python -c "
-from jwst_gc_pipeline.reduction.alignment_config import offsets_table_path
-print(offsets_table_path('$BASE', '$PROPOSAL', '$FIELD', instrument=('${INSTRUMENT:-}' or None)))" 2>/dev/null)
+from jwst_gc_pipeline.reduction.alignment_config import (
+    instrument_for_filter, offsets_table_path)
+insts = ({'${INSTRUMENT:-}'} if '${INSTRUMENT:-}'
+         else {instrument_for_filter(f) for f in '$FILTERS'.split()})
+paths = {offsets_table_path('$BASE', '$PROPOSAL', '$FIELD', instrument=i)
+         for i in insts}
+print('MIXED ' + ' '.join(sorted(str(p) for p in paths)) if len(paths) > 1
+      else (paths.pop() or ''))" 2>/dev/null)
+fi
+if [ "${CONSENSUS_TBL%% *}" = "MIXED" ]; then
+    echo "REFUSING: FILTERS=\"$FILTERS\" spans instruments whose corrections go to"
+    echo "  different offsets tables:${CONSENSUS_TBL#MIXED}"
+    echo "  One loop watches one table.  Run one loop per instrument (FILTERS of"
+    echo "  one instrument), or set INSTRUMENT / OFFSETS_TBL explicitly."
+    exit 1
 fi
 if [ -z "$CONSENSUS_TBL" ]; then
     echo "REFUSING: alignment_config declares no table-driven correction channel for"

@@ -76,6 +76,7 @@ explicitly.  Locked tables carry only the total, so the split is *derived* (see
 """
 
 import os
+import re
 from dataclasses import dataclass, field as _dc_field
 from typing import Dict, Optional, Tuple
 
@@ -90,6 +91,7 @@ __all__ = [
     'TABLE_DRIVEN_INSTRUMENTS', 'instrument_has_table_channel',
     'InheritedBulk', 'inherited_bulk', 'roll_blocked_by_locked_table',
     'KNOWN_INSTRUMENTS', 'canonical_instrument', 'instrument_from_frame_name',
+    'instrument_for_filter',
 ]
 
 #: Wildcard for a ``recorded_bulk`` key component (matches any visit / filter).
@@ -370,6 +372,11 @@ ALIGNMENT_CONFIG = (
                'in that module-locked table, so before this entry '
                '_shift_from_locked raised "module-locked offset match=0" for '
                'every MIRI frame (since #832; issue #1415).\n\n'
+               'Unlike the old constant (keyed on regionname == "brick"), this '
+               'entry applies to 2221 o002 MIRI frames under ANY basepath. '
+               'That is the intended scope: a 2026-12-03 sweep of every tree '
+               'found 2221 o002 MIRI only under brick (/blue and /orange); '
+               'cloudc\'s MIRI is 2221 o001.\n\n'
                'Values are the full fix_alignment shift from _cal, in the '
                'coordinate convention (adjust_wcs delta_ra; on-sky RA term is '
                'x cos(dec) = 0.8769).  Measured 2026-12-03 on the pairwise-'
@@ -1127,6 +1134,18 @@ def instrument_from_frame_name(fn) -> Optional[str]:
     return None
 
 
+def instrument_for_filter(filtername) -> Optional[str]:
+    """``'miri'`` for a MIRI imaging filter name, else ``None``.
+
+    MIRI bands start at F560W and NIRCam's longest is F480M, so a pivot of
+    >= 5 um in the name is MIRI.  Every other name returns ``None`` rather
+    than ``'nircam'``: NIRISS shares NIRCam's filter names, so a filter alone
+    cannot say which of the two it is, and ``None`` keeps the unscoped answer.
+    """
+    m = re.match(r'^F(\d{3,4})', str(filtername or '').strip().upper())
+    return 'miri' if m and int(m.group(1)) >= 500 else None
+
+
 def _most_specific(candidates) -> Optional[FieldAlignment]:
     exact = [c for c in candidates if c.fields is not None]
     if exact:
@@ -1287,13 +1306,16 @@ def offsets_channel(proposal_id, field, instrument=None):
     return CHANNEL_NONE
 
 
-def roll_blocked_by_locked_table(proposal_id, field) -> bool:
+def roll_blocked_by_locked_table(proposal_id, field, instrument=None) -> bool:
     """True when this field's roll correction waits on a locked-table rebuild.
 
     See :attr:`FieldAlignment.roll_ready`.  A field with no entry, a
     consensus-channel field and a recorded-bulk field are never blocked.
+    ``instrument`` scopes the lookup (:func:`resolve`): a MIRI parallel is
+    judged by its own entry, not by the NIRCam prime's locked table.
     """
-    cfg = resolve(str(proposal_id), str(field) if field is not None else None)
+    cfg = resolve(str(proposal_id), str(field) if field is not None else None,
+                  instrument=instrument)
     return cfg is not None and cfg.source == TABLE_LOCKED and not cfg.roll_ready
 
 
@@ -1327,11 +1349,14 @@ def empty_filter_allowed(proposal_id, field, filt):
 
     Matching is exact on the ``'<field>:<FILTER>'`` pair, case-insensitive on
     the filter: no wildcard, and no inheritance from another observation or
-    filter of the same program.
+    filter of the same program.  The instrument is read from ``filt``
+    (:func:`instrument_for_filter`), so a MIRI band is judged by a
+    MIRI-scoped entry where one exists.
     """
     if field is None or filt is None:
         return False
-    cfg = resolve(str(proposal_id), str(field))
+    cfg = resolve(str(proposal_id), str(field),
+                  instrument=instrument_for_filter(filt))
     if cfg is None:
         return False
     return f'{field}:{str(filt).upper()}' in cfg.empty_filters

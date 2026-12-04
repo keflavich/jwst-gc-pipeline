@@ -530,9 +530,13 @@ def ensure_roll_correction(fn, verbose=True):
     locked_unready = False
     if not hdr.get(MARKER) and target not in (None, 0.0) and program and observation:
         from jwst_gc_pipeline.mast_names import proposal_id_from_program
-        from jwst_gc_pipeline.reduction.alignment_config import roll_blocked_by_locked_table
-        locked_unready = roll_blocked_by_locked_table(proposal_id_from_program(program),
-                                                      f"{int(observation):03d}")
+        from jwst_gc_pipeline.reduction.alignment_config import (
+            canonical_instrument, roll_blocked_by_locked_table)
+        # INSTRUME scopes the lookup: a MIRI parallel sharing its observation
+        # number with a NIRCam prime (2221 o002) has its own entry.
+        locked_unready = roll_blocked_by_locked_table(
+            proposal_id_from_program(program), f"{int(observation):03d}",
+            instrument=canonical_instrument(hdr0.get('INSTRUME')))
     verdict, delta, why = roll_apply_plan(hdr, target, locked_unready, fn)
 
     if verdict == ROLL_SKIP_NO_ROW:

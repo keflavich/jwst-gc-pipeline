@@ -700,10 +700,12 @@ def reproject_supersession(path, banddir):
     if prop is None:
         return False, f'cannot read a pointing out of {base!r}', None
     try:
-        from jwst_gc_pipeline.reduction.alignment_config import resolve
+        from jwst_gc_pipeline.reduction.alignment_config import (
+            instrument_from_frame_name, resolve)
     except ImportError as ex:
         return False, f'alignment_config unavailable ({ex})', None
-    cfg = resolve(prop, obs)
+    # the mosaic name's instrument token (``_miri_``) scopes the lookup
+    cfg = resolve(prop, obs, instrument=instrument_from_frame_name(base))
     if cfg is None:
         return False, (f'{pointing} is NOT in ALIGNMENT_CONFIG -- untied '
                        f'frames, so this reproject is the only tie'), None

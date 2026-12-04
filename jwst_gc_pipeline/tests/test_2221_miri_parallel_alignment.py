@@ -170,3 +170,52 @@ def test_instruments_scope_is_validated(bad):
         AC.FieldAlignment(proposal="9999", fields=("001",),
                           reference_frame=AC.VIRAC2, source=AC.RECORDED_BULK,
                           instruments=bad)
+
+
+@pytest.mark.parametrize("filt,want", [
+    ("F2550W", "miri"), ("f770w", "miri"), ("F560W", "miri"), ("F1130W", "miri"),
+    ("F480M", None), ("F212N", None), ("F150W2", None), ("F090W", None),
+    ("", None), (None, None), ("CLEAR", None),
+])
+def test_instrument_for_filter(filt, want):
+    assert AC.instrument_for_filter(filt) == want
+
+
+# ---------------------------------------------------------------------------
+# Helpers MIRI frames also reach (code review of #1416)
+# ---------------------------------------------------------------------------
+
+def test_roll_block_is_judged_by_the_miri_entry():
+    """The NIRCam locked entry is not roll_ready; the MIRI RECORDED_BULK entry
+    is never blocked."""
+    nircam = AC.resolve("2221", "002")
+    assert AC.roll_blocked_by_locked_table("2221", "002") == (not nircam.roll_ready)
+    assert AC.roll_blocked_by_locked_table("2221", "002", instrument="miri") is False
+
+
+def test_empty_filter_lookup_reads_the_instrument_from_the_filter(monkeypatch):
+    seen = []
+    real = AC.resolve
+
+    def spy(proposal_id, field, instrument=None):
+        seen.append(instrument)
+        return real(proposal_id, field, instrument=instrument)
+
+    monkeypatch.setattr(AC, "resolve", spy)
+    AC.empty_filter_allowed("2221", "002", "F2550W")
+    AC.empty_filter_allowed("2221", "002", "F212N")
+    assert seen == ["miri", None]
+
+
+def test_only_2221_o002_changes_table_when_asked_as_miri():
+    """The retie loop asks each MIRI band as MIRI; for every other entry that
+    must name the same table as the unscoped call, or a mixed FILTERS list
+    would be refused where it used to run."""
+    differ = set()
+    for cfg in AC.ALIGNMENT_CONFIG:
+        for field in (cfg.fields or ("001",)):
+            if (AC.offsets_table_path("/x", cfg.proposal, field)
+                    != AC.offsets_table_path("/x", cfg.proposal, field,
+                                             instrument="miri")):
+                differ.add((cfg.proposal, field))
+    assert differ == {("2221", "002")}

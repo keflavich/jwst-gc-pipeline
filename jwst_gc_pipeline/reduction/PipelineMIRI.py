@@ -889,8 +889,10 @@ def fix_alignment(fn, proposal_id=None, regionname='brick', field=None, basepath
     # codebase already uses (`unified_alignment._shift_from_recorded_bulk`): the
     # hand-measured constant is the STARTING bulk and the checkpoint's tie is
     # the residual measured ON TOP of an already-shifted frame.  Replacing it
-    # would silently drop w51's 0.2" and brick 002/001's (-1.01, 4.12)" the
-    # moment their tables gained any MIRI row.
+    # would silently drop w51's 0.2" the moment its table gained any MIRI
+    # row.  (Brick 002/001's (-1.01, 4.12)" is no longer a constant here: since
+    # 2026-12-03 it is inside the 2221 o002 MIRI entry's recorded bulk, so
+    # restoring it in _PER_VISIT_SHIFT would apply it twice.)
     # An inherited bulk is resolved against the roll the frame carries
     # (resolve_shift subtracts that translation, #1402), so roll BEFORE the
     # shift, as the NIRCam reducer does.  Rolling afterwards would move the

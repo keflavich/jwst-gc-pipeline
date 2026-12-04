@@ -133,8 +133,12 @@ def main(argv=None):
 
     basepath = args.basepath or f'/orange/adamginsburg/jwst/{args.target}'
     filt = args.filtername.upper()
-    cfg = ac.resolve(args.proposal, args.field)
-    state = bulk_tie_state(args.proposal, args.field)
+    # The filter scopes the lookup: brick MIRI F2550W (2221 o002) has its own
+    # MIRI entry, while the unscoped one is the cloudc NIRCam locked table.
+    # recorded_bulk_mas below reads the same entry from each frame name.
+    instrument = ac.instrument_for_filter(filt)
+    cfg = ac.resolve(args.proposal, args.field, instrument=instrument)
+    state = bulk_tie_state(args.proposal, args.field, instrument=instrument)
 
     refcat = args.refcat
     if refcat is None:
