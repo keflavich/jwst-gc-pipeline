@@ -1090,14 +1090,16 @@ class TestSingleExposureReplaceGuard:
     row measured in >= 3 exposures (>= 2 besides the satstar's own).
 
     Fixture geometry from gc-treasury 10678 o045 F212N (leftover at render
-    pixel 2612,2415): a one-exposure satstar of flux_fit 11370 paired with a
+    pixel 2612,2415): a one-exposure satstar of flux_fit 11366 paired with a
     real star's row at 0.066" (between the 0.05" tight radius and the 0.108"
     second-pass radius), the row carrying 0.155 of the satstar's flux.  The
-    fixture's row has nmatch 3, the least the guard protects."""
+    fixture's row has nmatch 3, the least the guard protects.  The guard acts
+    after the faint-replacement guard (and, where it is installed, the
+    snowball veto), on the pairs that would still overwrite their row."""
 
     FWHM = 0.072        # arcsec, F212N
     SEP = 0.066         # arcsec, o045 satstar-to-row separation
-    SATFLUX = 11370.0
+    SATFLUX = 11366.0
     RATIO = 0.155       # row flux / satstar flux in o045
 
     @pytest.fixture(autouse=True)
@@ -1107,9 +1109,11 @@ class TestSingleExposureReplaceGuard:
             monkeypatch.delenv(v, raising=False)
 
     def _setup(self, monkeypatch, tmp_path, sep_arcsec=None, sat_nframes=1,
-               nmatch=3, with_nframes=True, with_nmatch=True):
-        """One satstar and one daophot row ``sep_arcsec`` east of it."""
+               nmatch=3, with_nframes=True, with_nmatch=True, ratio=None):
+        """One satstar and one daophot row ``sep_arcsec`` east of it, the row
+        carrying ``ratio`` x the satstar's flux."""
         sep_arcsec = self.SEP if sep_arcsec is None else sep_arcsec
+        ratio = self.RATIO if ratio is None else ratio
         ra0, dec0 = 266.5, -28.7
         cols = {
             'skycoord_fit': SkyCoord([ra0] * u.deg, [dec0] * u.deg),
@@ -1135,7 +1139,7 @@ class TestSingleExposureReplaceGuard:
             overwrite=True)
         nbr = SkyCoord(ra0 * u.deg, dec0 * u.deg).spherical_offsets_by(
             sep_arcsec * u.arcsec, 0 * u.arcsec)
-        rowflux = self.RATIO * self.SATFLUX
+        rowflux = ratio * self.SATFLUX
         cols = {
             'skycoord': SkyCoord([nbr.ra.deg] * u.deg, [nbr.dec.deg] * u.deg),
             'flux': [rowflux], 'dflux': [5.0],
@@ -1212,6 +1216,23 @@ class TestSingleExposureReplaceGuard:
         assert len(cat) == 1
         assert bool(cat['replaced_saturated'][0])
         assert cat['flux'][0] == self.SATFLUX
+
+    def test_on_leaves_a_faint_guarded_pair_to_the_faint_guard(
+            self, monkeypatch, tmp_path, capsys):
+        """A satstar fainter than 0.8 x the row it would overwrite is held
+        back by the faint-replacement guard, which also keeps it off the add
+        list.  The single-exposure guard runs after it, so it neither counts
+        that pair nor appends the satstar."""
+        monkeypatch.setenv('SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD', '1')
+        cat, rowflux = self._setup(monkeypatch, tmp_path, ratio=2.0)
+        self._run(monkeypatch, tmp_path, cat)
+        out = capsys.readouterr().out
+        assert 'faint-replacement guard kept the daophot flux for 1/1' in out
+        assert ('single-exposure guard (SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD) '
+                'kept 0 of 0 second-pass daophot row(s) in f212n') in out
+        assert len(cat) == 1
+        assert not bool(cat['replaced_saturated'][0])
+        assert abs(cat['flux'][0] - rowflux) < 1e-6
 
     @pytest.mark.parametrize('missing', ['nframes', 'nmatch'])
     def test_on_without_the_count_columns_replaces_and_says_so(

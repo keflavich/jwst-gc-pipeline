@@ -5280,6 +5280,9 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
     satstar_coords = satstar_coords[satfinite]
 
     valid_cat_inds = np.where(catfinite)[0]
+    # satstar indices paired by the mutual-nearest second pass (the
+    # single-exposure guard below acts on these pairs only)
+    _second_pass_sat = np.array([], dtype=int)
     if len(valid_cat_inds) > 0 and len(satstar_cat) > 0:
         idx_cat_sub, idx_sat, sep, _ = satstar_coords.search_around_sky(cat_coords[catfinite], radius)
         idx_cat = valid_cat_inds[idx_cat_sub]
@@ -5314,49 +5317,13 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
                 if mutual and valid_cat_inds[ci] not in _already:
                     _newc.append(valid_cat_inds[ci])
                     _news.append(si)
-            # SINGLE-EXPOSURE GUARD (opt-in, SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD):
-            # a satstar fitted in one exposure only that pairs here with a
-            # daophot row measured in >= 3 exposures is more likely a snowball
-            # or a one-exposure event next to a real star than that star's
-            # clipped row.  gc-treasury 10678 o045 F212N: a one-exposure satstar
-            # (flux_fit 11370, landing nrca1 exposure 1) paired at 0.066" with
-            # a star of daophot flux ~1790 measured in three other exposures
-            # (nmatch 4), so the star's row took the satstar's flux and the
-            # render left a leftover at the star.  With the switch on the row
-            # keeps its own photometry and the satstar is appended as its own
-            # row.  Second pass only: the tight-radius pairs above are not
-            # touched.
-            if _single_exposure_replace_guard():
-                _snf = (satstar_cat['n_frames_fit']
-                        if 'n_frames_fit' in satstar_cat.colnames else None)
-                _nmc = cat['nmatch'] if 'nmatch' in cat.colnames else None
-                if _snf is None or _nmc is None:
-                    _lack = [n for n, c in (('satstar n_frames_fit', _snf),
-                                            ('catalog nmatch', _nmc))
-                             if c is None]
-                    print(f"replace_saturated: single-exposure guard "
-                          f"(SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD) is on but "
-                          f"{filtername} has no {' or '.join(_lack)} column; "
-                          f"no second-pass pair is guarded", flush=True)
-                else:
-                    _sev = _single_exposure_replace_veto(
-                        np.ma.asarray(_snf)[np.array(_news, dtype=int)],
-                        np.ma.asarray(_nmc)[np.array(_newc, dtype=int)])
-                    print(f"replace_saturated: single-exposure guard "
-                          f"(SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD) kept "
-                          f"{int(np.sum(_sev))} of {len(_newc)} second-pass "
-                          f"daophot row(s) in {filtername} (satstar "
-                          f"n_frames_fit 1, row nmatch >= "
-                          f"{_SINGLE_EXPOSURE_GUARD_NMATCH_MIN}); those "
-                          f"satstars are appended", flush=True)
-                    _newc = [c for c, v in zip(_newc, _sev) if not v]
-                    _news = [x for x, v in zip(_news, _sev) if not v]
             if _newc:
                 print(f"replace_saturated: mutual-nearest second pass matched "
                       f"{len(_newc)} satstar(s) at {radius} < sep < {_wide} "
                       f"(clipped-daophot rows recovered)", flush=True)
                 idx_cat = np.concatenate([idx_cat, np.array(_newc, dtype=int)])
                 idx_sat = np.concatenate([idx_sat, np.array(_news, dtype=int)])
+                _second_pass_sat = np.array(_news, dtype=int)
     else:
         idx_cat = np.array([], dtype=int)
         idx_sat = np.array([], dtype=int)
@@ -5411,6 +5378,47 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
             _vetoed_cat = idx_cat[_fainter]
             idx_cat = idx_cat[~_fainter]
             idx_sat = idx_sat[~_fainter]
+
+    # SINGLE-EXPOSURE GUARD (opt-in, SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD):
+    # a satstar fitted in one exposure only that the mutual-nearest second
+    # pass paired with a daophot row measured in >= 3 exposures is more likely
+    # a snowball or another one-exposure event beside a real star than that
+    # star's clipped row.  gc-treasury 10678 o045 F212N: a one-exposure
+    # satstar (flux_fit 11366, landing nrca1 exposure 1) paired at 0.066" with
+    # a star of daophot flux 1765 measured in three other exposures (nmatch
+    # 4), so the star's row took the satstar's flux and the render left the
+    # star unsubtracted.  With the switch on such a pair is not written: the
+    # row keeps its own photometry and the satstar is appended as its own
+    # row.  The guard runs after the faint-replacement guard and every other
+    # veto above, so it counts only pairs that would overwrite their row, and
+    # a faint-guarded satstar stays out of the add list.  Tight-radius pairs
+    # are not touched.
+    if _single_exposure_replace_guard():
+        _sp = np.isin(idx_sat, _second_pass_sat)
+        _snf = (satstar_cat['n_frames_fit']
+                if 'n_frames_fit' in satstar_cat.colnames else None)
+        _nmc = cat['nmatch'] if 'nmatch' in cat.colnames else None
+        if _snf is None or _nmc is None:
+            _lack = [n for n, c in (('satstar n_frames_fit', _snf),
+                                    ('catalog nmatch', _nmc)) if c is None]
+            print(f"replace_saturated: single-exposure guard "
+                  f"(SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD) is on but "
+                  f"{filtername} has no {' or '.join(_lack)} column; no "
+                  f"second-pass pair is guarded", flush=True)
+        else:
+            _sev = np.zeros(len(idx_sat), dtype=bool)
+            if _sp.any():
+                _sev[_sp] = _single_exposure_replace_veto(
+                    np.ma.asarray(_snf)[idx_sat[_sp]],
+                    np.ma.asarray(_nmc)[idx_cat[_sp]])
+            print(f"replace_saturated: single-exposure guard "
+                  f"(SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD) kept "
+                  f"{int(_sev.sum())} of {int(_sp.sum())} second-pass "
+                  f"daophot row(s) in {filtername} (satstar n_frames_fit 1, "
+                  f"row nmatch >= {_SINGLE_EXPOSURE_GUARD_NMATCH_MIN}); those "
+                  f"satstars are appended", flush=True)
+            idx_cat = idx_cat[~_sev]
+            idx_sat = idx_sat[~_sev]
 
     # rows that lost their satstar to a nearer row whose replacement goes
     # ahead: duplicates of that row, removed after every index-based write
