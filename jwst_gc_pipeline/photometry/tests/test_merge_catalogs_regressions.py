@@ -1084,6 +1084,171 @@ class TestSatstarReplaceRadius:
         assert abs(r.to_value(u.arcsec) - 1.5 * 0.072) < 1e-9
 
 
+class TestSingleExposureReplaceGuard:
+    """``SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD``: in the mutual-nearest second
+    pass, a satstar fitted in one exposure only must not overwrite a daophot
+    row measured in >= 3 exposures (>= 2 besides the satstar's own).
+
+    Fixture geometry from gc-treasury 10678 o045 F212N (leftover at render
+    pixel 2612,2415): a one-exposure satstar of flux_fit 11370 paired with a
+    real star's row at 0.066" (between the 0.05" tight radius and the 0.108"
+    second-pass radius), the row carrying 0.155 of the satstar's flux.  The
+    fixture's row has nmatch 3, the least the guard protects."""
+
+    FWHM = 0.072        # arcsec, F212N
+    SEP = 0.066         # arcsec, o045 satstar-to-row separation
+    SATFLUX = 11370.0
+    RATIO = 0.155       # row flux / satstar flux in o045
+
+    @pytest.fixture(autouse=True)
+    def _clean_env(self, monkeypatch):
+        for v in ('SATSTAR_REPLACE_RADIUS_ARCSEC', 'SATSTAR_REPLACE_RADIUS_FWHM',
+                  'SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD'):
+            monkeypatch.delenv(v, raising=False)
+
+    def _setup(self, monkeypatch, tmp_path, sep_arcsec=None, sat_nframes=1,
+               nmatch=3, with_nframes=True, with_nmatch=True):
+        """One satstar and one daophot row ``sep_arcsec`` east of it."""
+        sep_arcsec = self.SEP if sep_arcsec is None else sep_arcsec
+        ra0, dec0 = 266.5, -28.7
+        cols = {
+            'skycoord_fit': SkyCoord([ra0] * u.deg, [dec0] * u.deg),
+            'flux_fit': [self.SATFLUX], 'flux_err': [10.0],
+            'x_fit': [81.0], 'y_fit': [81.0], 'x_err': [0.01], 'y_err': [0.01],
+            'xcentroid': [512.0], 'ycentroid': [300.0],
+        }
+        if with_nframes:
+            cols['n_frames_fit'] = np.array([sat_nframes], dtype=np.int32)
+        satstar = Table(cols)
+        monkeypatch.setattr(MC, 'load_satstar_catalog', lambda *a, **k: satstar)
+
+        class _FakeSvo:
+            @staticmethod
+            def get_filter_list(_):
+                t = Table({'filterID': ['JWST/NIRCam.F212N'], 'ZeroPoint': [700.0]})
+                t.add_index('filterID')
+                return t
+        monkeypatch.setattr(MC, 'SvoFps', _FakeSvo)
+        (tmp_path / 'reduction').mkdir(exist_ok=True)
+        Table({'Filter': ['F212N'], 'PSF FWHM (arcsec)': [self.FWHM]}).write(
+            tmp_path / 'reduction' / 'fwhm_table.ecsv', format='ascii.ecsv',
+            overwrite=True)
+        nbr = SkyCoord(ra0 * u.deg, dec0 * u.deg).spherical_offsets_by(
+            sep_arcsec * u.arcsec, 0 * u.arcsec)
+        rowflux = self.RATIO * self.SATFLUX
+        cols = {
+            'skycoord': SkyCoord([nbr.ra.deg] * u.deg, [nbr.dec.deg] * u.deg),
+            'flux': [rowflux], 'dflux': [5.0],
+            'x': [530.0], 'y': [300.0], 'dx': [0.01], 'dy': [0.01],
+        }
+        if with_nmatch:
+            cols['nmatch'] = np.array([nmatch], dtype=np.int32)
+        return Table(cols), rowflux
+
+    def _run(self, monkeypatch, tmp_path, cat):
+        MC.replace_saturated(cat, 'f212n', basepath=str(tmp_path) + '/')
+        return cat
+
+    def test_fixture_sits_in_the_second_pass(self):
+        r = MC._satstar_replace_radius('f212n').to_value(u.arcsec)
+        assert 0.05 < self.SEP < r
+
+    def test_default_off_overwrites_the_star(self, monkeypatch, tmp_path):
+        cat, _ = self._setup(monkeypatch, tmp_path)
+        self._run(monkeypatch, tmp_path, cat)
+        assert len(cat) == 1
+        assert bool(cat['replaced_saturated'][0])
+        assert cat['flux'][0] == self.SATFLUX
+        assert abs(cat['satstar_match_sep'][0] - self.SEP) < 1e-3
+
+    def test_on_keeps_the_star_and_appends_the_satstar(self, monkeypatch, tmp_path,
+                                                       capsys):
+        monkeypatch.setenv('SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD', '1')
+        cat, rowflux = self._setup(monkeypatch, tmp_path)
+        self._run(monkeypatch, tmp_path, cat)
+        out = capsys.readouterr().out
+        assert ('single-exposure guard (SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD) '
+                'kept 1 of 1 second-pass daophot row(s) in f212n') in out
+        assert len(cat) == 2
+        assert not bool(cat['replaced_saturated'][0])
+        assert abs(cat['flux'][0] - rowflux) < 1e-6      # the star keeps its row
+        assert cat['nmatch'][0] == 3
+        assert cat['flux'][1] == self.SATFLUX             # satstar appended
+        # the appended row sits at the satstar's own position
+        sep = cat['skycoord'][0].separation(cat['skycoord'][1]).to_value(u.arcsec)
+        assert abs(sep - self.SEP) < 1e-3
+
+    def test_on_is_stable_under_a_second_call(self, monkeypatch, tmp_path):
+        """The cross-band merge calls replace_saturated again on the per-band
+        table: the appended satstar then matches its own row at the tight
+        radius and the star's row stays."""
+        monkeypatch.setenv('SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD', '1')
+        cat, rowflux = self._setup(monkeypatch, tmp_path)
+        self._run(monkeypatch, tmp_path, cat)
+        self._run(monkeypatch, tmp_path, cat)
+        assert len(cat) == 2
+        assert abs(cat['flux'][0] - rowflux) < 1e-6
+        assert cat['flux'][1] == self.SATFLUX
+
+    @pytest.mark.parametrize('sat_nframes,nmatch', [(2, 3), (1, 2), (1, 1)])
+    def test_on_outside_the_guard_still_replaces(self, monkeypatch, tmp_path,
+                                                 sat_nframes, nmatch):
+        """A satstar seen in two exposures, or a row seen in fewer than three,
+        is paired as before."""
+        monkeypatch.setenv('SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD', '1')
+        cat, _ = self._setup(monkeypatch, tmp_path, sat_nframes=sat_nframes,
+                             nmatch=nmatch)
+        self._run(monkeypatch, tmp_path, cat)
+        assert len(cat) == 1
+        assert bool(cat['replaced_saturated'][0])
+        assert cat['flux'][0] == self.SATFLUX
+
+    def test_on_leaves_the_tight_pass_alone(self, monkeypatch, tmp_path):
+        """Inside the 0.05" tight radius the pair is made whatever the
+        exposure counts."""
+        monkeypatch.setenv('SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD', '1')
+        cat, _ = self._setup(monkeypatch, tmp_path, sep_arcsec=0.03)
+        self._run(monkeypatch, tmp_path, cat)
+        assert len(cat) == 1
+        assert bool(cat['replaced_saturated'][0])
+        assert cat['flux'][0] == self.SATFLUX
+
+    @pytest.mark.parametrize('missing', ['nframes', 'nmatch'])
+    def test_on_without_the_count_columns_replaces_and_says_so(
+            self, monkeypatch, tmp_path, capsys, missing):
+        monkeypatch.setenv('SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD', '1')
+        cat, _ = self._setup(monkeypatch, tmp_path,
+                             with_nframes=(missing != 'nframes'),
+                             with_nmatch=(missing != 'nmatch'))
+        self._run(monkeypatch, tmp_path, cat)
+        out = capsys.readouterr().out
+        assert 'no second-pass pair is guarded' in out
+        assert len(cat) == 1
+        assert bool(cat['replaced_saturated'][0])
+
+    @pytest.mark.parametrize('raw,expected', [
+        ('', False), (' ', False), ('0', False), ('false', False), ('No', False),
+        ('off', False), ('1', True), ('true', True), ('YES', True), (' on ', True)])
+    def test_env_values(self, monkeypatch, raw, expected):
+        monkeypatch.setenv('SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD', raw)
+        assert MC._single_exposure_replace_guard() is expected
+
+    def test_unset_is_off(self):
+        assert MC._single_exposure_replace_guard() is False
+
+    @pytest.mark.parametrize('raw', ['2', 'maybe', '0.5'])
+    def test_bad_env_raises(self, monkeypatch, raw):
+        monkeypatch.setenv('SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD', raw)
+        with pytest.raises(ValueError, match='SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD'):
+            MC._single_exposure_replace_guard()
+
+    def test_veto_mask(self):
+        sat = np.ma.array([1, 1, 2, 1, 1, 1], mask=[0, 0, 0, 1, 0, 0])
+        nm = np.array([3.0, 2.0, 5.0, 4.0, np.nan, 7.0])
+        got = MC._single_exposure_replace_veto(sat, nm)
+        assert list(got) == [True, False, False, False, False, True]
+
+
 # ---------------------------------------------------------------------------
 # oksep quality-cut helpers: per-target filename token + actual sep_* columns.
 # ---------------------------------------------------------------------------
