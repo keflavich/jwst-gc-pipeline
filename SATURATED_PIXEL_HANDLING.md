@@ -691,8 +691,12 @@ these flag sets would remove the footgun of setting them individually.)*
   The merged row does not record which exposures it averaged, so the
   threshold is 3: with three or more exposures, at least two are exposures
   other than the satstar's landing exposure.  Pairs from the tight-radius
-  pass are not changed.  One log line per band gives the number of guarded
-  pairs out of the second-pass pairs.
+  pass are not changed.  The guard runs after the faint-replacement guard
+  (and the snowball veto where it is installed), on the second-pass pairs
+  that would still overwrite their row; a satstar those vetoes hold back
+  stays off the add list as before.  One log line per `replace_saturated`
+  call and band gives the number of guarded pairs out of those second-pass
+  pairs.
   Example, gc-treasury 10678 o045 F212N (merged-catalog residual leftover at
   render pixel 2612,2415): a satstar of `flux_fit` 11366 fitted only in
   exposure 1 of nrca1 paired at 0.066″ with a daophot row of flux 1765
@@ -708,8 +712,8 @@ these flag sets would remove the footgun of setting them individually.)*
   snowball veto, the continuous near-saturation distance (#1394) and the
   other switches of the tested recipe on: 8 F212N second-pass pairs have a
   one-exposure satstar and a row with `nmatch` ≥ 3 (o045 3, o105 4, o138 1,
-  o118 and o130 none) out of 758 F212N second-pass pairs; F480M has none of
-  its 34.  All 8 rows carry 0.050–0.199 of the satstar flux, below the
+  o118 and o130 none) out of 758 F212N rows that a second-pass pair
+  replaced in the per-band merged m7 tables; F480M has none of its 34.  All 8 rows carry 0.050–0.199 of the satstar flux, below the
   neighbour guard's floor.  In the residual rendered without the footprint
   mask, the 13 px box maximum at the 8 daophot positions is 52–146 MJy/sr;
   the K=4 footprint mask covers all 8 boxes.
