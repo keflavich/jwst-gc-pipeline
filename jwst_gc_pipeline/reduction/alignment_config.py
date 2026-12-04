@@ -377,6 +377,18 @@ ALIGNMENT_CONFIG = (
                'That is the intended scope: a 2026-12-03 sweep of every tree '
                'found 2221 o002 MIRI only under brick (/blue and /orange); '
                'cloudc\'s MIRI is 2221 o001.\n\n'
+               'Roll: roll_corrections.csv has NIRCam-measured 2221 o002 rows '
+               '(v001 -0.30", v002 +2.82", data-qa#346).  The NIRCam locked '
+               'entry used to defer them for these frames too; this entry is '
+               'not locked, so fix_alignment now rolls them (ROLL_CORRECTION '
+               'defaults on) about the NIRCam pivot 467" away.  That is right '
+               'physically (the roll is the telescope\'s), but the totals '
+               'below were measured on UNROLLED frames and, unlike an '
+               'InheritedBulk, a recorded bulk does not subtract the roll '
+               'translation.  A regeneration therefore sits ~0.7 mas (v001) '
+               'and ~6.4 mas (v002) from the verified tie -- below its 39 mas '
+               'residual, and the per-exposure term m2\'s consensus_jitter '
+               'measures and writes back.\n\n'
                'Values are the full fix_alignment shift from _cal, in the '
                'coordinate convention (adjust_wcs delta_ra; on-sky RA term is '
                'x cos(dec) = 0.8769).  Measured 2026-12-03 on the pairwise-'
@@ -1312,7 +1324,9 @@ def roll_blocked_by_locked_table(proposal_id, field, instrument=None) -> bool:
     See :attr:`FieldAlignment.roll_ready`.  A field with no entry, a
     consensus-channel field and a recorded-bulk field are never blocked.
     ``instrument`` scopes the lookup (:func:`resolve`): a MIRI parallel is
-    judged by its own entry, not by the NIRCam prime's locked table.
+    judged by its own entry, not by the NIRCam prime's locked table.  For
+    brick MIRI (2221 o002) that unblocks the NIRCam-measured roll; the
+    entry's notes give its size (a few mas) and why it is left on.
     """
     cfg = resolve(str(proposal_id), str(field) if field is not None else None,
                   instrument=instrument)

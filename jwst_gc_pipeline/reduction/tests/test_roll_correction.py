@@ -535,3 +535,23 @@ def test_ensure_roll_before_shift_honors_the_off_switch(tmp_path, monkeypatch):
     fn = _synthetic_frame(tmp_path / "virgin.fits")
     assert rc.ensure_roll_before_shift(fn, verbose=False) is None
     assert rc.MARKER not in fits.getheader(fn, ('SCI', 1))
+
+
+@pytest.mark.parametrize("instrume,blocked", [("NIRCAM", True), ("MIRI", False)])
+def test_ensure_judges_the_deferral_by_the_frames_instrument(tmp_path, monkeypatch,
+                                                              instrume, blocked):
+    """2221 o002 is both the cloudc NIRCam prime (locked table, not roll_ready)
+    and the brick MIRI parallel (its own RECORDED_BULK entry, #1416).  INSTRUME
+    picks the entry that decides whether the roll waits on a table rebuild."""
+    monkeypatch.setenv("ROLL_CORRECTION_ARCSEC", "20.0")
+    fn = _synthetic_frame(tmp_path / "syn_crf.fits", program='2221', observation='002')
+    fits.setval(fn, 'INSTRUME', value=instrume, ext=0)
+    seen = {}
+
+    def plan(hdr, target, locked_unready, fn_):
+        seen['locked_unready'] = locked_unready
+        return rc.ROLL_SKIP_CURRENT, 0.0, 'spy'
+
+    monkeypatch.setattr(rc, 'roll_apply_plan', plan)
+    assert rc.ensure_roll_correction(fn, verbose=False) == rc.ROLL_SKIP_CURRENT
+    assert seen['locked_unready'] is blocked

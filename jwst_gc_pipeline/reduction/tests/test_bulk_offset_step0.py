@@ -774,3 +774,46 @@ def test_unscoped_record_path_is_unchanged(field):
         'step0_bulk_3958_o007_F187N.json')
     assert s0.step0_record_path(bp, '3958', '007', 'F187N', visit='001').endswith(
         'step0_bulk_3958_o007_F187N_v001.json')
+
+
+class _StopAfterLookup(Exception):
+    pass
+
+
+@pytest.mark.parametrize("filt,instrument,state", [
+    ("F2550W", "miri", "recorded"),     # brick MIRI: its own RECORDED_BULK entry
+    ("F212N", None, "in_table"),        # cloudc NIRCam prime: the locked table
+])
+def test_step0_cli_scopes_the_lookup_by_the_filter(monkeypatch, filt, instrument, state):
+    """step0_bulk_offset.py asks resolve() and bulk_tie_state() as the instrument
+    its --filter belongs to (#1416); asked unscoped, brick F2550W would be judged
+    by the cloudc NIRCam locked table of the same observation number."""
+    import importlib.util
+    import pathlib
+    from jwst_gc_pipeline.reduction import alignment_config as ac
+    from jwst_gc_pipeline.reduction import bulk_offset_step0 as b0
+    root = pathlib.Path(__file__).resolve().parents[3]
+    spec = importlib.util.spec_from_file_location(
+        '_step0_cli_under_test', root / 'scripts' / 'reduction' / 'step0_bulk_offset.py')
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    asked = []
+    real_resolve = ac.resolve
+
+    def resolve_spy(proposal_id, field, instrument=None):
+        asked.append(instrument)
+        return real_resolve(proposal_id, field, instrument=instrument)
+
+    seen = {}
+
+    def state_spy(proposal_id, field, instrument=None):
+        seen['state'] = b0.bulk_tie_state(proposal_id, field, instrument=instrument)
+        raise _StopAfterLookup
+
+    monkeypatch.setattr(ac, 'resolve', resolve_spy)
+    monkeypatch.setattr(mod, 'bulk_tie_state', state_spy)
+    with pytest.raises(_StopAfterLookup):
+        mod.main(['--target', 'brick', '--proposal', '2221', '--field', '002',
+                  '--filter', filt])
+    assert asked and set(asked) == {instrument}
+    assert seen['state'] == state

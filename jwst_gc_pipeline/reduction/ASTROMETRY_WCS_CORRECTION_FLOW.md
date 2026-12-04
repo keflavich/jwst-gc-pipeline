@@ -8,7 +8,8 @@ L2 products (`*_cal.fits`) to the final mosaics and catalogs, and to prevent
 Implemented in:
 - `PipelineRerunNIRCAM-LONG.py` — `fix_alignment()` (per-exposure), Image3 call.
 - `alignment_config.py` — the per-field registry: which reference frame and which
-  shift source each `(proposal, observation)` uses (**NIRCam only**).
+  shift source each `(proposal, observation)` uses (NIRCam, and MIRI since
+  #832; NIRISS not yet — see SCOPE below).
 - `unified_alignment.py` — `resolve_shift()` resolves that declaration for one
   exposure; the single code path all NIRCam fields take.
 - `photometry/merge_catalogs.py` — `shift_individual_catalog()` (catalog side).
@@ -266,12 +267,15 @@ A field with **no entry** is now loud: `resolve_shift` prints
 `NO CONFIGURED ALIGNMENT for proposal=… field=…` and returns
 `AlignmentShift(configured=False)`; the frame stays at `(0, 0)` and says so.
 
-⚠ **SCOPE: NIRCam only.** `PipelineMIRI.fix_alignment` carries its own dispatch
-and its own inline policy constants (a `_PER_VISIT_SHIFT` map and a w51 rule);
-`PipelineRerunNIRISS.fix_alignment` hardcodes
-`rashift = decshift = 0 arcsec`. Both skip the component keywords and the
-staleness guard. Folding them
-in is follow-up work — read `alignment_config.py` as NIRCam-only.
+⚠ **SCOPE: NIRCam and MIRI, not NIRISS.** Since #832 (2026-09-10)
+`PipelineMIRI.fix_alignment` resolves its shift through
+`unified_alignment.resolve_shift` (module `mirimage`), so a MIRI frame reads
+`alignment_config.py` like a NIRCam one; it still keeps an inline w51 rule and
+the (now empty) `_PER_VISIT_SHIFT` map, summed on top.
+`PipelineRerunNIRISS.fix_alignment` still hardcodes
+`rashift = decshift = 0 arcsec` and skips the component keywords and the
+staleness guard; folding it in is follow-up work, so do not read
+`alignment_config.py` as covering NIRISS (`TABLE_DRIVEN_INSTRUMENTS`).
 
 Since 2026-12-03 the `_PER_VISIT_SHIFT` map is empty: its one brick entry
 (2221 o002 visit 001, `(-1.01, 4.12)"`) corrected only the inter-visit term and
@@ -281,6 +285,10 @@ left both visits 3.85" off VIRAC2. The full per-visit tie is now an
 only by `resolve(proposal, field, instrument=...)` naming that instrument, so
 the cloudc NIRCam prime of the same observation number keeps its module-locked
 table, and a caller that names no instrument gets the historical answer.
+
+*The next paragraphs predate #832 and still describe MIRI as having no
+channel; since #832 only NIRISS does (`offsets_channel(..., instrument='miri')`
+answers from the entry — see the 3958 row in the field table).*
 
 That scope is now answerable in code, because m2 has to act on it:
 `offsets_channel(proposal, field, instrument='miri')` (and `'niriss'`) returns

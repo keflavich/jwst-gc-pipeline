@@ -544,3 +544,25 @@ def test_locked_table_observation_reported_and_left_alone(tmp_path, monkeypatch)
     st = {os.path.basename(r['path']): r['status'] for r in json.load(open(man))['files']}
     assert st[os.path.basename(locked)] == 'locked-table'
     assert st[os.path.basename(free)] == 'dry-run'
+
+
+def test_miri_parallel_of_a_locked_observation_is_not_reported_locked(tmp_path,
+                                                                     monkeypatch):
+    """2221 o002: the NIRCam frame is judged by the cloudc locked entry, the MIRI
+    parallel by its own entry (#1416).  The frame name's module token decides."""
+    import json
+    from jwst_gc_pipeline.astrometry import catalog_roll_correction as crc
+    from jwst_gc_pipeline.astrometry.catalog_roll_correction import VisitRoll
+    nrc = _synthetic_frame(tmp_path / 'jw02221002001_02101_00001_nrca1_destreak.fits',
+                           raoffset=0.0, program='2221', observation='002')
+    miri = _synthetic_frame(tmp_path / 'jw02221002001_02101_00001_mirimage_destreak.fits',
+                            raoffset=0.0, program='2221', observation='002')
+    monkeypatch.setattr(crc, 'build_models_for_field', lambda *a, **k: {
+        ('2221', '002'): [VisitRoll('2221', '002', '001', 20.0, PIVOT[0], PIVOT[1], 't')]})
+    monkeypatch.setattr(crc, 'field_root', lambda f: str(tmp_path))
+    man = tmp_path / 'm.json'
+    irw.main(['--field', 'x', '--dry-run', '--verify-sample', '5',
+              '--file', nrc, '--file', miri, '--manifest', str(man)])
+    st = {os.path.basename(r['path']): r['status'] for r in json.load(open(man))['files']}
+    assert st[os.path.basename(nrc)] == 'locked-table'
+    assert st[os.path.basename(miri)] == 'dry-run'
