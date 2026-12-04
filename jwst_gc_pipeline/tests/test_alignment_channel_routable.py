@@ -52,7 +52,14 @@ def test_every_entry_can_route_a_nircam_correction(entry):
     change to that default cannot quietly move this invariant.
     """
     field = _first_field(entry)
-    for instrument in (None, 'nircam'):
+    # An instrument-scoped entry is only ever resolved for its own
+    # instruments; asking it as NIRCam / unscoped would test its unscoped
+    # neighbour instead (2221 o002: the MIRI entry vs the NIRCam locked one).
+    instruments = entry.instruments if entry.instruments else (None, 'nircam')
+    for instrument in instruments:
+        if entry.instruments:
+            assert AC.resolve(entry.proposal, field,
+                              instrument=instrument) is entry
         channel = AC.offsets_channel(entry.proposal, field,
                                      instrument=instrument)
         assert channel != AC.CHANNEL_NONE, (

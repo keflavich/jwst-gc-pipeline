@@ -55,7 +55,7 @@ def _opted_in(monkeypatch, reference_filter="F212N"):
         source=TABLE_CONSENSUS, reference_filter=reference_filter,
         tie_through_reference_filter=True)
     monkeypatch.setattr(alignment_config_module, "resolve",
-                        lambda proposal_id, field: cfg)
+                        lambda proposal_id, field, instrument=None: cfg)
 
 
 def _write_refcat(path):
@@ -160,7 +160,7 @@ def test_opted_out_field_still_gets_the_raw_refcat(cli, tmp_path, monkeypatch):
     """Backward compatibility: a field with no FieldAlignment entry (every
     pre-existing CLI invocation) must be unaffected."""
     monkeypatch.setattr(alignment_config_module, "resolve",
-                        lambda proposal_id, field: None)
+                        lambda proposal_id, field, instrument=None: None)
     refcat_path = tmp_path / "refcat.fits"
     _write_refcat(refcat_path)
     cat_path = tmp_path / "f212n_nrcblong_visit001_vgroup02101_exp00001_m2_daophot_basic.fits"

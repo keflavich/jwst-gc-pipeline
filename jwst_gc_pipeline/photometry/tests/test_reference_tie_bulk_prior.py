@@ -224,7 +224,7 @@ def test_attach_bulk_prior_lists_the_siblings_for_coherence(monkeypatch):
         source=TABLE_CONSENSUS,
         bulk_prior_mas={"F150W": (40.0, -30.0), "F182M": (42.0, -33.0),
                         "F210M": (41.0, -31.0)})
-    monkeypatch.setattr(ac, "resolve", lambda proposal, field: cfg)
+    monkeypatch.setattr(ac, "resolve", lambda proposal, field, instrument=None: cfg)
     refcat = dict(all="A", sparse="S")
     out = attach_bulk_prior(refcat, "X", "001", "f210m")
     assert out is not refcat and "bulk_prior" not in refcat
@@ -379,7 +379,7 @@ def test_attach_bulk_prior_rejects_a_malformed_config_entry(monkeypatch, entry):
     cfg = FieldAlignment(proposal="X", fields=("001",), reference_frame=VIRAC2,
                          source=TABLE_CONSENSUS,
                          bulk_prior_mas={"F210M": entry, "F182M": (42.0, -33.0)})
-    monkeypatch.setattr(ac_cfg, "resolve", lambda proposal, field: cfg)
+    monkeypatch.setattr(ac_cfg, "resolve", lambda proposal, field, instrument=None: cfg)
     with pytest.raises(ValueError):
         attach_bulk_prior(dict(all="A"), "X", "001", "F210M")
 
@@ -390,7 +390,7 @@ def test_attach_bulk_prior_rejects_a_malformed_sibling(monkeypatch):
                          source=TABLE_CONSENSUS,
                          bulk_prior_mas={"F210M": (41.0, -31.0),
                                          "F182M": (None, -33.0)})
-    monkeypatch.setattr(ac_cfg, "resolve", lambda proposal, field: cfg)
+    monkeypatch.setattr(ac_cfg, "resolve", lambda proposal, field, instrument=None: cfg)
     with pytest.raises(ValueError, match=r"coherence\[F182M\] dra_mas"):
         attach_bulk_prior(dict(all="A"), "X", "001", "F210M")
 
