@@ -13,6 +13,14 @@ these tables can reach a NIRISS frame (``TABLE_DRIVEN_INSTRUMENTS``).  MIRI was
 in that set until 2026-09-10, when ``PipelineMIRI.fix_alignment`` began
 resolving its shift through ``unified_alignment.resolve_shift``.
 
+An entry may be scoped to one instrument (``FieldAlignment.instruments``) when
+a proposal's observation number covers data aligned differently per
+instrument -- 2221 o002 is both the cloudc NIRCam prime and the brick MIRI
+parallel.  ``resolve(..., instrument=...)`` returns such an entry only to a
+caller that names that instrument; callers that name none see the unscoped
+entries exactly as before.  (MIRI's ``_PER_VISIT_SHIFT`` map, mentioned
+above, has been empty since its brick entry moved into that scoped entry.)
+
 This replaces the per-proposal ``if/elif`` chain that used to live inside
 ``PipelineRerunNIRCAM-LONG.fix_alignment``.  That chain had grown one branch per
 field, each with its own table convention, its own reference frame, and in
@@ -81,10 +89,14 @@ __all__ = [
     'CHANNEL_LOCKED', 'CHANNEL_CONSENSUS', 'CHANNEL_NONE',
     'TABLE_DRIVEN_INSTRUMENTS', 'instrument_has_table_channel',
     'InheritedBulk', 'inherited_bulk', 'roll_blocked_by_locked_table',
+    'KNOWN_INSTRUMENTS', 'canonical_instrument', 'instrument_from_frame_name',
 ]
 
 #: Wildcard for a ``recorded_bulk`` key component (matches any visit / filter).
 ANY = '*'
+
+#: Instrument names a :attr:`FieldAlignment.instruments` scope may use.
+KNOWN_INSTRUMENTS = frozenset({'nircam', 'miri', 'niriss'})
 
 # ---------------------------------------------------------------------------
 # Reference frames
@@ -237,7 +249,9 @@ class FieldAlignment:
     #: visit consensus that carries the same roll, plus one bulk shift per
     #: visit, so no row absorbed a module-centre displacement.
     roll_ready: bool = False
-    #: ``TABLE_CONSENSUS`` only: the consensus offsets table is this field's
+    #: ``TABLE_CONSENSUS``, or ``RECORDED_BULK`` with ``consensus_jitter``
+    #: (where the recorded constant plus the table is the correction): the
+    #: consensus offsets table is this field's
     #: ONLY per-frame correction, so the MIRI reducer skips TweakRegStep
     #: (relative and absolute) for every association -- what it already does
     #: when every frame inherits its bulk (``InheritedBulk``).  Needed where
@@ -279,11 +293,40 @@ class FieldAlignment:
     #: question in issue #819 (Q23) is answered.  Provenance of every value
     #: belongs in ``notes``.
     bulk_prior_mas: Dict[str, Tuple[float, float]] = _dc_field(default_factory=dict)
+    #: Instruments this entry applies to (``'nircam'`` / ``'miri'`` /
+    #: ``'niriss'``), or ``None`` for every instrument.  A scoped entry is
+    #: returned only to a caller that NAMES one of these instruments
+    #: (:func:`resolve` ``instrument=``), and then wins over an unscoped entry
+    #: for the same (proposal, observation).  A caller that does not name an
+    #: instrument never sees a scoped entry, so adding one cannot change any
+    #: existing answer.  Needed where one proposal's observation number covers
+    #: data that must be aligned differently per instrument: 2221 o002 is the
+    #: cloudc NIRCam prime (module-locked VIRAC2 table) AND the brick MIRI
+    #: parallel, whose frames have no row in that table.
+    instruments: Optional[Tuple[str, ...]] = None
     #: Free-text provenance -- why these numbers, measured when/how.
     notes: str = ''
 
-    def matches(self, proposal_id, field) -> bool:
+    def __post_init__(self):
+        if self.instruments is not None:
+            bad = [i for i in self.instruments if i not in KNOWN_INSTRUMENTS]
+            if bad or not self.instruments:
+                raise ValueError(
+                    f"FieldAlignment(proposal={self.proposal!r}, "
+                    f"fields={self.fields!r}): instruments={self.instruments!r} "
+                    f"must be a non-empty tuple drawn from "
+                    f"{sorted(KNOWN_INSTRUMENTS)} (lower case)")
+
+    def matches(self, proposal_id, field, instrument=None) -> bool:
+        """Whether this entry covers (proposal, observation[, instrument]).
+
+        ``instrument`` must already be canonical (:func:`canonical_instrument`).
+        An instrument-scoped entry never matches a caller that names no
+        instrument.
+        """
         if str(proposal_id) != self.proposal:
+            return False
+        if self.instruments is not None and instrument not in self.instruments:
             return False
         return self.fields is None or str(field) in self.fields
 
@@ -311,6 +354,44 @@ ALIGNMENT_CONFIG = (
         reference_frame=VIRAC2, source=TABLE_LOCKED,
         notes=('brick (001) + cloudc (002). 002 routed here 2026-06-22, replacing '
                'the deprecated F405N-crowdsource frame (~90 mas off Gaia).'),
+    ),
+    FieldAlignment(
+        proposal='2221', fields=('002',), instruments=('miri',),
+        reference_frame=VIRAC2, source=RECORDED_BULK,
+        visit_key='full', consensus_jitter=True, table_only_tie=True,
+        warn_on_missing=True, reference_filter='F2550W',
+        recorded_bulk={
+            ('jw02221002001', ANY): BulkEntry(0.4307, 7.7395),
+            ('jw02221002002', ANY): BulkEntry(1.4407, 3.6195),
+        },
+        notes=('brick MIRI F2550W: the MIRI parallel of the cloudc NIRCam prime '
+               '(2221 o002), reduced under the brick basepath.  It shares the '
+               'observation number with the NIRCam entry above but has no row '
+               'in that module-locked table, so before this entry '
+               '_shift_from_locked raised "module-locked offset match=0" for '
+               'every MIRI frame (since #832; issue #1415).\n\n'
+               'Values are the full fix_alignment shift from _cal, in the '
+               'coordinate convention (adjust_wcs delta_ra; on-sky RA term is '
+               'x cos(dec) = 0.8769).  Measured 2026-12-03 on the pairwise-'
+               'skymatch rerun of the 48 frames that carried the old inline '
+               'PipelineMIRI constant (visit 001 (-1.01, +4.12)", visit 002 '
+               '(0, 0)): those frames sat 3.85" off VIRAC2, both visits alike. '
+               'Offset histogram of 85 detected F2550W sources vs VIRAC2 '
+               '(measure_offset, swept): on-sky correction (+1.29, +3.64)"; '
+               'phase correlation vs the 2026-09-04 mosaic (29 mas VIRAC2 '
+               'tie): 3.84"; adopted on-sky (+1.2633, +3.6195)" = coordinate '
+               '(+1.4407, +3.6195)", added to the old constant per visit.\n\n'
+               'Cross-check: the NIRCam prime of the same visits (cloudc '
+               'Offsets_JWST_Brick2221_VIRAC2locked.csv, 6 bands x 16 rows) '
+               'reads visit 001 (+0.487, +7.878)" and visit 002 (+1.495, '
+               '+3.765)", i.e. MIRI - NIRCam = (-0.056, -0.138)" and (-0.054, '
+               '-0.145)": one shared raw pointing error plus a constant '
+               '~150 mas instrument term.  tweakreg (abs_searchrad 0.4") '
+               'cannot recover a 3.8" error, which is why the frames kept it.\n\n'
+               'consensus_jitter lets m2 refine this per exposure; '
+               'table_only_tie keeps Image3\'s tweakreg from cancelling those '
+               'rows (the gc3571 failure) and matches the tweakreg-skipped '
+               'configuration the values were verified in.'),
     ),
 
     # -- Galactic Centre: m2-checkpoint consensus tables --
@@ -1005,7 +1086,50 @@ ALIGNMENT_CONFIG = (
 )
 
 
-def resolve(proposal_id, field) -> Optional[FieldAlignment]:
+def canonical_instrument(name) -> Optional[str]:
+    """Map an instrument OR module token to ``'nircam'`` / ``'miri'`` /
+    ``'niriss'``; ``None`` when it does not say which.
+
+    Accepts what the callers actually hold: an instrument name in any case
+    (``'MIRI'``), a MIRI/NIRISS module token (``'mirimage'``, ``'nis'``), or a
+    NIRCam detector/module token (``'nrca'``, ``'nrcb3'``, ``'nrcalong'``).
+    ``'merged'`` and anything else unrecognised return ``None`` -- the caller
+    then gets the unscoped answer, which is the historical one.
+    """
+    if name is None:
+        return None
+    tok = str(name).strip().lower()
+    if tok in KNOWN_INSTRUMENTS:
+        return tok
+    if tok == 'mirimage':
+        return 'miri'
+    if tok == 'nis':
+        return 'niriss'
+    if tok.startswith('nrc'):
+        return 'nircam'
+    return None
+
+
+def instrument_from_frame_name(fn) -> Optional[str]:
+    """The instrument named by a JWST frame filename's module token
+    (``jw02221002001_02101_00001_mirimage_crf.fits`` -> ``'miri'``), or
+    ``None`` when no token names one."""
+    for tok in os.path.basename(str(fn)).split('_')[1:]:
+        inst = canonical_instrument(tok)
+        if inst is not None:
+            return inst
+    return None
+
+
+def _most_specific(candidates) -> Optional[FieldAlignment]:
+    exact = [c for c in candidates if c.fields is not None]
+    if exact:
+        return exact[0]
+    wide = [c for c in candidates if c.fields is None]
+    return wide[0] if wide else None
+
+
+def resolve(proposal_id, field, instrument=None) -> Optional[FieldAlignment]:
     """Return the :class:`FieldAlignment` for this (proposal, observation).
 
     Returns ``None`` when the field has no configured alignment.  Callers MUST
@@ -1014,14 +1138,24 @@ def resolve(proposal_id, field) -> Optional[FieldAlignment]:
 
     Field-specific entries win over proposal-wide ones, so a proposal can have a
     general rule plus an exception.
+
+    ``instrument`` (an instrument name or module token, see
+    :func:`canonical_instrument`) selects an instrument-scoped entry
+    (:attr:`FieldAlignment.instruments`) when one matches; scoped entries are
+    tried first, then the unscoped ones exactly as before.  Omitting it --
+    every caller written before scoped entries existed -- returns the
+    unscoped answer and never a scoped entry.
     """
-    exact = [c for c in ALIGNMENT_CONFIG
-             if c.matches(proposal_id, field) and c.fields is not None]
-    if exact:
-        return exact[0]
-    wide = [c for c in ALIGNMENT_CONFIG
-            if c.matches(proposal_id, field) and c.fields is None]
-    return wide[0] if wide else None
+    inst = canonical_instrument(instrument)
+    if inst is not None:
+        scoped = _most_specific(
+            [c for c in ALIGNMENT_CONFIG
+             if c.instruments is not None and c.matches(proposal_id, field, inst)])
+        if scoped is not None:
+            return scoped
+    return _most_specific(
+        [c for c in ALIGNMENT_CONFIG
+         if c.instruments is None and c.matches(proposal_id, field)])
 
 
 def visit_key_for(cfg: FieldAlignment, fn) -> str:
@@ -1092,6 +1226,9 @@ CHANNEL_NONE = 'none'
 #: field that was never aligned could not BE aligned -- the checkpoint measured
 #: the residual and refused, correctly, to write it somewhere nothing read.
 #: NIRISS is still out: ``PipelineRerunNIRISS.fix_alignment`` opens no table.
+#: 2026-12-03: the ``_PER_VISIT_SHIFT`` brick entry moved here, as the
+#: MIRI-scoped 2221 o002 entry (:attr:`FieldAlignment.instruments`); the map
+#: is now empty.
 TABLE_DRIVEN_INSTRUMENTS = frozenset({'nircam', 'miri'})
 
 
@@ -1131,7 +1268,7 @@ def offsets_channel(proposal_id, field, instrument=None):
     """
     if not instrument_has_table_channel(instrument):
         return CHANNEL_NONE
-    cfg = resolve(proposal_id, field)
+    cfg = resolve(proposal_id, field, instrument=instrument)
     if cfg is None:
         return CHANNEL_NONE
     if cfg.source == TABLE_CONSENSUS:
@@ -1155,19 +1292,27 @@ def roll_blocked_by_locked_table(proposal_id, field) -> bool:
 
 
 def inherited_bulk(proposal_id, field, module):
-    """The :class:`InheritedBulk` for ``module`` in this field, or ``None``."""
-    cfg = resolve(str(proposal_id), str(field) if field is not None else None)
+    """The :class:`InheritedBulk` for ``module`` in this field, or ``None``.
+
+    ``module`` also scopes the lookup (``'mirimage'`` asks as MIRI), so an
+    instrument-scoped entry is the one consulted for its own instrument."""
+    cfg = resolve(str(proposal_id), str(field) if field is not None else None,
+                  instrument=module)
     if cfg is None or cfg.source != TABLE_CONSENSUS:
         return None
     return cfg.inherit_bulk.get(module)
 
 
-def table_only_tie(proposal_id, field):
-    """Whether this field's consensus offsets table is its only per-frame
-    correction (:attr:`FieldAlignment.table_only_tie`)."""
-    cfg = resolve(str(proposal_id), str(field) if field is not None else None)
-    return (cfg is not None and cfg.source == TABLE_CONSENSUS
-            and cfg.table_only_tie)
+def table_only_tie(proposal_id, field, instrument=None):
+    """Whether this field's consensus offsets table (plus, for a
+    ``RECORDED_BULK`` field with ``consensus_jitter``, its recorded constant)
+    is its only per-frame correction (:attr:`FieldAlignment.table_only_tie`)."""
+    cfg = resolve(str(proposal_id), str(field) if field is not None else None,
+                  instrument=instrument)
+    if cfg is None or not cfg.table_only_tie:
+        return False
+    return (cfg.source == TABLE_CONSENSUS
+            or (cfg.source == RECORDED_BULK and cfg.consensus_jitter))
 
 
 def empty_filter_allowed(proposal_id, field, filt):

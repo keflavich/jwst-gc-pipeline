@@ -311,11 +311,16 @@ print(m2_correction_floor('${TARGET:-}', env={})[0])" 2>/dev/null || echo 0)
 # alignment_config.offsets_table_path is the single source of truth, and it is
 # what cataloging's own _astrom_offsets_channel delegates to.  OFFSETS_TBL
 # overrides it for a field that uses some third table.
+# INSTRUMENT (optional: nircam / miri / niriss) selects an instrument-scoped
+# alignment_config entry.  Set INSTRUMENT=miri for a MIRI parallel that shares
+# its observation number with a NIRCam prime: brick MIRI is 2221 o002, whose
+# unscoped entry is the cloudc NIRCam locked table, while its MIRI corrections
+# go to _consensus.csv.  Unset keeps the unscoped answer.
 CONSENSUS_TBL="${OFFSETS_TBL:-}"
 if [ -z "$CONSENSUS_TBL" ]; then
     CONSENSUS_TBL=$(PYTHONPATH="${PIPE_ROOT:-}:${PYTHONPATH:-}" python -c "
 from jwst_gc_pipeline.reduction.alignment_config import offsets_table_path
-print(offsets_table_path('$BASE', '$PROPOSAL', '$FIELD'))" 2>/dev/null)
+print(offsets_table_path('$BASE', '$PROPOSAL', '$FIELD', instrument=('${INSTRUMENT:-}' or None)))" 2>/dev/null)
 fi
 if [ -z "$CONSENSUS_TBL" ]; then
     echo "REFUSING: alignment_config declares no table-driven correction channel for"

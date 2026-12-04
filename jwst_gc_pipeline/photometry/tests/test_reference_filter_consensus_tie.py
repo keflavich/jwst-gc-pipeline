@@ -35,13 +35,13 @@ def _opted_in(monkeypatch, reference_filter="F212N", tie_through=True):
         source=TABLE_CONSENSUS, reference_filter=reference_filter,
         tie_through_reference_filter=tie_through)
     monkeypatch.setattr(alignment_config_module, "resolve",
-                        lambda proposal_id, field: cfg)
+                        lambda proposal_id, field, instrument=None: cfg)
     return cfg
 
 
 def _opted_out(monkeypatch):
     monkeypatch.setattr(alignment_config_module, "resolve",
-                        lambda proposal_id, field: None)
+                        lambda proposal_id, field, instrument=None: None)
 
 
 def _write_consensus_fits(path, coords):

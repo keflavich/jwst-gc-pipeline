@@ -273,6 +273,15 @@ and its own inline policy constants (a `_PER_VISIT_SHIFT` map and a w51 rule);
 staleness guard. Folding them
 in is follow-up work — read `alignment_config.py` as NIRCam-only.
 
+Since 2026-12-03 the `_PER_VISIT_SHIFT` map is empty: its one brick entry
+(2221 o002 visit 001, `(-1.01, 4.12)"`) corrected only the inter-visit term and
+left both visits 3.85" off VIRAC2. The full per-visit tie is now an
+**instrument-scoped** `alignment_config` entry (`FieldAlignment.instruments =
+('miri',)`, `RECORDED_BULK` + `consensus_jitter`). A scoped entry is returned
+only by `resolve(proposal, field, instrument=...)` naming that instrument, so
+the cloudc NIRCam prime of the same observation number keeps its module-locked
+table, and a caller that names no instrument gets the historical answer.
+
 That scope is now answerable in code, because m2 has to act on it:
 `offsets_channel(proposal, field, instrument='miri')` (and `'niriss'`) returns
 `none` whatever the field declares, since neither reducer opens an offsets
