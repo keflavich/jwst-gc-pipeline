@@ -339,6 +339,7 @@ around the visit consensus, re-measured every re-tie iteration.
 |---|---|---|---|---|---|
 | 1182 | 004 | VIRAC2 | `TABLE_LOCKED` | — | brick, top-half visit-001 fix |
 | 2221 | 001, 002 | VIRAC2 | `TABLE_LOCKED` | — | brick / cloudc |
+| 2221 | 002 | VIRAC2 | `RECORDED_BULK` + jitter | F2550W | brick MIRI F2550W, the parallel of the cloudc NIRCam prime. `instruments=('miri',)`: only a caller naming MIRI resolves it (#1415). Per-visit totals from `_cal`; m2 refines them in `Offsets_JWST_Brick2221_consensus.csv` |
 | 4147 | all | VIRAC2 | `TABLE_LOCKED` | F212N | sgrc |
 | 6151 | all | **Gaia** | `TABLE_CONSENSUS` | F210M | w51 (outside the VVV footprint); was F200W, which 6151 does not observe |
 | 1905 | all | **Gaia** | `TABLE_CONSENSUS` | F212N | wd1 (Westerlund 1), outside the VVV footprint, so the reference is the field's own `gaia_refcat.fits`; unregistered until 2026-08-25, so every frame stayed on the raw `assign_wcs` frame ~40 mas off Gaia across all 11 filters; the bulk entry leaves a ~±10 mas residual because a ~20 mas east-west gradient sits under it, tracked separately. `all` covers both nircam obsids, but `resolve` prefers the field-specific 1905/001 row below, so in practice this row applies to obs 003 |
