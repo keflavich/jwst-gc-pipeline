@@ -3,7 +3,8 @@
 This folder records the m7 cataloging recipe adopted on 2026-12-04 for the gc-treasury
 10678 tiles in F212N and F480M. It is the e2e7 recipe, plus the switches of the e2e8 run
 (per-band footprint-mask K, snowball veto, SATURATED negative-pixel mask "Fix A"), plus the
-per-band fraction floor of the bright seed window with a 3 px satstar exclusion (#1413).
+per-band fraction floor of the bright seed window with a 3 px satstar exclusion (#1413), plus the
+single-exposure guard of the `replace_saturated` second pass (guard A, #1414).
 
 Every switch is opt-in and lives in an open draft PR. This PR changes no code. It records:
 - the values;
@@ -14,10 +15,11 @@ Every switch is opt-in and lives in an open draft PR. This PR changes no code. I
 The merges, and the conflict resolutions they need, stay with the maintainer.
 
 Summary:
-- **Recipe.** 10 command-line options and 36 environment switches (section 1); 4 of the options and 7 of the
+- **Recipe.** 10 command-line options and 37 environment switches (section 1); 4 of the options and 7 of the
   switches are already on main.
-- **PRs.** The recipe needs 25 open draft PRs. A trial merge of their heads onto origin/main 72337839,
-  in the order of section 2, merges 20 cleanly and conflicts on 5: #1367, #1408, #1371, #1394, #1410.
+- **PRs.** The recipe needs 26 open draft PRs.
+  - A trial merge of their heads onto origin/main 72337839, in the order of section 2, merges 20 cleanly and conflicts on 6: #1367, #1408, #1371, #1394, #1410, #1414.
+  - The code of all 26, with the conflicts resolved, is on the branch `recipe-2026-12-reference` @ 77160018 (no PR).
 - **Four tiles, masked render** (o105, o118, o130, o138; sums; e2e8 against the production render):
   - F212N: whole-star leftovers ≥100 MJy/sr 702 → 79; big craters ≥50 MJy/sr 1382 → 28.
   - F480M: leftovers ≥100 MJy/sr 518 → 17; craters ≥50 MJy/sr 163 → 1.
@@ -25,8 +27,9 @@ Summary:
   - o105, floor without the exclusion: masked F212N leftovers ≥100 MJy/sr 49 → 39.
   - o118, floor with the exclusion: masked F212N 16 → 15 and masked F480M 6 → 5.
   - Neither run adds a leftover or a crater.
-- **No single run used the whole recipe in one code tree.** Section 1.4 says which run carried which part.
-- **Pending:** guard A (#1414, `SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD`), section 5.
+- **Guard A replay** (finalize only, o045, o105, o138): it clears the unmasked F212N leftover at o045 (2612,2415), with a box max of 139 → 8 MJy/sr. It adds no feature ≥100 MJy/sr (section 3.9).
+- **No finished run has used the whole recipe in one code tree.** Section 1.4 says which run carried which part.
+- **Pending:** e9, the whole-recipe run on the reference branch (section 5).
 
 Paths under `<scratch>` are the working directories of the runs; they are outside the repository.
 Every number below comes from a file under `results/` in this folder; the file is named
@@ -76,6 +79,7 @@ Sources: `results/env/e8_opt_o105.txt` (first eight options) and
 | `SATSTAR_SIDELOBE_MASK_FRAC_MIN` | `0.5` | #1369 (base #1368) | satstar fit |
 | `SATSTAR_SECOND_PASS_NEIGHBOUR_FRAC_MIN` | `0.2` | #1360 | satstar second pass |
 | `SATSTAR_DAO_RESTORE_FRAC_MIN` | `0.8` | #1362 | satstar replacement |
+| `SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD` | `1` | #1414 (guard A, base main) | satstar replacement, second pass of `replace_saturated` |
 | `SATSTAR_SNOWBALL_VETO_FRAC` | `0.05` | #1410; #1411 adds the footprint-mask exclusion and the per-frame model exclusion | finalize merge, render, footprint mask |
 | `DAOPHOT_HANDOFF_FILTERS` | `F480M` | on main | daophot hand-off |
 | `DAOPHOT_HANDOFF_PEAK_MIN_AREA` | `50` | on main | daophot hand-off |
@@ -122,6 +126,11 @@ snapshots of the five e2e8 tiles. They differ only in `EACH_SUFFIX`, `FIELD` and
 `GC_BASEPATH_OVERRIDE`. The PR column comes from `results/merge/scan_prs.txt`; when a PR stack
 touches a variable more than once, the lowest PR is listed.
 
+The e2e8 snapshots do not set `SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD`. The guard A replay
+snapshots `results/env/e8g_opt_<tile>.txt` (o045, o105, o138) set it to `1`. Apart from that
+line, they differ from the e2e8 ones only in the submit time, `GC_BASEPATH_OVERRIDE`,
+`PIPE_ROOT` and one `MODULESHOME` line.
+
 ### 1.3 What the e2e8 switches act on
 
 From `results/e2e8/e2e8_result_excerpt.md` ("Tree and environment", "Switch log checks"):
@@ -135,15 +144,17 @@ From `results/e2e8/e2e8_result_excerpt.md` ("Tree and environment", "Switch log 
 
 ### 1.4 Which run carried which part
 
-| part | e2e8 (`e8`, five tiles) | pair7 P (o105) | pair8 P8 (o118) |
-|---|---|---|---|
-| code tree | af8c0d24 (local, never pushed) | ba0e5f41 (local) | 0819e954 (local) |
-| e7 options and environment | yes | yes | yes |
-| `MERGEDCAT_FOOTPRINT_MASK_KFAC` | `F212N=4,F480M=3` | `4` | `4` |
-| snowball veto 0.05 | fan-out, finalize, renders | finalize, renders | finalize, renders |
-| Fix A (`NEGATIVE_PIXEL_MASK_SATURATED_*`) | fan-out, finalize, renders | renders | renders |
-| fraction floor | 0.9 (default) | 0.7, one value for both bands | `F212N=0.7,F480M=0.7` |
-| satstar exclusion | off | off | 3 px |
+| part | e2e8 (`e8`, five tiles) | e8g (guard A replay: o045, o105, o138) | pair7 P (o105) | pair8 P8 (o118) | e9 (pending; five tiles) |
+|---|---|---|---|---|---|
+| code tree | af8c0d24 (local) | af8c0d24 + 8dcb3ff1 + 1a901540 (local) | ba0e5f41 (local) | 0819e954 (local) | `recipe-2026-12-reference` @ 77160018 |
+| stages | fan-out, finalize, renders | finalize and renders, on copies of the e8 fan-out products | fan-out, finalize, renders | fan-out, finalize, renders | opt arm |
+| e7 options and environment | yes | yes | yes | yes | yes |
+| `MERGEDCAT_FOOTPRINT_MASK_KFAC` | `F212N=4,F480M=3` | `F212N=4,F480M=3` | `4` | `4` | `F212N=4,F480M=3` |
+| snowball veto 0.05 | fan-out, finalize, renders | as e8 | finalize, renders | finalize, renders | yes |
+| Fix A (`NEGATIVE_PIXEL_MASK_SATURATED_*`) | fan-out, finalize, renders | as e8 | renders | renders | yes |
+| fraction floor | 0.9 (default) | 0.9 (fan-out of e8) | 0.7, one value for both bands | `F212N=0.7,F480M=0.7` | `F212N=0.7,F480M=0.7` |
+| satstar exclusion | off | off | off | 3 px | 3 px |
+| guard A | off | `1` | off | off | `1` |
 
 Contents of the three trees:
 - **af8c0d24** is the e2e7 tree ac6393dc plus:
@@ -153,13 +164,21 @@ Contents of the three trees:
   - af8c0d24 itself (#1406, cherry-picked).
 - **ba0e5f41** is af8c0d24 without the #1406 commit. It has no band-pair K.
 - **0819e954** is ba0e5f41 plus the #1413 commit.
-
-A local tree with the whole recipe code, af8c0d24 plus a clean cherry-pick of the #1413 commit (2c76082c), exists. No run has used it.
+- **The e8g tree** (`<scratch>/wt_e2e8g`) is af8c0d24 plus two commits:
+  - 8dcb3ff1, which is #1414's 21e19659 on this tree;
+  - 1a901540, a local integration of #1414's 851c3990, which places the guard after the vetoes.
+- **`recipe-2026-12-reference` @ 77160018** is on origin, with no PR. It is 2c76082c plus three commits:
+  - 2c76082c is af8c0d24 plus a clean cherry-pick of the #1413 commit;
+  - a5398456 and b4bc77a0 are the e8g integrations of the two guard A commits;
+  - 77160018 is the #1414 docs commit bd78321f.
+- Its `merge_catalogs.py` and `test_merge_catalogs_regressions.py` are byte-identical to the e8g tree: `git diff 1a901540 77160018` on those two files is empty.
+- No finished run has used the reference branch.
 
 Sources:
-- `results/env/` (the pair7 and pair8 fan-out and finalize snapshots);
-- the e2e8 excerpt;
-- `results/pair8_o118/pr1413_o118_comment.md`.
+- `results/env/` (the e8, e8g, pair7 and pair8 snapshots);
+- the e2e8 excerpt and `results/e2e8g/guardA_replay_excerpt.md`;
+- `results/pair8_o118/pr1413_o118_comment.md`;
+- for e9, the plan of 2026-12-04 in section 5.
 
 The pair renders set Fix A on F212N only and keep every e7 mask variable. Their K is 4 in both bands.
 
@@ -198,7 +217,7 @@ A base that is another PR's head branch is shown as that PR's number.
 | #1410 | main | `satstar-snowball-veto` @ 7b0f98e8 |
 | #1411 | #1406 | `footprint-mask-snowball-veto` @ dd6e3783 |
 | #1413 | #1376 | `bright-seed-frac-perband` @ 32256c5c |
-| #1414 (pending) | main | `satstar-replace-single-exposure-guard` @ bd78321f |
+| #1414 | main | `satstar-replace-single-exposure-guard` @ bd78321f |
 
 Stacks (child ← parent):
 - #1360 ← #1361 ← #1362 ← #1364 ← #1370 ← #1372 ← #1373. From #1373 the stack branches into two:
@@ -207,13 +226,16 @@ Stacks (child ← parent):
 - #1360 ← #1367 and #1360 ← #1408 (two more children of #1360).
 - #1368 ← #1369.
 - #1376 ← #1413.
-- Based on main alone: #1365, #1366, #1371, #1377, #1394, #1395, #1410 (and #1414).
+- Based on main alone: #1365, #1366, #1371, #1377, #1394, #1395, #1410, #1414.
 
 Dependencies that the bases do not show:
 - #1370 reads the `sidelobe_maskable` column that #1369 adds, so #1368 and #1369 merge before #1370.
 - #1411 carries its own copies of the #1410 commits, with other commit ids.
   - In the trial with #1411 ahead of #1410 (order C), #1410 conflicts in `SATURATED_PIXEL_HANDLING.md`, `crowdsource_catalogs_long.py` and `merge_catalogs.py`.
   - In the trial with #1410 first (order A), #1411 merges cleanly.
+- #1414 is based on main. On a tree that has #1410, commit 851c3990 runs the guard after the snowball veto. The order therefore puts #1414 after #1410 and #1411.
+  - The builder of the reference branch reports that direct picks of its commits onto the recipe tree conflict.
+  - The branch therefore takes the e8g integrations of those commits (section 1.4), so the resolved form of #1414 is on `recipe-2026-12-reference`.
 
 ### 2.2 Proposed order and trial merge
 
@@ -224,13 +246,14 @@ Proposed order (order A), with the merged PRs as base at each step:
 3. #1370 → #1372 → #1373 → #1374 → #1392 → #1375 → #1406
 4. #1367 → #1408
 5. #1365 → #1366 → #1371 → #1394 → #1395
-6. #1410 → #1411
+6. #1410 → #1411 → #1414
 7. #1376 → #1413 → #1377
 
 `scripts/trial_merge.sh` merges the PR heads in this order with `--no-ff` into a detached local
-worktree. It records a conflicting merge, aborts it, and goes on.
+worktree. It records a conflicting merge, aborts it, and goes on. A PR after an aborted one
+therefore merges onto a tree that lacks it, and its result can change once that conflict is resolved.
 
-The trial onto origin/main 72337839 (`results/merge/trial_merge_on_72337839.txt`):
+The trial onto origin/main 72337839 (`results/merge/trial_merge_with_1414_on_72337839.txt`):
 
 | PR | result | conflicting files |
 |---|---|---|
@@ -239,7 +262,13 @@ The trial onto origin/main 72337839 (`results/merge/trial_merge_on_72337839.txt`
 | #1371 | conflict | `SATURATED_PIXEL_HANDLING.md`, `saturated_star_finding.py` |
 | #1394 | conflict | `cataloging.py` |
 | #1410 | conflict | `merge_catalogs.py` |
+| #1414 | conflict | `SATURATED_PIXEL_HANDLING.md`, `merge_catalogs.py`, `test_merge_catalogs_regressions.py` |
 | the other 20 | clean | |
+
+Three other trials agree:
+- #1414 alone onto 72337839 merges cleanly (`trial_merge_1414_alone_on_72337839.txt`).
+- With #1414 last, after #1377 (`trial_merge_with_1414_last_on_72337839.txt`), the list is the same.
+- The trial of the other 25 without #1414 (`trial_merge_on_72337839.txt`) gives the same five conflicts.
 
 The PRs earlier in this order whose own diff touches the same file
 (`results/merge/conflict_file_overlap.txt`):
@@ -254,6 +283,11 @@ The PRs earlier in this order whose own diff touches the same file
 | #1371 | `SATURATED_PIXEL_HANDLING.md` | 16 PRs, among them #1368 and #1369 |
 | #1394 | `cataloging.py` | #1362, #1366 |
 | #1410 | `merge_catalogs.py` | #1360, #1362, #1370, #1365, #1395 |
+| #1414 | `merge_catalogs.py` | #1360, #1362, #1370, #1365, #1395, #1410, #1411 |
+| #1414 | `test_merge_catalogs_regressions.py` | #1360 |
+| #1414 | `SATURATED_PIXEL_HANDLING.md` | 19 PRs, among them #1410 and #1411 |
+
+The #1414 rows are from `results/merge/conflict_file_overlap_1414.txt`.
 
 The same order onto the older main 803d0794 gives the same five conflicts
 (`results/merge/trial_merge_on_803d0794.txt`). Two other orders on 803d0794 do no better:
@@ -265,8 +299,8 @@ Notes for the merges:
   commits after the parent lands, so its conflict list can differ from the table.
 - A stacked PR has to be retargeted to main once its base has merged. GitHub does this
   automatically when the merged base branch is deleted.
-- The conflict resolutions that the runs used exist only in the local integration trees
-  (af8c0d24 and its parents). Those trees are not pushed.
+- The conflict resolutions that the runs used are on `recipe-2026-12-reference` @ 77160018
+  (section 1.4), which can serve as the reference when resolving the six conflicts.
 
 ### 2.3 Tested code against the PR heads
 
@@ -290,6 +324,10 @@ Counts that are explained:
 Counts that are not explained: the intermediate stack PRs #1360, #1361, #1364, #1367, #1370,
 #1374, #1375 and #1392, at 30, 26, 27, 10, 33, 23, 1 and 2 lines. Each of them has
 later PRs stacked on it or merged after it that edit the same files. Only #1368 was checked line by line.
+
+The same script against the reference branch 77160018 (`results/merge/pr_lines_in_reference_branch.txt`) gives:
+- the same count for every PR above;
+- for #1414, 0 of its 76 added code lines absent.
 
 ## 3. Results
 
@@ -489,44 +527,103 @@ Re-renders took:
 
 The runs used different nodes and trees, so no runtime difference here is attributed to a switch.
 
+### 3.9 Guard A replay (e8g: o045, o105, o138; finalize and renders only)
+
+Source: `results/e2e8g/` (`guardA_replay_excerpt.md` and the files it names). The replay copies
+the e8 fan-out products and reruns the finalize and both renders, with the e8 environment plus
+`SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD=1`. Guard A acts in `replace_saturated`, which runs in
+the finalize merge.
+
+**The rule.** A pair made by the mutual-nearest second pass of `replace_saturated` is not
+overwritten when two conditions hold:
+- the satstar has `n_frames_fit` 1;
+- the daophot row has `nmatch` ≥ 3.
+
+The row keeps its photometry, and the satstar is appended as its own row.
+
+**Guard log, F212N** (kept N of M second-pass pairs; `o<tile>_guard_log.txt`):
+
+| tile | per-band nrca | nrcb | merged | cross-band nrca | nrcb | merged |
+|---|---|---|---|---|---|---|
+| o045 | 3 / 145 | 0 / 139 | 3 / 278 | 1 / 1 | 0 / 0 | 1 / 1 |
+| o105 | 4 / 138 | 1 / 121 | 5 / 257 | 3 / 3 | 0 / 0 | 3 / 3 |
+| o138 | 0 / 48 | 2 / 52 | 2 / 99 | 0 / 0 | 1 / 1 | 1 / 1 |
+
+F480M: the guard keeps 0 pairs in every call.
+
+**The 10 guarded pairs** of the per-band merged calls (`guard_rows.txt`, `extra_rows.txt`, `xband_rows.txt`):
+- All 10 daophot rows are in the per-band raw and vetted tables at their own fluxes (81–1765), with `replaced_saturated` 0.
+- Without the guard (e8), 5 of them had a vetted row carrying the satstar's flux and position, and 5 had no vetted row.
+- All 10 are in the e8g cross-band catalogue. The e8 cross-band catalogue has no row within 0.03″ of any of them.
+
+**Scores, F212N, e8 → e8g** (leftovers ≥50/100/200/500/1000; craters ≥50/200/500; `o<tile>_compare_F212N.txt`):
+
+| tile | render | e8 | e8g |
+|---|---|---|---|
+| o045 | masked | 662/77/9/0/0; 9/0/0 | same |
+| o045 | unmasked | 816/157/42/21/14; 115/51/12 | 814/156/42/21/14; same craters |
+| o105 | masked | 472/49/6/0/0; 10/0/0 | same |
+| o105 | unmasked | 597/113/34/12/7; 86/39/14 | 596/113/34/12/7; same craters |
+| o138 | masked | 241/13/1/0/0; 8/0/0 | same |
+| o138 | unmasked | 326/56/28/20/13; 75/23/8 | 325/56/28/20/13; same craters |
+
+- **Regression scans** (13 px box, 100 MJy/sr, both directions, both renders; `o<tile>_scan_*.txt`): 0 regressions and 1 improvement, o045 (2612,2415), 139 → 8 MJy/sr.
+- **Residual difference map** (|e8g − e8| > 1 MJy/sr; `diff_sites.txt`): changes appear only at the guarded rows and at one vetting change, o105 (3555,3109).
+  - That o105 row is a daophot row of flux 199, in the e8 vetted table and not in the e8g one.
+  - Its residual peak goes 6.7 → 24.2 MJy/sr, below the 50 MJy/sr leftover threshold.
+  - Which vetting test drops it was not traced.
+- **F480M:** tables and grids are identical.
+- **Runtime** (`opt_<tile>_sacct.txt`, `post_sacct_final.txt`):
+  - finalize: 2:35:32, 2:11:05 and 2:01:08 for o045, o105 and o138 (e8: 2:15:41, 2:07:00 and 1:52:51);
+  - post: 0:10:05, 0:09:44 and 0:18:45.
+  - The jobs ran on other nodes than e8, so no difference is attributed to the guard.
+
 ## 4. Known accepted sites
 
 | site | band, render | value (MJy/sr) | cause | status | source |
 |---|---|---|---|---|---|
 | o045 (788,2389) | F212N unmasked, crater | depth 163 in e8nm; 87 in opt2nm and ctl6fin | #1395: the merge leaves out an exposure-6 row that fitted 0.40 of its box, and the larger flux deepens an existing over-subtraction | accepted 2026-12-03; all 81 pixels of its box are NaN in the masked render | e2e8 excerpt |
-| o045 (2612,2415) | F212N unmasked, leftover | residual max 146 in e8nm; 7 in opt2nm and ctl6fin | #1394 adds an exposure-1 row next to a single-exposure satstar; the merge and `replace_saturated` then lose the real star | fix pending as guard A (#1414); the e8g replay gives a box max of 8 | e2e8 excerpt |
+| o045 (2612,2415) | F212N unmasked, leftover | residual max 146 in e8nm; 7 in opt2nm and ctl6fin | #1394 adds an exposure-1 row next to a single-exposure satstar; the merge and `replace_saturated` then lose the real star | guard A (#1414), now in the recipe, clears it in the e8g replay (box max 139 → 8, section 3.9); e9 checks it under the whole recipe | e2e8 excerpt, `results/e2e8g/` |
 | o118 (220,4407), site 10 | F212N, leftover | 3×3 max 427 → 349 under the recipe floor | two-component site with one fitted row. The new row's core is over-subtracted (−85, −90). A residual of 349 remains 2.2 px away at (218,4406), where residual/data ≈ 0.59. The leftover rule does not count it. | accepted 2026-12-04 as a known two-component site | `pr1413_o118_comment.md`, `sites.json` |
 | o105 (9362,1291), site 1 | F212N masked, leftover | 201 | merge-lost row; it needs a merge split of two components 0.7 FWHM apart | accepted 2026-12-03 | diag12 excerpt (table, item 3) |
 | o105 (5368,4587), site 6 | F212N masked, leftover | 345 | real unseeded star in one exposure, with one DO_NOT_USE pixel at the core; no F480M frame covers it | accepted 2026-12-03 | diag12 excerpt |
 | o118 (330,111), site 7 | F212N masked, leftover | 939 | real unseeded star in one exposure; the F480M row lies at 0.012″ | accepted 2026-12-03 | diag12 excerpt |
 | o105 (7030,3275) and (6529,3558), sites 2 and 3 | F212N masked, leftovers | 254, 245 | F212N-only elongated knots, likely line emission | counted apart by the KNOT flag (section 3.4) | diag12 excerpt (item 2) |
+| o118 (637,3732) and (641,3740), sites 8 and 9 | F212N masked, leftovers | 308, 203 | they appear in the masked renders only, at the mask edge of a star 8.1 px away whose satstar fits were rejected; the "collapsed fit" mask rule as tested is not adopted (diag12 excerpt, item 4) | accepted 2026-12-04 as mask-edge sites | diag12 excerpt |
 
-Sites with no decision recorded:
-- **o118 (637,3732) and (641,3740), sites 8 and 9** (308 and 203 MJy/sr):
-  - They appear in the masked renders only, at the mask edge of a star 8.1 px away whose satstar fits were rejected.
-  - The offline count of a "collapsed fit" mask rule recommends not adopting that rule as tested (diag12 excerpt, item 4).
+To be checked in e9 (section 5):
 - **o138 (7366,4240), site 12** (287 MJy/sr, unsubtracted fraction 0.80):
   - It passes the 0.7 floor at that gate.
-  - No run has tested it under the floor.
+  - No finished run has tested it under the floor.
 
 ## 5. Pending
 
-- **Guard A** (#1414, `SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD`). It joins the recipe once its renders show no regression.
-  - The e2e8g replay on o045, o105 and o138 clears o045 (2612,2415), from a box max of 139 to 8.
-  - It adds no feature ≥100 MJy/sr.
-  - One o105 vetted row of flux 199 differs between the two runs; it was not traced (e2e8 excerpt, lines 306–347 of the source).
-  - #1414 is not in the trial merge of section 2.
+- **e9, the whole-recipe run** (planned 2026-12-04, 8–12 h; its results will be added to this PR):
+  - tree: `recipe-2026-12-reference` @ 77160018;
+  - tiles: o045, o105, o118, o130, o138, opt arm;
+  - environment: section 1.2, with `SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD=1`;
+  - options: section 1.1, with `--manual-seed-round-bright-frac-min=F212N=0.7,F480M=0.7` and `--manual-seed-round-bright-satstar-excl-px=3`;
+  - checks: the tables of section 3, o045 (2612,2415) and (788,2389), and o138 site 12.
+
+Guard A is no longer pending. It was added to the recipe on 2026-12-04, after the e8g replay
+(section 3.9) showed no new feature ≥100 MJy/sr.
 
 ## 6. Files
 
 - `results/env/`: environment snapshots, with scratch paths written as `<scratch>`.
   - `e8_opt_<tile>.txt`: e2e8, the five tiles.
+  - `e8g_opt_<tile>.txt`: the guard A replay, o045, o105 and o138.
   - `pair7_P_fanout_o105.txt`, `pair7_P_finalize_o105.txt`.
   - `pair8_P_fanout_o118.txt`, `pair8_P_finalize_o118.txt`, `pair8_X_finalize_o118.txt`.
 - `results/e2e8/`:
   - `score_tables.md` (all tiles and renders);
   - `knot_table_e8.md`, `knot_table_e7.md`, `knot_counts_e8.json`;
   - `e2e8_result_excerpt.md` (lines 1–110 and 306–347 of the e2e8 working notes).
+- `results/e2e8g/` (guard A replay):
+  - `guardA_replay_excerpt.md`: the "Guard A" section of the e2e8 working notes;
+  - `guard_rows.txt`, `extra_rows.txt`, `xband_rows.txt`, `diff_sites.txt`;
+  - per tile: `<tile>_guard_log.txt`, `<tile>_compare_F212N.{txt,json}`, `<tile>_scan_*_F212N.txt`;
+  - `opt_<tile>_sacct.txt`, `post_sacct_final.txt`, `opt_<tile>_crds_diff.txt`.
 - `results/pair7_o105/`: `deltas.json`, `sites.json`, `newrows.json`, `brick_purity.md`.
 - `results/pair8_o118/`:
   - `deltas.json`, `sites.json`, `newrows.json`, `support.json`;
@@ -537,9 +634,10 @@ Sites with no decision recorded:
   - `diag12_result_excerpt.md`: the twelve masked leftovers ≥200 MJy/sr of the stacked render, their groups and the follow-ups, including the KNOT rule;
   - `diag12_pair_tests_excerpt.md`: the o105 and o118 fraction-floor tests, the #1413 code notes, the offline exclusion checks.
 - `results/merge/`:
-  - `pr_bases.tsv`, `scan_prs.txt`, `conflict_file_overlap.txt`;
-  - `trial_merge_on_72337839.txt`, `trial_merge_on_803d0794.txt`, `…_orderB.txt`, `…_orderC.txt`;
-  - `pr_lines_in_recipe_tree.txt`.
+  - `pr_bases.tsv`, `scan_prs.txt`, `conflict_file_overlap.txt`, `conflict_file_overlap_1414.txt`;
+  - `trial_merge_with_1414_on_72337839.txt` (order A), `trial_merge_with_1414_last_on_72337839.txt`, `trial_merge_1414_alone_on_72337839.txt`;
+  - `trial_merge_on_72337839.txt`, `trial_merge_on_803d0794.txt`, `…_orderB.txt`, `…_orderC.txt` (without #1414);
+  - `pr_lines_in_recipe_tree.txt` (against 2c76082c), `pr_lines_in_reference_branch.txt` (against 77160018).
 - `results/runtime_sacct.txt`.
 - `scripts/`:
   - `scan_prs.sh`: for each recipe variable or option, whether origin/main has it and which open PR's own commits add it, by `git log -S` over base..head.
