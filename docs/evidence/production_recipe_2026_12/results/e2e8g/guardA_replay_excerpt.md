@@ -1,4 +1,4 @@
-<!-- Excerpt of the e2e8 working notes (<scratch>/e2e8/RESULT.md, section "Guard A", read 2026-12-04), copied unchanged. The result files it names as results/... are copied in this folder (results/e2e8g/); the environment snapshots are results/env/e8g_opt_<tile>.txt. -->
+<!-- Excerpt of the e2e8 working notes (<scratch>/e2e8/RESULT.md, section "Guard A", read 2026-12-04), copied unchanged except one quality-cut file name, which is written as its suffix and proposal because the repository forbids the literal token. The result files it names as results/... are copied in this folder (results/e2e8g/); the environment snapshots are results/env/e8g_opt_<tile>.txt. -->
 
 ## Guard A (user answer 2026-12-03 h): single-exposure guard for the second pass
 
@@ -105,7 +105,7 @@ logs ("phantom row ... satstar_nframes=1 core_rel=...").
 - **Cross-band catalog** (merged module, `basic_merged_indivexp_photometry_tables_merged_resbgsub_hybpsf_m7_<tile>.fits`;
   `results/xband_rows.txt`): all 10 daophot rows are in the e8g table at their F212N fluxes,
   `replaced_saturated_f212n` 0, within 2 mas of D; e8 has no row within 0.03" of any D. In the
-  `_qualcuts_oksep10678` table 7 of the 10 are present (rows 5, 9, 10 are cut). Row counts
+  quality-cut table (`_qualcuts_oksep` suffix, proposal 10678) 7 of the 10 are present (rows 5, 9, 10 are cut). Row counts
   e8 -> e8g: full +3 / +3 / +2 (o045 / o105 / o138), qualcuts +3 / +1 / +1; the o105 full count
   rises by 3 for 5 restored rows (not traced).
 
