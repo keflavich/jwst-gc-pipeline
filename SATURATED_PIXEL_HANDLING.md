@@ -653,6 +653,21 @@ these flag sets would remove the footgun of setting them individually.)*
   neighbour guard's floor.  In the residual rendered without the footprint
   mask, the 13 px box maximum at the 8 daophot positions is 52–146 MJy/sr;
   the K=4 footprint mask covers all 8 boxes.
+  A finalize-only replay of o045, o105 and o138 with the guard on logged 10
+  guarded pairs in the per-band merged F212N calls (o045 3, o105 5, o138 2)
+  and none in F480M.  Eight are the census rows.  In the other two the
+  satstar lies 0.93″ and 0.86″ from a brighter `replaced_saturated` row, and
+  without the guard the post-merge satstar dedup
+  (`_clean_offfov_dups_and_offfield`, next item) deleted the overwritten
+  row, so the final-table census does not list them.  With the guard all 10
+  daophot rows (fluxes 81–1765) are in the vetted catalogs.  For the 8
+  census pairs the appended satstar row has the position and flux the
+  second pass wrote without the guard, and the phantom-satstar veto drops 3
+  of them from the vetted catalog, as it dropped the overwritten rows
+  without the guard; for the other two the dedup deletes the appended
+  satstar row.  The unmasked residual box maximum at the 8 census positions falls
+  from 52–146 to 10–33 MJy/sr, and no other leftover or crater of
+  100 MJy/sr or more appears or disappears.
 - **Post-merge off-FOV cleanup** (`_clean_offfov_dups_and_offfield`): off-FOV
   `replaced_saturated` rows within 1.0″ collapse to one row (the per-frame fits of
   an off-FOV star scatter wider than the 0.15″ dedup). In-field rows follow
