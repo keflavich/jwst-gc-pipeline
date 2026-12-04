@@ -219,3 +219,21 @@ def test_only_2221_o002_changes_table_when_asked_as_miri():
                                              instrument="miri")):
                 differ.add((cfg.proposal, field))
     assert differ == {("2221", "002")}
+
+
+def test_roll_is_eligible_but_a_regeneration_does_not_apply_it():
+    """The entry's notes: the 2221 o002 roll rows are now eligible for brick
+    MIRI, but PipelineMIRI.fix_alignment rolls a frame only for an inherited
+    bulk, so a regeneration applies the recorded totals to unrolled frames --
+    the configuration they were verified in (job 54094831, 38.7 mas)."""
+    import pathlib
+    import re
+    assert not AC.roll_blocked_by_locked_table("2221", "002", instrument="miri")
+    assert AC.roll_blocked_by_locked_table("2221", "002")
+    assert AC.inherited_bulk("2221", "002", "mirimage") is None
+    src = (pathlib.Path(AC.__file__).parent / "PipelineMIRI.py").read_text()
+    calls = [m.start() for m in re.finditer(r"\bensure_roll\w*\(", src)]
+    assert len(calls) == 1, "PipelineMIRI gained a roll call: revisit the entry's Roll note"
+    guard = src.rfind("if inherited_bulk(proposal_id, field, 'mirimage') is not None:",
+                      0, calls[0])
+    assert guard != -1 and src.count("\n", guard, calls[0]) <= 4
