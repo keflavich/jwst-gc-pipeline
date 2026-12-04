@@ -1,0 +1,167 @@
+[
+ {
+  "ra": 266.7234055327997,
+  "dec": -28.542184018710255,
+  "flux": 3402.6,
+  "snr": 91.8,
+  "host_sep_arcsec": 0.107,
+  "host_sep_px": 3.44,
+  "host_flux_X": 7134.0,
+  "host_flux_P": 7134.0,
+  "sum_P_over_host_X": 1.477,
+  "host_flags": {
+   "is_saturated": "False",
+   "replaced_saturated": "False",
+   "seed_satcomp": null,
+   "nmatch_good": "1"
+  },
+  "new_flags": {
+   "is_saturated": "False",
+   "replaced_saturated": "False",
+   "seed_satcomp": null,
+   "nmatch_good": "1"
+  },
+  "n_f480m_near_host": 1,
+  "f480m_within_0p2": [
+   {
+    "flux": 1034.6,
+    "d_new": 0.082,
+    "d_host": 0.028
+   }
+  ],
+  "f480m_separate": false
+ },
+ {
+  "ra": 266.6975820832888,
+  "dec": -28.476361248211422,
+  "flux": 993.8,
+  "snr": 55.1,
+  "host_sep_arcsec": 0.089,
+  "host_sep_px": 2.85,
+  "host_flux_X": 2598.9,
+  "host_flux_P": 2408.4,
+  "sum_P_over_host_X": 1.309,
+  "host_flags": {
+   "is_saturated": "False",
+   "replaced_saturated": "False",
+   "seed_satcomp": null,
+   "nmatch_good": "6"
+  },
+  "new_flags": {
+   "is_saturated": "False",
+   "replaced_saturated": "False",
+   "seed_satcomp": null,
+   "nmatch_good": "6"
+  },
+  "n_f480m_near_host": 1,
+  "f480m_within_0p2": [
+   {
+    "flux": 762.4,
+    "d_new": 0.077,
+    "d_host": 0.012
+   }
+  ],
+  "f480m_separate": false
+ },
+ {
+  "ra": 266.71372065442904,
+  "dec": -28.513496037339667,
+  "flux": 759.4,
+  "snr": 46.7,
+  "host_sep_arcsec": 0.137,
+  "host_sep_px": 4.39,
+  "host_flux_X": 2095.9,
+  "host_flux_P": 2095.9,
+  "sum_P_over_host_X": 1.362,
+  "host_flags": {
+   "is_saturated": "False",
+   "replaced_saturated": "False",
+   "seed_satcomp": null,
+   "nmatch_good": "3"
+  },
+  "new_flags": {
+   "is_saturated": "False",
+   "replaced_saturated": "False",
+   "seed_satcomp": null,
+   "nmatch_good": "6"
+  },
+  "n_f480m_near_host": 1,
+  "f480m_within_0p2": [
+   {
+    "flux": 588.0,
+    "d_new": 0.103,
+    "d_host": 0.034
+   }
+  ],
+  "f480m_separate": false
+ },
+ {
+  "ra": 266.7016608750364,
+  "dec": -28.5274073669044,
+  "flux": 689.6,
+  "snr": 47.4,
+  "host_sep_arcsec": 0.074,
+  "host_sep_px": 2.37,
+  "host_flux_X": 843.9,
+  "host_flux_P": 696.1,
+  "sum_P_over_host_X": 1.642,
+  "host_flags": {
+   "is_saturated": "False",
+   "replaced_saturated": "False",
+   "seed_satcomp": null,
+   "nmatch_good": "3"
+  },
+  "new_flags": {
+   "is_saturated": "False",
+   "replaced_saturated": "False",
+   "seed_satcomp": null,
+   "nmatch_good": "2"
+  },
+  "n_f480m_near_host": 2,
+  "f480m_within_0p2": [
+   {
+    "flux": 170.4,
+    "d_new": 0.005,
+    "d_host": 0.069
+   },
+   {
+    "flux": 120.7,
+    "d_new": 0.092,
+    "d_host": 0.018
+   }
+  ],
+  "f480m_separate": true
+ },
+ {
+  "ra": 266.6860990956042,
+  "dec": -28.471155495967608,
+  "flux": 642.7,
+  "snr": 35.6,
+  "host_sep_arcsec": 0.131,
+  "host_sep_px": 4.2,
+  "host_flux_X": 3012.6,
+  "host_flux_P": 2999.6,
+  "sum_P_over_host_X": 1.209,
+  "host_flags": {
+   "is_saturated": "False",
+   "replaced_saturated": "False",
+   "seed_satcomp": null,
+   "nmatch_good": "4"
+  },
+  "new_flags": {
+   "is_saturated": "False",
+   "replaced_saturated": "False",
+   "seed_satcomp": null,
+   "nmatch_good": "6"
+  },
+  "n_f480m_near_host": 1,
+  "f480m_within_0p2": [
+   {
+    "flux": 2030.0,
+    "d_new": 0.126,
+    "d_host": 0.009
+   }
+  ],
+  "f480m_separate": false
+ }
+]
