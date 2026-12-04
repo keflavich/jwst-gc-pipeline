@@ -17,7 +17,7 @@ Summary:
 - **Recipe.** 10 command-line options and 36 environment switches (section 1); 4 of the options and 7 of the
   switches are already on main.
 - **PRs.** The recipe needs 25 open draft PRs. A trial merge of their heads onto origin/main 72337839,
-  in the order of section 2, merges 20 cleanly and stops on 5: #1367, #1408, #1371, #1394, #1410.
+  in the order of section 2, merges 20 cleanly and conflicts on 5: #1367, #1408, #1371, #1394, #1410.
 - **Four tiles, masked render** (o105, o118, o130, o138; sums; e2e8 against the production render):
   - F212N: whole-star leftovers ≥100 MJy/sr 702 → 79; big craters ≥50 MJy/sr 1382 → 28.
   - F480M: leftovers ≥100 MJy/sr 518 → 17; craters ≥50 MJy/sr 163 → 1.
