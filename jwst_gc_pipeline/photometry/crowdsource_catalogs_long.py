@@ -6198,6 +6198,22 @@ def main(smoothing_scales={'f182m': 0.25, 'f187n':0.25, 'f212n':0.55,
                          "i2d seed, in units of the PSF standard deviation (FWHM / 2.355; "
                          "default 0.60): a streak or a single-pixel spike is thinner than "
                          "a star.  0 = no cut.")
+    parser.add_option("--manual-m7-seed-crossband-forced-det-min",
+                    dest="manual_m7_seed_crossband_forced_det_min",
+                    type='string', action='callback', callback=band_option_callback,
+                    metavar='VALUE|BAND=VALUE,...',
+                    default=MANUAL_DEFAULTS['manual_m7_seed_crossband_forced_det_min'],
+                    help="Cross-band forced seed of the m7 own-band seed: a row of another "
+                         "band's m6 vetted catalog that no seed row lies within one FWHM of "
+                         "becomes a seed of this band when the 3x3 peak of this band's "
+                         "detection image (m6 residual minus its background, MJy/sr) there "
+                         "is at least this, away from holes and outside the predicted "
+                         "footprint-mask disc of every saturated row of this band's m6 "
+                         "vetted catalog.  0 = off (the default).  A number applies to "
+                         "every band; BAND=VALUE pairs (F212N=100,F480M=0) set the bands they "
+                         "name and leave every other band off.  The disc prediction is "
+                         "fitted for F212N only; another band with a positive value stops "
+                         "the run (docs/evidence/crossband_forced_seed).")
     parser.add_option("--manual-seed-sharp-lo", dest="manual_seed_sharp_lo",
                     type='float', default=MANUAL_DEFAULTS['manual_seed_sharp_lo'],
                     help="DAOStarFinder sharpness lower bound for the residual seed "
