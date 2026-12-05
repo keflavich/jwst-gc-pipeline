@@ -17,6 +17,7 @@ from jwst_gc_pipeline.photometry import psf_preflight
 from jwst_gc_pipeline.photometry import satstar_cache as _satstar_cache
 from jwst_gc_pipeline.photometry import single_exposure_events as _single_exposure_events
 from jwst_gc_pipeline.photometry import residual_footprint_mask as _residual_footprint_mask
+from jwst_gc_pipeline.photometry import static_hot_pixels as _static_hot_pixels
 from jwst_gc_pipeline.photometry.manual_defaults import MANUAL_DEFAULTS
 from jwst_gc_pipeline.photometry.band_option import band_option_callback
 from jwst_gc_pipeline.photometry.catalog_dtypes import downcast_catalog_dtypes
@@ -3279,6 +3280,10 @@ def single_exposure_event_masks(files):
     are judged in their own frame.  Only the frames that carry a masked pixel
     are keys.  The answer is kept per (file, size, mtime) list and switch
     state, so the data and the residual mosaic of one run share one detection.
+
+    The static list of recurring warm pixels (env ``STATIC_HOT_PIXEL_MASK``,
+    ``static_hot_pixels``) is added last, to the frames of its detectors and
+    filters on the full-frame grid.
     """
     events_on = _single_exposure_events.event_mask_enabled()
     ramp_on = _single_exposure_events.ramp_event_enabled()
@@ -3292,11 +3297,13 @@ def single_exposure_event_masks(files):
         print(f"WARNING positive spikes: {_single_exposure_events.ENV_SPIKE_UNUSABLE}="
               f"{spike_unusable} has no effect while "
               f"{_single_exposure_events.ENV_SPIKE} is off", flush=True)
-    if not (events_on or ramp_on or nsigma or spike_min or sat_nsigma):
+    hot_version = _static_hot_pixels.static_hot_pixel_version()
+    if not (events_on or ramp_on or nsigma or spike_min or sat_nsigma or hot_version):
         return {}
     files = sorted({os.fspath(f) for f in files})
     key = (tuple((f, os.stat(f).st_size, os.stat(f).st_mtime_ns) for f in files),
-           events_on, ramp_on, nsigma, spike_min, spike_unusable, sat_nsigma, sat_filters)
+           events_on, ramp_on, nsigma, spike_min, spike_unusable, sat_nsigma, sat_filters,
+           hot_version)
     hit = _EVENT_MASK_CACHE.get(key)
     if hit is not None:
         return hit
@@ -3392,8 +3399,37 @@ def single_exposure_event_masks(files):
               + (f"; {_single_exposure_events.ENV_SPIKE_UNUSABLE}={spike_unusable}: "
                  f"{n_missing} of the spikes have a missing neighbour"
                  if spike_unusable else ""), flush=True)
+    if hot_version:
+        masks = _add_static_hot_pixels(files, masks, hot_version)
     _EVENT_MASK_CACHE.clear()
     _EVENT_MASK_CACHE[key] = masks
+    return masks
+
+
+def _add_static_hot_pixels(files, masks, version):
+    """``masks`` with the pixels of the static hot-pixel list ``version``
+    (``static_hot_pixels.frame_mask``) ORed into every frame of ``files`` that
+    the list applies to.  Prints one summary line."""
+    masks = dict(masks)
+    n_px = 0
+    n_fr = 0
+    skipped = {'detector': 0, 'filter': 0, 'shape': 0}
+    for f in files:
+        with fits.open(f, memmap=False) as hdul:
+            header = hdul[0].header
+            shape = hdul['SCI'].shape
+        hot, reason = _static_hot_pixels.frame_mask(header, shape, version)
+        if hot is None:
+            skipped[reason] += 1
+            continue
+        n_px += int(hot.sum())
+        n_fr += 1
+        masks[f] = masks[f] | hot if f in masks else hot
+    print(f"static hot pixels: list {version}, {n_px} px set to DO_NOT_USE in "
+          f"{n_fr} of {len(files)} frames; frames left alone: "
+          f"{skipped['detector']} with no list for the detector, "
+          f"{skipped['filter']} of another filter, {skipped['shape']} on another "
+          f"pixel grid ({_static_hot_pixels.ENV_STATIC})", flush=True)
     return masks
 
 
