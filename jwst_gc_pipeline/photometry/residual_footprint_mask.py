@@ -68,6 +68,24 @@ the second.  A row takes the largest radius among the disk of its saturated area
 tiers whose flux it reaches, so the second tier is normally set at a lower flux and a
 smaller radius than the first.
 
+A seventh, optional setting covers the bright stars that nothing models.  A star whose
+satstar fit the gates (``fit_quality_gate``, ``implied_peak_gate``, ...) rejected in every
+exposure has no consolidated satstar row, and when the merged catalog has no row near it
+either, the residual keeps the whole star; the DQ_SATURATED dilation blanks its core, and
+its wing leaves bright peaks at the edge of that disc (gc-treasury 10678 F212N: 15 masked
+leftovers above 100 MJy/sr at 6 such stars over five tiles).
+``MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED`` blanks a disc of
+``MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED_RADIUS_ARCSEC`` (default 0.47 arcsec) around
+each of them (``read_unfit_rejected``): the gate-rejected rows of the observation are
+grouped within ``UNFIT_MATCH_ARCSEC`` (0.1 arcsec) across exposures, brightest first; a
+group with a consolidated satstar row or a row of the rendered catalog within 0.1 arcsec
+is left out, and so is one whose largest ``flux_fit`` is below
+``MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED_FLUX_MIN`` (default 5000).  Every row of the
+rejected table counts, whatever gate rejected it and whether or not it is flagged
+``sidelobe_maskable``.  The stars stay uncatalogued; the list of the stars a disc covers
+is written next to the residual i2d (``unfit_list_path``), so that the completeness gap
+is on record.
+
 With the snowball veto on (``SATSTAR_SNOWBALL_VETO_FRAC``), the disks leave out the
 consolidated rows it vetoes (``read_satstars``): ``replace_saturated`` writes and appends
 no vetoed row, so such a disk would blank the daophot star the veto restored.
@@ -85,7 +103,9 @@ measured the final residual only, so the mask is scoped to the m7 pass unless
 import math
 import os
 
+import astropy.units as u
 import numpy as np
+from astropy.coordinates import CartesianRepresentation, SkyCoord, concatenate
 from astropy.io import fits
 from astropy.table import Table
 from astropy.wcs import WCS
@@ -137,6 +157,29 @@ DEFAULT_DQSAT_MIN_PX = 4
 #: width in mosaic pixels of the guard band along the edge of the data footprint; off
 #: unless above 0, and read only when ``KFAC`` is on
 ENV_EDGE_PX = 'MERGEDCAT_FOOTPRINT_MASK_EDGE_PX'
+
+#: also blank a disc around every star whose satstar fits the gates rejected and that
+#: has no consolidated satstar row and no rendered catalog row; an on/off switch, off
+#: by default, and read only when ``KFAC`` is on
+ENV_UNFIT = 'MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED'
+
+#: radius in arcsec of the disc of ``ENV_UNFIT``
+ENV_UNFIT_RADIUS = 'MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED_RADIUS_ARCSEC'
+
+DEFAULT_UNFIT_RADIUS_ARCSEC = 0.47
+
+#: smallest ``flux_fit`` (the largest over the star's rejected rows) of a disc of
+#: ``ENV_UNFIT``, in the units of the rejected table's ``flux_fit``
+ENV_UNFIT_FLUX_MIN = 'MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED_FLUX_MIN'
+
+DEFAULT_UNFIT_FLUX_MIN = 5000.0
+
+#: arcsec within which rejected rows are one star, and within which a consolidated
+#: satstar row or a rendered catalog row models it
+UNFIT_MATCH_ARCSEC = 0.1
+
+#: suffix that ``unfit_list_path`` puts in place of the residual i2d's ``.fits``
+UNFIT_LIST_SUFFIX = '_unfit_rejected_satstars.ecsv'
 
 #: the SATURATED bit of a JWST pixel DQ array
 DQ_SATURATED = 2
@@ -346,6 +389,37 @@ def edge_params():
     return _env_number(ENV_EDGE_PX, 0.0)
 
 
+def unfit_params():
+    """``(radius_arcsec, flux_min)`` of the unfit-rejected discs, ``(0.0, None)`` when off.
+
+    On when ``MERGEDCAT_FOOTPRINT_MASK_KFAC`` is above 0 and
+    ``MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED`` is ``1/true/yes/on``; the radius
+    (``..._RADIUS_ARCSEC``, default 0.47) and the flux (``..._FLUX_MIN``, default 5000)
+    are read only then, so a stray one cannot break a default run.
+    ``0/false/no/off`` (any case) and unset or blank are off.
+
+    Raises ``ValueError`` naming the variable for a switch value that is neither, for a
+    radius or flux that is not a finite number >= 0, and for a radius of 0 (a switch
+    that would otherwise blank nothing).
+    """
+    if mask_params()[0] <= 0.0:
+        return 0.0, None
+    raw = os.environ.get(ENV_UNFIT, '')
+    value = raw.strip().lower()
+    if not value or value in _SWITCH_OFF:
+        return 0.0, None
+    if value not in _SWITCH_ON:
+        raise ValueError(
+            f"{ENV_UNFIT}={raw!r} is not a recognised on/off value; use one of "
+            f"{'/'.join(_SWITCH_ON)} or {'/'.join(_SWITCH_OFF)} (case-insensitive), "
+            f"or leave it unset (off)")
+    radius = _env_number(ENV_UNFIT_RADIUS, DEFAULT_UNFIT_RADIUS_ARCSEC)
+    if radius <= 0.0:
+        raise ValueError(f"{ENV_UNFIT_RADIUS}={os.environ.get(ENV_UNFIT_RADIUS)!r}: "
+                         f"expected a disc radius in arcsec above 0")
+    return radius, _env_number(ENV_UNFIT_FLUX_MIN, DEFAULT_UNFIT_FLUX_MIN)
+
+
 def mask_passes():
     """Passes whose residual i2d gets the mask (``MERGEDCAT_FOOTPRINT_MASK_PASSES``).
 
@@ -506,6 +580,184 @@ def read_maskable_rejected(basepath, filtername, proposal_id, field, target=None
             f"{' or '.join(missing)} column")
     flag = np.ma.filled(np.ma.asarray(tbl[MASKABLE_COLUMN]), False).astype(bool)
     return tbl[flag]
+
+
+def group_unfit_rejected(rejected, modelled, flux_min,
+                         match_arcsec=UNFIT_MATCH_ARCSEC):
+    """The stars of the gate-rejected rows ``rejected`` that nothing models.
+
+    ``rejected`` has ``skycoord_fit`` and ``flux_fit`` (and ``reject_reason`` when the
+    satstar stage wrote it), one row per rejected fit per exposure.  The rows are
+    grouped brightest first: an ungrouped row takes every ungrouped row within
+    ``match_arcsec`` into its group.  A group is a star at the mean position of its
+    rows with the largest ``flux_fit`` of its rows.  A star with a position of
+    ``modelled`` (a ``SkyCoord``: the consolidated satstar rows and the rendered
+    catalog rows) within ``match_arcsec``, or with a flux below ``flux_min`` (or no
+    finite flux), is left out.
+
+    Returns a ``Table`` of the remaining stars with ``ra``, ``dec`` (deg),
+    ``flux_fit``, ``n_rows`` (rejected rows in the group) and ``reject_reason`` (the
+    distinct reasons, comma-separated), brightest first; ``meta`` holds ``n_groups``,
+    ``n_modelled`` (groups left out for a model row) and ``n_below_flux`` (groups left
+    out for their flux, among the others).
+    """
+    out = Table({'ra': np.empty(0), 'dec': np.empty(0), 'flux_fit': np.empty(0),
+                 'n_rows': np.empty(0, dtype=int),
+                 'reject_reason': np.empty(0, dtype='U64')})
+    out.meta.update({'n_groups': 0, 'n_modelled': 0, 'n_below_flux': 0})
+    n = len(rejected)
+    if n == 0:
+        return out
+    sky = SkyCoord(rejected['skycoord_fit']).icrs
+    flux = np.asarray(np.ma.filled(np.ma.asarray(rejected['flux_fit'], dtype=float),
+                                   np.nan), dtype=float)
+    reasons = ([str(r).strip() for r in rejected['reject_reason']]
+               if 'reject_reason' in rejected.colnames else [''] * n)
+    neighbours = [[] for _ in range(n)]
+    if n > 1:
+        i1, i2, _, _ = sky.search_around_sky(sky, match_arcsec * u.arcsec)
+        for a, b in zip(i1, i2):
+            neighbours[a].append(b)
+    group = np.full(n, -1)
+    n_groups = 0
+    for k in np.argsort(-np.nan_to_num(flux, nan=-np.inf), kind='stable'):
+        if group[k] >= 0:
+            continue
+        group[k] = n_groups
+        for j in neighbours[k]:
+            if group[j] < 0:
+                group[j] = n_groups
+        n_groups += 1
+    xyz = sky.cartesian.xyz.value
+    centre = np.array([xyz[:, group == q].mean(axis=1) for q in range(n_groups)]).T
+    centres = SkyCoord(CartesianRepresentation(*centre), frame='icrs')
+    g_flux = np.array([np.fmax.reduce(flux[group == q]) for q in range(n_groups)])
+    g_rows = np.array([int((group == q).sum()) for q in range(n_groups)])
+    g_why = [','.join(sorted({reasons[i] for i in np.nonzero(group == q)[0]} - {''}))
+             for q in range(n_groups)]
+    near = np.zeros(n_groups, dtype=bool)
+    if modelled is not None and len(modelled):
+        _, sep, _ = centres.match_to_catalog_sky(modelled.icrs)
+        near = sep.arcsec <= match_arcsec
+    with np.errstate(invalid='ignore'):
+        bright = g_flux >= flux_min
+    keep = ~near & bright
+    order = np.argsort(-g_flux[keep], kind='stable')
+    idx = np.nonzero(keep)[0][order]
+    out = Table({'ra': centres.ra.deg[idx], 'dec': centres.dec.deg[idx],
+                 'flux_fit': g_flux[idx], 'n_rows': g_rows[idx],
+                 'reject_reason': np.array([g_why[i] for i in idx], dtype='U64')})
+    out.meta.update({'n_groups': int(n_groups), 'n_modelled': int(near.sum()),
+                     'n_below_flux': int((~near & ~bright).sum())})
+    return out
+
+
+def read_unfit_rejected(basepath, filtername, proposal_id, field, catalog_sky,
+                        target=None, phase=None, frames=None,
+                        flux_min=DEFAULT_UNFIT_FLUX_MIN):
+    """The stars whose satstar fits the gates rejected and that nothing models.
+
+    ``group_unfit_rejected`` of every row of the ``*_satstar_rejected.fits`` that
+    ``load_rejected_satstar_catalog`` reads for the merge (the scope, phase and frame
+    variants of ``read_maskable_rejected``, with the sky position re-projected through
+    the frame's current GWCS), against the consolidated satstar rows
+    (``read_satstars``, without the rows the snowball veto vetoes) and
+    ``catalog_sky`` (a ``SkyCoord`` of the rendered catalog rows).  Nothing is
+    written.
+
+    Raises ``FootprintMaskUnavailable`` when the merge reads the primary satstar
+    catalog, when there are no rejected files or no consolidated satstar catalog, and
+    when the rejected rows lack ``skycoord_fit`` or ``flux_fit``.
+    """
+    from jwst_gc_pipeline.photometry import merge_catalogs
+    from jwst_gc_pipeline.photometry.satstar_phase_selection import (
+        normalise_frame_variants, satstar_frame_variant)
+    _refuse_primary_catalog(filtername, target, basepath, proposal_id, field)
+    variants = normalise_frame_variants(
+        {satstar_frame_variant(f) for f in (frames or ())} - {''})
+    kwargs = {'target': target} if target else {}
+    tbl = merge_catalogs.load_rejected_satstar_catalog(
+        filtername, basepath=basepath, proposal_id=proposal_id, field=field,
+        phase=phase, frame_variants=variants, refresh_sky=True, **kwargs)
+    if tbl is None:
+        raise FootprintMaskUnavailable(
+            f"no gate-rejected satstar files for {filtername}")
+    missing = [c for c in ('skycoord_fit', 'flux_fit') if c not in tbl.colnames]
+    if missing:
+        raise FootprintMaskUnavailable(
+            f"the rejected satstar table of {filtername} has no "
+            f"{' or '.join(missing)} column")
+    satstars = read_satstars(basepath, filtername, proposal_id, field, target=target,
+                             phase=phase, frames=frames)
+    parts = [SkyCoord(satstars['skycoord_fit']).icrs] if len(satstars) else []
+    if catalog_sky is not None and len(catalog_sky):
+        parts.append(catalog_sky.icrs)
+    modelled = concatenate(parts) if parts else None
+    return group_unfit_rejected(tbl, modelled, flux_min)
+
+
+def unfit_list_path(i2d_path):
+    """Path of the list of the stars that ``mask_residual_unfit`` covers in
+    ``i2d_path``: the i2d path with ``UNFIT_LIST_SUFFIX`` in place of ``.fits``."""
+    root, ext = os.path.splitext(os.fspath(i2d_path))
+    return (root if ext == '.fits' else os.fspath(i2d_path)) + UNFIT_LIST_SUFFIX
+
+
+def mask_residual_unfit(i2d_path, stars, radius_arcsec, flux_min=None):
+    """Blank a disc of ``radius_arcsec`` around each of ``stars`` in the SCI plane of
+    ``i2d_path`` and write their list.
+
+    ``stars`` is a table of ``read_unfit_rejected``.  The file is updated in place;
+    the SCI header records ``FPUNFN`` (stars), ``FPUNFR`` (radius in arcsec) and, when
+    given, ``FPUNFF`` (``flux_min``).  The list (``unfit_list_path``, ECSV) is
+    ``stars`` with the zero-based mosaic pixel position (``x``, ``y``), the radius in
+    mosaic pixels (``radius_px``) and whether the centre lies on the image
+    (``on_image``); it is written even when ``stars`` is empty.  Returns a dict with
+    ``stars``, ``on_image``, ``pixels`` (finite pixels that became NaN), ``finite``
+    (finite pixels before), ``scale`` (arcsec per mosaic pixel), ``radius_px`` and
+    ``list_path``.
+    """
+    with fits.open(i2d_path, mode='update', memmap=False) as hdul:
+        sci = hdul['SCI'].data
+        wcs = WCS(hdul['SCI'].header)
+        scale = float(np.sqrt(np.prod(proj_plane_pixel_scales(wcs)[:2]))) * 3600.0
+        radius_px = float(radius_arcsec) / scale
+        if len(stars):
+            x, y = wcs.world_to_pixel(SkyCoord(np.asarray(stars['ra'], dtype=float),
+                                               np.asarray(stars['dec'], dtype=float),
+                                               unit='deg'))
+            x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+        else:
+            x = y = np.empty(0)
+        pixels = mask_disks(sci, x, y, np.full(len(x), radius_px))
+        finite = int(np.count_nonzero(np.isfinite(sci))) + pixels
+        header = hdul['SCI'].header
+        header['FPUNFN'] = (len(x), 'unfit gate-rejected satstar discs: stars')
+        header['FPUNFR'] = (float(radius_arcsec),
+                            'unfit gate-rejected satstar discs: radius [arcsec]')
+        if flux_min is not None:
+            header['FPUNFF'] = (float(flux_min),
+                                'unfit gate-rejected satstar discs: flux_fit min')
+        hdul['SCI'].data = sci
+        hdul.flush()
+        ny, nx = sci.shape
+    listed = Table(stars, copy=True)
+    listed['x'] = x
+    listed['y'] = y
+    listed['radius_px'] = np.full(len(x), radius_px)
+    listed['on_image'] = ((x > -0.5) & (x < nx - 0.5) & (y > -0.5) & (y < ny - 0.5))
+    listed.meta.update({'residual_i2d': os.path.basename(os.fspath(i2d_path)),
+                        'radius_arcsec': float(radius_arcsec),
+                        'flux_min': None if flux_min is None else float(flux_min),
+                        'match_arcsec': UNFIT_MATCH_ARCSEC,
+                        'note': ('stars whose satstar fits the gates rejected, with '
+                                 'no consolidated satstar row and no catalog row; '
+                                 'they are not in the catalog')})
+    path = unfit_list_path(i2d_path)
+    listed.write(path, format='ascii.ecsv', overwrite=True)
+    return {'stars': len(x), 'on_image': int(listed['on_image'].sum()),
+            'pixels': pixels, 'finite': finite, 'scale': scale,
+            'radius_px': radius_px, 'list_path': path}
 
 
 def mask_disks(sci, x, y, radius):

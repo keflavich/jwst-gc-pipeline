@@ -1281,6 +1281,41 @@ these flag sets would remove the footgun of setting them individually.)*
     do not read the rejected files.  The default of the loader is unchanged.  The model
     i2d, the data i2d and the catalogs are as before: a rejected row has no model row
     and no catalog entry.
+  - Gate-rejected stars that nothing models (`MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED`,
+    with `..._UNFIT_REJECTED_RADIUS_ARCSEC`, default 0.47, and
+    `..._UNFIT_REJECTED_FLUX_MIN`, default 5000; `residual_footprint_mask`).  A star whose
+    satstar fit the gates (`fit_quality_gate`, `implied_peak_gate`) reject in every
+    exposure has no consolidated row; when no row of the merged catalog sits on it
+    either, nothing models it.  The extension above covers only the rejected fits flagged
+    `sidelobe_maskable`, and the DQ_SATURATED footprint below covers the saturated core,
+    so the wing outside that core stays in the residual.  This setting adds a disc of
+    fixed radius around each such star.  Off unless `KFAC` is above 0 and the variable is
+    `1/true/yes/on`; the three variables are not read otherwise (`0/false/no/off`, unset
+    and blank are off).  Any other value of the switch, a radius of 0 or below, or a value
+    that is not a number raises before any residual is rendered.  The rows are all rows
+    of the `*_satstar_rejected.fits` files that `load_rejected_satstar_catalog` reads, with
+    the scope, phase and frame variants of the extension above and `skycoord_fit`
+    re-projected through each frame's current GWCS, whatever the reject reason and
+    whether or not `sidelobe_maskable` is set.  They are grouped brightest first within
+    0.1" (one group per star across its exposures; position = mean of the rows, flux =
+    largest `flux_fit`).  A group within 0.1" of a consolidated satstar row or of a row
+    of the merged catalog that the render reads counts as modelled and is left out, and so
+    is a group below `FLUX_MIN`.  The discs are NaN in the residual i2d, applied after
+    the satstar disks and before the DQ_SATURATED footprint.  The SCI header records
+    `FPUNFN` (stars), `FPUNFR` (radius, arcsec) and `FPUNFF` (flux threshold), and the
+    stars are listed beside the residual i2d in `<residual i2d stem>_unfit_rejected_satstars.ecsv`
+    (sky position, `flux_fit`, `n_rows`, reject reasons, mosaic `x` and `y`, `radius_px`,
+    `on_image`).  These stars stay out of the catalog: the list records a known
+    completeness gap, and the discs also hide the catalog rows inside them from the
+    residual metric.  Missing rejected files, rejected rows without `flux_fit`, or a
+    missing consolidated catalog skip the discs with a warning and keep the other masks.
+    Diagnosis (2026-12 recipe replay of o045, o105, o118, o130 and o138): 15 F212N
+    leftovers in the masked residual i2d (104-308 MJy/sr) sit 1.4-4.2 px outside the
+    DQ_SATURATED mask edge of 6 stars of this kind (rejected `flux_fit` 5582 to 2.7e4).
+    An emulation of the rule at 0.47" (15 F212N mosaic pixels) reaches 12 of the 15
+    (o045 6, o118 6) and NaNs 0.080-0.126 % more of the finite F212N residual i2d pixels
+    per tile; its discs hold 132-316 such stars and 477-1488 merged catalog rows per tile.
+    At 0.315" it reaches 9 of the 15.  No F480M leftover is near such a disc.
   - DQ_SATURATED footprint (`MERGEDCAT_FOOTPRINT_MASK_DQSAT_PX` with
     `MERGEDCAT_FOOTPRINT_MASK_DQSAT_MIN_PX`; `residual_footprint_mask`).  The disks above hang
     on satstar rows, so a saturated star that has no row (its fit failed the gates and the
@@ -1791,6 +1826,7 @@ consolidated catalog silently goes stale again the next time a frame moves.
 | `MERGEDCAT_FOOTPRINT_MASK_RING_FLUX_MIN` / `MERGEDCAT_FOOTPRINT_MASK_RING_RADIUS_PX` | off / none | with the footprint mask on: a row of the consolidated satstar catalog with `flux_fit` of at least `RING_FLUX_MIN` gets a disk of at least `RING_RADIUS_PX` mosaic pixels (the ring craters lie 12-20 pixels out); off unless `KFAC` and `RING_FLUX_MIN` are above 0, and `RING_RADIUS_PX` has no default and must then be above 0; a bad value raises before any residual is rendered; the SCI header records `FPRINGF`, `FPRINGR`, `FPRINGN` (guards section) |
 | `MERGEDCAT_FOOTPRINT_MASK_RING2_FLUX_MIN` / `MERGEDCAT_FOOTPRINT_MASK_RING2_RADIUS_PX` | off / none | with the footprint mask on: a second flux and radius pair of the ring-zone extension, independent of the first; a row with `flux_fit` of at least `RING2_FLUX_MIN` gets a disk of at least `RING2_RADIUS_PX` mosaic pixels (a row takes the largest of its footprint radius and the radius of every pair it reaches); off unless `KFAC` and `RING2_FLUX_MIN` are above 0, and `RING2_RADIUS_PX` has no default and must then be above 0; a bad value raises before any residual is rendered, naming both variables; the SCI header records `FPRNG2F`, `FPRNG2R`, `FPRNG2N` (guards section) |
 | `MERGEDCAT_FOOTPRINT_MASK_REJECTED` | off | with the footprint mask on: also NaN the disks (same radius, same ring-zone extension) of the gate-rejected satstar fits whose `sidelobe_maskable` is true in the `*_satstar_rejected.fits` the merge reads (observation scope, phase of the pass, frame variants of its frames; `skycoord_fit` re-projected through each frame's current GWCS); `1/true/yes/on` or `0/false/no/off`, anything else raises before any residual is rendered; not read while `KFAC` is off; rows are marked by `SATSTAR_SIDELOBE_MASK_FRAC_MIN` in the satstar stage, and a missing column warns and keeps the consolidated rows' mask; the SCI header records `FPREJN` (guards section) |
+| `MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED` / `MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED_RADIUS_ARCSEC` / `MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED_FLUX_MIN` | off / 0.47 / 5000 | with the footprint mask on: also NaN a disc of RADIUS arcsec around each gate-rejected satstar (all rows of the `*_satstar_rejected.fits` the merge reads, any reject reason, grouped within 0.1") with no consolidated satstar row and no merged-catalog row within 0.1" and largest `flux_fit` of at least FLUX_MIN (section 6); `1/true/yes/on` or `0/false/no/off`, anything else, a radius of 0 or below or a non-number raises before any residual is rendered; not read while `KFAC` is off; writes the covered stars to `*_unfit_rejected_satstars.ecsv` beside the residual i2d; the SCI header records `FPUNFN`, `FPUNFR`, `FPUNFF` |
 | `SATSTAR_DAO_RESTORE_FRAC_MIN` / `SATSTAR_DAO_RESTORE_FRAC_MAX` / `SATSTAR_DAO_RESTORE_SEP_MAX_ARCSEC` / `SATSTAR_DAO_RESTORE_NEIGHBOUR_MIN_ARCSEC` | off / 1.25 / 0.03 / 0.1 | keep the daophot row a satstar overwrote when the in-field dedup would drop the satstar row: recorded flux in [`FRAC_MIN`, `FRAC_MAX`) of the satstar's, recorded position within `SEP_MAX_ARCSEC` of the satstar, no surviving satstar row within `NEIGHBOUR_MIN_ARCSEC` of it (0 turns that check off); off unless `FRAC_MIN` is above 0 (the other three are then not read); needs a merge that ran with the switch on (`satstar_dao_*` columns, section 6); a bad value raises at the start of `run_manual_pipeline` and `merge_individual_frames` |
 | `SATSTAR_SEED_REQUIRE_DO_NOT_USE` | 0 (**off**) | restrict SEEDING to truly-lost cores (debug only — see §2b) |
 | `SATSTAR_SEVERITY_FLOOR` | per-filter `SAT_SEVERITY_FLOOR` | override the daophot-mask severity floor |

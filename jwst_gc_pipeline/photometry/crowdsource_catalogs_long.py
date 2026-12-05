@@ -4794,6 +4794,7 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
     _fp_rej_on = _residual_footprint_mask.rejected_enabled()
     _fp_dq_px, _fp_dq_min = _residual_footprint_mask.dqsat_params()
     _fp_edge_px = _residual_footprint_mask.edge_params()
+    _fp_unfit_r, _fp_unfit_flux = _residual_footprint_mask.unfit_params()
     _fp_on = _residual_footprint_mask.applies_to(iteration_label, filtername)
     _fp_kfac_set = _residual_footprint_mask.kfac_values()
     if isinstance(_fp_kfac_set, dict):
@@ -4853,6 +4854,29 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
         except (OSError, ValueError) as _e:
             print(f"WARNING mergedcat: resid i2d footprint mask: the "
                   f"gate-rejected satstar fits are skipped: {_e}", flush=True)
+    # The stars whose satstar fits the gates rejected and that no model row
+    # covers: found once, before the renders, for the same reason.
+    _fp_unfit = None
+    if _fp_on and _fp_unfit_r > 0:
+        try:
+            _fp_unfit = _residual_footprint_mask.read_unfit_rejected(
+                cut_bp, filtername, proposal_id, field, _all_sc,
+                target=getattr(options, 'target', None), phase=iteration_label,
+                frames=overlapping_frames, flux_min=_fp_unfit_flux)
+            print(f"mergedcat: the {iteration_label} residual i2d is also NaN within "
+                  f"{_fp_unfit_r:g} arcsec of {len(_fp_unfit)} star(s) whose satstar "
+                  f"fits the gates rejected, with flux_fit >= {_fp_unfit_flux:g} and "
+                  f"no consolidated satstar row or catalog row within "
+                  f"{_residual_footprint_mask.UNFIT_MATCH_ARCSEC:g} arcsec "
+                  f"({_fp_unfit.meta['n_groups']} rejected stars: "
+                  f"{_fp_unfit.meta['n_modelled']} modelled, "
+                  f"{_fp_unfit.meta['n_below_flux']} fainter) "
+                  f"({_residual_footprint_mask.ENV_UNFIT}, "
+                  f"{_residual_footprint_mask.ENV_UNFIT_RADIUS}, "
+                  f"{_residual_footprint_mask.ENV_UNFIT_FLUX_MIN})", flush=True)
+        except (OSError, ValueError) as _e:
+            print(f"WARNING mergedcat: resid i2d unfit-rejected discs skipped: {_e}",
+                  flush=True)
 
     written = {k: [] for k in kinds}
     written_model = {k: [] for k in kinds}
@@ -5370,6 +5394,23 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
                       flush=True)
             except (OSError, ValueError) as _e:
                 print(f"WARNING mergedcat: resid i2d footprint mask skipped: "
+                      f"{_e}", flush=True)
+        # Opt-in discs around the gate-rejected stars that nothing models: their
+        # wing is the residual.  Its own step, and the stars stay uncatalogued
+        # (the list beside the i2d records them).
+        if (_fp_unfit is not None and outpaths[kind]
+                and os.path.exists(outpaths[kind])):
+            try:
+                _fu = _residual_footprint_mask.mask_residual_unfit(
+                    outpaths[kind], _fp_unfit, _fp_unfit_r, _fp_unfit_flux)
+                print(f"  [resid i2d unfit-rejected discs] NaN'd {_fu['pixels']} px "
+                      f"({100.0 * _fu['pixels'] / max(_fu['finite'], 1):.2f}% of "
+                      f"the finite ones) within {_fp_unfit_r:g} arcsec "
+                      f"({_fu['radius_px']:.1f} px) of {_fu['stars']} star(s), "
+                      f"{_fu['on_image']} on the image; list {_fu['list_path']}",
+                      flush=True)
+            except (OSError, ValueError, KeyError) as _e:
+                print(f"WARNING mergedcat: resid i2d unfit-rejected discs skipped: "
                       f"{_e}", flush=True)
         # Opt-in DQ_SATURATED footprint: the saturated pixels of the resampled
         # frames, dilated.  Its own step, so that a frame it cannot read does not
