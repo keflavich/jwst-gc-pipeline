@@ -4830,7 +4830,7 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
     _fp_rej_on = _residual_footprint_mask.rejected_enabled()
     _fp_dq_px, _fp_dq_min = _residual_footprint_mask.dqsat_params()
     _fp_edge_px = _residual_footprint_mask.edge_params()
-    _fp_unfit_r, _fp_unfit_flux = _residual_footprint_mask.unfit_params()
+    _fp_unfit_r, _fp_unfit_flux = _residual_footprint_mask.unfit_params(filtername)
     _fp_on = _residual_footprint_mask.applies_to(iteration_label, filtername)
     _fp_kfac_set = _residual_footprint_mask.kfac_values()
     if isinstance(_fp_kfac_set, dict):
@@ -4839,6 +4839,16 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
               + f": {filtername} uses {_fp_kfac:g}"
               + ("" if str(filtername).strip().upper() in _fp_kfac_set
                  else " (no pair names it: the mask is off)"), flush=True)
+    if _fp_kfac > 0:
+        _fp_unfit_set = _residual_footprint_mask.unfit_switch_values()
+        if isinstance(_fp_unfit_set, dict):
+            print(f"mergedcat: {_residual_footprint_mask.ENV_UNFIT} "
+                  + ','.join(f"{band}={int(value)}"
+                             for band, value in _fp_unfit_set.items())
+                  + f": the unfit-rejected discs are {'on' if _fp_unfit_r > 0 else 'off'}"
+                  + f" for {filtername}"
+                  + ("" if str(filtername).strip().upper() in _fp_unfit_set
+                     else " (no pair names it)"), flush=True)
     if _fp_on:
         print(f"mergedcat: the {iteration_label} residual i2d is NaN inside "
               f"{_fp_kfac:g} x the saturated-area radius + {_fp_margin:g} px of "

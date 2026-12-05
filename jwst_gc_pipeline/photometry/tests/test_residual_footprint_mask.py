@@ -2138,6 +2138,58 @@ def test_unfit_typo_raises_naming_the_variable(monkeypatch, name, value):
         fm.unfit_params()
 
 
+@pytest.mark.parametrize('value, expected', [
+    ('', False), (' off ', False), ('YES', True),
+    ('F212N=1,F480M=0', {'F212N': True, 'F480M': False}),
+    (' f212n = on , F480M=No ', {'F212N': True, 'F480M': False}),
+    ('F480M=true', {'F480M': True}),
+])
+def test_unfit_switch_values_read_one_value_or_band_pairs(monkeypatch, value, expected):
+    monkeypatch.setenv(fm.ENV_UNFIT, value)
+    assert fm.unfit_switch_values() == expected
+
+
+@pytest.mark.parametrize('value', [
+    'F212N', 'F212N=', '=1', 'F212N=1,1', '1,F480M=0', 'F212N=1,F212N=0', 'F212N=2',
+    'F212N=maybe', 'F212N=1=1',
+])
+def test_unfit_switch_pair_typo_raises_naming_the_variable(monkeypatch, value):
+    monkeypatch.setenv(fm.ENV_UNFIT, value)
+    with pytest.raises(ValueError, match=fm.ENV_UNFIT):
+        fm.unfit_switch_values()
+    monkeypatch.setenv(fm.ENV_KFAC, '4')
+    with pytest.raises(ValueError, match=fm.ENV_UNFIT):
+        fm.unfit_params('F212N')
+
+
+def test_per_band_unfit_pairs_set_the_bands_they_name(monkeypatch):
+    monkeypatch.setenv(fm.ENV_KFAC, '4')
+    monkeypatch.setenv(fm.ENV_UNFIT, 'F212N=1,F480M=0')
+    assert fm.unfit_params('F212N') == pytest.approx((0.47, 5000.0))
+    assert fm.unfit_params('f212n') == pytest.approx((0.47, 5000.0))
+    assert fm.unfit_params('F480M') == (0.0, None)
+    assert fm.unfit_params('F187N') == (0.0, None)       # no pair names it: off
+    assert fm.unfit_params() == pytest.approx((0.47, 5000.0))   # any band on
+    monkeypatch.setenv(fm.ENV_UNFIT, 'F212N=0,F480M=off')
+    assert fm.unfit_params() == (0.0, None)
+
+
+def test_per_band_unfit_pairs_read_the_radius_only_for_a_band_that_is_on(monkeypatch):
+    monkeypatch.setenv(fm.ENV_KFAC, '4')
+    monkeypatch.setenv(fm.ENV_UNFIT, 'F212N=1,F480M=0')
+    monkeypatch.setenv(fm.ENV_UNFIT_RADIUS, 'abc')
+    assert fm.unfit_params('F480M') == (0.0, None)
+    with pytest.raises(ValueError, match=fm.ENV_UNFIT_RADIUS):
+        fm.unfit_params('F212N')
+
+
+def test_per_band_unfit_pairs_follow_the_per_band_kfac(monkeypatch):
+    monkeypatch.setenv(fm.ENV_KFAC, 'F212N=0,F480M=3')
+    monkeypatch.setenv(fm.ENV_UNFIT, '1')
+    assert fm.unfit_params('F212N') == (0.0, None)       # mask off in this band
+    assert fm.unfit_params('F480M') == pytest.approx((0.47, 5000.0))
+
+
 def _rejected_rows(xy, flux, reason=None, wcs=None):
     """Rejected rows at mosaic pixels ``xy`` (one per exposure and star)."""
     wcs = wcs or _i2d_wcs()
@@ -2344,6 +2396,45 @@ def test_the_unfit_discs_stay_out_of_the_image_while_the_switch_is_off(tmp_path,
         assert not np.isnan(h['SCI'].data[45, 12])
     assert not os.path.exists(fm.unfit_list_path(path))
     assert 'unfit-rejected' not in out and fm.ENV_UNFIT not in out
+
+
+@pytest.mark.usefixtures('_registered_target')
+def test_a_band_pair_that_turns_the_render_band_off_leaves_no_discs(tmp_path, monkeypatch,
+                                                                   capsys):
+    # _build renders F480M
+    path, out = _build(tmp_path / 'u7', monkeypatch, capsys, rejected=_unfit_of_build(),
+                       env=dict(UNFIT_ON, **{fm.ENV_UNFIT: 'F212N=1,F480M=0'}))
+    with fits.open(path) as h:
+        assert 'FPUNFN' not in h['SCI'].header
+        assert not np.isnan(h['SCI'].data[45, 12])
+        assert h['SCI'].header['FPMASKN'] == 2
+    assert not os.path.exists(fm.unfit_list_path(path))
+    assert (f'mergedcat: {fm.ENV_UNFIT} F212N=1,F480M=0: the unfit-rejected discs are off '
+            f'for F480M') in out
+    assert '[resid i2d unfit-rejected discs]' not in out
+
+
+@pytest.mark.usefixtures('_registered_target')
+def test_a_band_pair_that_turns_the_render_band_on_paints_the_discs(tmp_path, monkeypatch,
+                                                                   capsys):
+    path, out = _build(tmp_path / 'u8', monkeypatch, capsys, rejected=_unfit_of_build(),
+                       env=dict(UNFIT_ON, **{fm.ENV_UNFIT: 'F480M=1'}))
+    with fits.open(path) as h:
+        assert h['SCI'].header['FPUNFN'] == 1
+        assert np.isnan(h['SCI'].data[45, 12])
+    assert os.path.exists(fm.unfit_list_path(path))
+    assert (f'mergedcat: {fm.ENV_UNFIT} F480M=1: the unfit-rejected discs are on '
+            f'for F480M') in out
+
+
+@pytest.mark.usefixtures('_registered_target')
+def test_a_band_pair_that_names_another_band_only_says_so(tmp_path, monkeypatch, capsys):
+    path, out = _build(tmp_path / 'u9', monkeypatch, capsys, rejected=_unfit_of_build(),
+                       env=dict(UNFIT_ON, **{fm.ENV_UNFIT: 'F212N=1'}))
+    with fits.open(path) as h:
+        assert 'FPUNFN' not in h['SCI'].header
+    assert (f'mergedcat: {fm.ENV_UNFIT} F212N=1: the unfit-rejected discs are off for '
+            f'F480M (no pair names it)') in out
 
 
 @pytest.mark.usefixtures('_registered_target')

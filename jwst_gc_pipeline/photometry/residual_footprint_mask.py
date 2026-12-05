@@ -84,7 +84,8 @@ is left out, and so is one whose largest ``flux_fit`` is below
 rejected table counts, whatever gate rejected it and whether or not it is flagged
 ``sidelobe_maskable``.  The stars stay uncatalogued; the list of the stars a disc covers
 is written next to the residual i2d (``unfit_list_path``), so that the completeness gap
-is on record.
+is on record.  The switch also takes per-band pairs such as ``F212N=1,F480M=0``
+(``unfit_switch_values``), the recommended setting.
 
 With the snowball veto on (``SATSTAR_SNOWBALL_VETO_FRAC``), the disks leave out the
 consolidated rows it vetoes (``read_satstars``): ``replace_saturated`` writes and appends
@@ -159,8 +160,9 @@ DEFAULT_DQSAT_MIN_PX = 4
 ENV_EDGE_PX = 'MERGEDCAT_FOOTPRINT_MASK_EDGE_PX'
 
 #: also blank a disc around every star whose satstar fits the gates rejected and that
-#: has no consolidated satstar row and no rendered catalog row; an on/off switch, off
-#: by default, and read only when ``KFAC`` is on
+#: has no consolidated satstar row and no rendered catalog row; an on/off switch or
+#: per-band ``BAND=on/off`` pairs (``unfit_switch_values``), off by default, and read
+#: only when ``KFAC`` is on
 ENV_UNFIT = 'MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED'
 
 #: radius in arcsec of the disc of ``ENV_UNFIT``
@@ -389,30 +391,78 @@ def edge_params():
     return _env_number(ENV_EDGE_PX, 0.0)
 
 
-def unfit_params():
+def unfit_switch_values():
+    """``MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED`` parsed: a bool for every band, or a dict.
+
+    The variable is one on/off value, which every band uses, or comma-separated
+    ``BAND=VALUE`` pairs such as ``F212N=1,F480M=0`` (the syntax of the per-band seed
+    options and of ``kfac_values``).  ``1/true/yes/on`` is on and ``0/false/no/off`` is
+    off, in any case; unset or blank is off.  A pair list gives a dict of upper-case band
+    names to bools; a band that no pair names is off.
+
+    Raises ``ValueError`` naming the variable for a value that is neither on nor off, an
+    entry that is not ``BAND=VALUE``, a plain value mixed with pairs, and a band named
+    twice.
+    """
+    raw = os.environ.get(ENV_UNFIT, '')
+    text = raw.strip()
+    words = (f"use one of {'/'.join(_SWITCH_ON)} or {'/'.join(_SWITCH_OFF)} "
+             f"(case-insensitive)")
+    if '=' not in text:
+        value = text.lower()
+        if not value or value in _SWITCH_OFF:
+            return False
+        if value in _SWITCH_ON:
+            return True
+        raise ValueError(
+            f"{ENV_UNFIT}={raw!r} is not a recognised on/off value; {words}, "
+            f"BAND=VALUE pairs such as F212N=1,F480M=0, or leave it unset (off)")
+    values = {}
+    for item in text.split(','):
+        band, sep, val = item.partition('=')
+        key, val = band.strip().upper(), val.strip().lower()
+        if not sep or not key.isalnum() or not val or '=' in val:
+            raise ValueError(
+                f"{ENV_UNFIT}={raw!r}: cannot read {item.strip()!r}; expected one on/off "
+                f"value or BAND=VALUE pairs such as F212N=1,F480M=0")
+        if key in values:
+            raise ValueError(f"{ENV_UNFIT}={raw!r}: band {key} appears twice")
+        if val not in _SWITCH_ON + _SWITCH_OFF:
+            raise ValueError(
+                f"{ENV_UNFIT}={raw!r}: the value {val!r} of band {key} is not a "
+                f"recognised on/off value; {words}")
+        values[key] = val in _SWITCH_ON
+    return values
+
+
+def unfit_params(filtername=None):
     """``(radius_arcsec, flux_min)`` of the unfit-rejected discs, ``(0.0, None)`` when off.
 
-    On when ``MERGEDCAT_FOOTPRINT_MASK_KFAC`` is above 0 and
-    ``MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED`` is ``1/true/yes/on``; the radius
-    (``..._RADIUS_ARCSEC``, default 0.47) and the flux (``..._FLUX_MIN``, default 5000)
-    are read only then, so a stray one cannot break a default run.
-    ``0/false/no/off`` (any case) and unset or blank are off.
+    On when ``MERGEDCAT_FOOTPRINT_MASK_KFAC`` is above 0 (for ``filtername``, see
+    ``mask_params``) and ``MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED`` is on
+    (``unfit_switch_values``); the radius (``..._RADIUS_ARCSEC``, default 0.47) and the
+    flux (``..._FLUX_MIN``, default 5000) are read only then, so a stray one cannot
+    break a default run.
 
-    Raises ``ValueError`` naming the variable for a switch value that is neither, for a
-    radius or flux that is not a finite number >= 0, and for a radius of 0 (a switch
-    that would otherwise blank nothing).
+    With per-band pairs, the switch of ``filtername`` is the value of the pair that
+    names it, and off when no pair does.  Without a ``filtername`` it is on when any
+    pair is on, so that a check made before the band is known reads the radius and
+    flux whenever some band would use them.
+
+    Raises ``ValueError`` naming the variable for a switch value that
+    ``unfit_switch_values`` cannot read, for a radius or flux that is not a finite
+    number >= 0, and for a radius of 0 (a switch that would otherwise blank nothing).
     """
-    if mask_params()[0] <= 0.0:
+    if mask_params(filtername)[0] <= 0.0:
         return 0.0, None
-    raw = os.environ.get(ENV_UNFIT, '')
-    value = raw.strip().lower()
-    if not value or value in _SWITCH_OFF:
+    switch = unfit_switch_values()
+    if isinstance(switch, dict):
+        if filtername is None:
+            switch = any(switch.values())
+        else:
+            switch = switch.get(str(filtername).strip().upper(), False)
+    if not switch:
         return 0.0, None
-    if value not in _SWITCH_ON:
-        raise ValueError(
-            f"{ENV_UNFIT}={raw!r} is not a recognised on/off value; use one of "
-            f"{'/'.join(_SWITCH_ON)} or {'/'.join(_SWITCH_OFF)} (case-insensitive), "
-            f"or leave it unset (off)")
     radius = _env_number(ENV_UNFIT_RADIUS, DEFAULT_UNFIT_RADIUS_ARCSEC)
     if radius <= 0.0:
         raise ValueError(f"{ENV_UNFIT_RADIUS}={os.environ.get(ENV_UNFIT_RADIUS)!r}: "
