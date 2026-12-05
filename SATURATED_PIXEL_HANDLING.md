@@ -712,6 +712,38 @@ these flag sets would remove the footgun of setting them individually.)*
     500 MJy/sr, 8 lie within 31 mas of a satstar row fit in one frame (the
     crater is in that frame's own satstar model, which the shrink does not
     reach) and 16 have no catalog row within 40 mas.
+  - `STATIC_HOT_PIXEL_MASK` (`static_hot_pixels`; off by default).  Sets DO_NOT_USE
+    on a fixed list of detector pixels in the same two places as the two masks
+    above: the data mosaic and each per-frame residual's DQ before resampling.
+    `1/true/yes/on` selects the list `v1`, `vN` selects the list of that version,
+    `0/false/no/off`, unset and blank are off, and any other value raises.  The
+    lists are ECSV files under `jwst_gc_pipeline/data/static_hot_pixels/vN/`, one
+    per detector (`nrcalong.ecsv`, `nrcblong.ecsv`), with the columns `x`, `y`
+    (zero-based column and row of the SCI array), `n_counted`, `n_jump` and
+    `mean_excess`; the header carries the rule, the thresholds, the filters, the
+    programs, the observing dates and the exposure names.  A frame gets its
+    detector's list only when its filter (FILTER and PUPIL) is one of the list's
+    filters and its SCI array has the list's shape; the other frames are left
+    alone, and the log line counts them by reason.
+    The rule: a pixel is listed when, in at least 80 % of the exposures of its
+    detector, it carries JUMP_DET (DQ bit 4) and its SCI is at least
+    100 MJy/sr above the 5x5 median filter of the SCI (NaN set to 0).  Rebuild
+    for another program or filter with
+    `python -m jwst_gc_pipeline.photometry.static_hot_pixels --version vN --out jwst_gc_pipeline/data/static_hot_pixels/vN <crf files>`
+    (options `--min-excess`, `--min-fraction`, `--box`); the command groups the
+    files by DETECTOR and refuses SCI arrays of different shapes.  A new list
+    takes a new version and the old ones stay, so a recipe that names `v1`
+    keeps its pixels.  `v1` comes from the 30 F480M `destreak` crf exposures
+    per long-wave detector of program 10678, observations 045, 105, 118, 130
+    and 138 (2026-09-11 to 2026-09-18): 100 nrcalong and 50 nrcblong pixels
+    (0.0024 % and 0.0012 % of a frame), of which 71 and 23 pass in all 30
+    exposures; their mean excess is 105-578 MJy/sr.  Diagnosis: in the
+    2026-12 recipe replay of those five tiles, 15 of the F480M leftovers in the
+    masked residual i2d (100-131 MJy/sr) sit on 8 detector pixels, nrcalong
+    (308, 1824), (336, 102), (338, 512), (1709, 85), (1909, 1413) and nrcblong
+    (72, 901), (379, 1903), (1845, 234).  Each is above the excess threshold
+    in 24 to 30 of the 30 exposures and flagged JUMP_DET in every one; all 8
+    are in `v1`.
   - Shrink threshold: `MERGE_ROW_RESID_SUPPORT_MIN` 0.6 and 0.8 instead of 0.3, with
     the event mask, the negative-pixel mask and `MERGE_SATROW_DATA_SUPPORT_MIN=0.3`
     unchanged (o105 F212N replays).  Craters deeper than 50 MJy/sr 132 (0.3), 121
