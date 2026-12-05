@@ -34,7 +34,7 @@ Summary:
   - crater counts unchanged in both bands, both renders and all five tiles;
   - the box scans find 0 regressions ≥100 MJy/sr against e2e8 (5 tiles × 2 bands × 2 renders) and against the guard A replay (3 tiles, F212N, 2 renders);
   - two faint vetted rows are lost, listed under "Known side effects" in section 3.10.
-- **Open for the maintainer** (section 5): the code default of guard A, and the draft/ready status of this PR and of the 26 PRs.
+- **Decided 2026-12-04** (section 5): guard A stays opt-in, off in code (#1414 unchanged) and set to `1` by the recipe. This PR is ready for review; the 26 code PRs stay draft.
 
 Paths under `<scratch>` are the working directories of the runs; they are outside the repository.
 Every number below comes from a file under `results/` in this folder; the file is named
@@ -754,9 +754,12 @@ each one.
 - Fan-out shard-hours on o118, o130 and o138 are within 3 % of e8. On o045 and o105 they are 24 % and 37 % lower. e9 keeps every e8 bright seed and adds more, so fewer fits do not explain the drop. Node and file-system load is one candidate; the cause was not traced.
 - o130 finalize took 3:06:34 against 1:28:41 (+110 %).
   - It ran on c0710a-s30; e8 ran on c0711a-s30.
-  - The e9 notes report one render step at 4224 s against 644 s in e8. That timing is not in the finalize log lines checked for this README; the catalog-matching steps there took similar times in both runs (for example 17.7 s and 21.0 s).
+  - The largest gap between consecutive timestamped lines of the finalize log is 4224 s in e9 and 643 s in e8. These are gaps, and they do not time a single step.
+    - In e9 the gap runs from 09:41:16.93 ("mergedcat: skipped basic model i2d") to 10:51:40.96 ("68183 unsaturated + 515 saturated rows"). In e8 the same pair of lines is 11:05:55.89 to 11:16:39.04.
+    - The interval holds about 150 lines without timestamps: the F212N nrca smoothed background and the F480M catalog filters, ending just before the F480M render. The row counts at both ends match.
+    - The log cannot place the slow step inside the interval.
   - The o130 vetted table and both renders equal e8, and the guard kept one raw row there.
-  - We read the time as node or file-system load at the time. The o045 finalize ran on the same node later (11:20–13:37) and took its e8 time. The cause was not traced.
+  - The o045 finalize ran later on the same node (11:20–13:37) and took its e8 time. Node or file-system load is one possible cause; this is an inference, and the cause was not traced.
 - The CRDS cache was unchanged on all five tiles (`opt_<tile>_crds_diff.txt`).
 
 ## 4. Known accepted sites
@@ -781,16 +784,19 @@ Checked in e9 (section 3.10):
 
 The two vetted rows that e9 loses are listed under "Known side effects" in section 3.10.
 
-## 5. Open items
+## 5. Decisions
 
 Nothing is pending from the runs: e9 has run, and guard A has been part of the recipe since
-2026-12-04. These decisions remain with the maintainer:
-- **Code default of guard A.** `SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD` is off by default in #1414,
-  and the recipe sets it to `1`.
-  - For changing the default: in e8g and e9 it clears o045 (2612,2415) and adds no feature ≥100 MJy/sr.
-  - Against: it loses the o105 F212N row of flux 199 (section 3.10, "Known side effects").
-- **Draft or ready.** This PR and the 26 PRs of section 2 are drafts. Marking them ready, the merges
-  and the six conflict resolutions stay with the maintainer.
+2026-12-04.
+
+Decided 2026-12-04:
+- **Code default of guard A: opt-in.** `SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD` stays off by default
+  in #1414, which is not changed, and the recipe sets it to `1`.
+  - The evidence weighed: in e8g and e9 the guard clears o045 (2612,2415) and adds no feature
+    ≥100 MJy/sr; it loses the o105 F212N row of flux 199 (section 3.10, "Known side effects").
+- **This PR is ready for review.** The 26 code PRs of section 2 stay draft.
+
+The merges and the six conflict resolutions stay with the maintainer.
 
 ## 6. Files
 
