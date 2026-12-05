@@ -248,4 +248,3 @@ Accepted by the user. No work was done.
 - In F480M it buys nothing, for 0.8-1.2 % more area at K=4.
 - An F212N-only rule restricted to "no accepted row, flux_fit >= 2000, sat_area >= 18" keeps every covering star at about half the area or less. Its good-row cost still needs a count.
 - Recommendation: do not adopt the rule as tested. If the two big stars matter, count the narrower F212N variant's good-row cost first.
-

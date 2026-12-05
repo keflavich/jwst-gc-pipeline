@@ -148,4 +148,3 @@ of those two tiles could still add a guarded pair.
   one vector operation per call and was not timed separately; the differences of -14 to
   +20 min are attributed to node and load without a measurement.
 - **CRDS:** cache files unchanged during the e8g jobs (`results/opt_<tile>_crds_diff.txt`).
-

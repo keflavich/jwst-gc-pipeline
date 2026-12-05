@@ -4,7 +4,7 @@
 set -u
 BASE=$1; LABEL=$2
 SCR=${SCR:?set SCR to the scratch directory}
-REPO=/blue/adamginsburg/adamginsburg/repos/jwst-gc-pipeline
+REPO=${REPO:-/blue/adamginsburg/adamginsburg/repos/jwst-gc-pipeline}
 WT=$SCR/recipe8/mt_$LABEL
 cd $REPO
 [ -d $WT ] && git worktree remove --force $WT

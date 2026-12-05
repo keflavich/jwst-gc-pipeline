@@ -1,6 +1,6 @@
 #!/bin/bash
 # For each recipe env var / CLI flag: is it on origin/main? which open PR's own commits (base..head) add it?
-cd /blue/adamginsburg/adamginsburg/repos/jwst-gc-pipeline
+REPO=${REPO:-/blue/adamginsburg/adamginsburg/repos/jwst-gc-pipeline}; cd $REPO
 SCR=${SCR:?set SCR to the scratch directory}
 PRS=$(gh pr list --state open --limit 200 --json number,baseRefName,headRefName -q '.[] | [.number,.baseRefName,.headRefName]|@tsv')
 VARS="SATSTAR_OPTIN_FILTERS SATSTAR_ZF_KEEP_FINITE SATSTAR_OBS_PK_FROM_CRF SATSTAR_QFIT_LOCAL_GATE DAOPHOT_HANDOFF_FILTERS DAOPHOT_HANDOFF_PEAK_MIN_AREA DAOPHOT_HANDOFF_RESTORE_ACCEPTED_EXCL_FWHM PSF_EPSF_CORE_DIR CRDS_READONLY_CACHE

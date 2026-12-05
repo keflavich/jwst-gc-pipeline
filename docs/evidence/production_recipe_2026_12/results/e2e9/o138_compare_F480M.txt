@@ -1,6 +1,6 @@
 o138 F480M: matching radius 3 px of 0.031223 arcsec = 0.094 arcsec; leftovers >= 100 MJy/sr in the pair tables
 
-tag                      L>=50    L>=100   L>=200   L>=500   L>=1000    craters >=50   >=200  >=500 
+tag                      L>=50    L>=100   L>=200   L>=500   L>=1000    craters >=50   >=200  >=500
 e8fin                          43        4        0        0        0                 0      0      0
 e9fin                          43        4        0        0        0                 0      0      0
 e8nm                           89       43       36       35       32                 0      0      0
@@ -13,14 +13,14 @@ e9nm                     >=200 by class: NOT_IN_M7_CATALOG 0, SATSTAR_NEAR 36, V
 
 === e8fin -> e9fin: leftovers >= 100: 4 -> 4; cleared 0, reduced <0.5x 0, unchanged 4, worse >1.5x 0; new (no counterpart in e8fin) 0
     cleared >= 200: 0 of 0; >= 500: 0 of 0; >= 1000: 0 of 0
-    cleared by class: 
-    new by class: 
+    cleared by class:
+    new by class:
     big craters: 0 -> 0; gone 0 (>= 200: 0), new 0 (>= 200: 0)
 
 === e8nm -> e9nm: leftovers >= 100: 43 -> 43; cleared 0, reduced <0.5x 0, unchanged 43, worse >1.5x 0; new (no counterpart in e8nm) 0
     cleared >= 200: 0 of 36; >= 500: 0 of 35; >= 1000: 0 of 32
-    cleared by class: 
-    new by class: 
+    cleared by class:
+    new by class:
     big craters: 0 -> 0; gone 0 (>= 200: 0), new 0 (>= 200: 0)
 
 wrote <scratch>/e2e9a/results/o138_compare_F480M.json

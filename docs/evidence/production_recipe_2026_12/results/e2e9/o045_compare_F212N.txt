@@ -1,6 +1,6 @@
 o045 F212N: matching radius 3 px of 0.031223 arcsec = 0.094 arcsec; leftovers >= 100 MJy/sr in the pair tables
 
-tag                      L>=50    L>=100   L>=200   L>=500   L>=1000    craters >=50   >=200  >=500 
+tag                      L>=50    L>=100   L>=200   L>=500   L>=1000    craters >=50   >=200  >=500
 e8fin                         662       77        9        0        0                 9      0      0
 e9fin                         652       69        7        0        0                 9      0      0
 e8nm                          816      157       42       21       14               115     51     12
@@ -18,7 +18,7 @@ e8gnm                    >=200 by class: NOT_IN_M7_CATALOG 8, SATSTAR_NEAR 31, V
 === e8fin -> e9fin: leftovers >= 100: 77 -> 69; cleared 8, reduced <0.5x 0, unchanged 69, worse >1.5x 0; new (no counterpart in e8fin) 0
     cleared >= 200: 2 of 9; >= 500: 0 of 0; >= 1000: 0 of 0
     cleared by class: NOT_IN_M7_CATALOG 5, SATSTAR_NEAR 2, VETTED_BUT_UNSUBTRACTED 1
-    new by class: 
+    new by class:
     cleared  ( 2511, 4439) VETTED_BUT_UNSUBTRACTED      296 ->       0
     cleared  ( 2178, 3340) NOT_IN_M7_CATALOG            234 ->       0
     cleared  ( 1023, 1027) SATSTAR_NEAR                 194 ->       0
@@ -32,7 +32,7 @@ e8gnm                    >=200 by class: NOT_IN_M7_CATALOG 8, SATSTAR_NEAR 31, V
 === e8nm -> e9nm: leftovers >= 100: 157 -> 147; cleared 10, reduced <0.5x 0, unchanged 147, worse >1.5x 0; new (no counterpart in e8nm) 0
     cleared >= 200: 2 of 42; >= 500: 0 of 21; >= 1000: 0 of 14
     cleared by class: NOT_IN_M7_CATALOG 5, SATSTAR_NEAR 4, VETTED_BUT_UNSUBTRACTED 1
-    new by class: 
+    new by class:
     cleared  ( 2511, 4439) VETTED_BUT_UNSUBTRACTED      295 ->       0
     cleared  ( 2178, 3340) NOT_IN_M7_CATALOG            234 ->       0
     cleared  ( 1023, 1027) SATSTAR_NEAR                 194 ->       0
@@ -48,7 +48,7 @@ e8gnm                    >=200 by class: NOT_IN_M7_CATALOG 8, SATSTAR_NEAR 31, V
 === e8gfin -> e9fin: leftovers >= 100: 77 -> 69; cleared 8, reduced <0.5x 0, unchanged 69, worse >1.5x 0; new (no counterpart in e8gfin) 0
     cleared >= 200: 2 of 9; >= 500: 0 of 0; >= 1000: 0 of 0
     cleared by class: NOT_IN_M7_CATALOG 5, SATSTAR_NEAR 2, VETTED_BUT_UNSUBTRACTED 1
-    new by class: 
+    new by class:
     cleared  ( 2511, 4439) VETTED_BUT_UNSUBTRACTED      296 ->       0
     cleared  ( 2178, 3340) NOT_IN_M7_CATALOG            234 ->       0
     cleared  ( 1023, 1027) SATSTAR_NEAR                 194 ->       0
@@ -62,7 +62,7 @@ e8gnm                    >=200 by class: NOT_IN_M7_CATALOG 8, SATSTAR_NEAR 31, V
 === e8gnm -> e9nm: leftovers >= 100: 156 -> 147; cleared 9, reduced <0.5x 0, unchanged 147, worse >1.5x 0; new (no counterpart in e8gnm) 0
     cleared >= 200: 2 of 42; >= 500: 0 of 21; >= 1000: 0 of 14
     cleared by class: NOT_IN_M7_CATALOG 5, SATSTAR_NEAR 3, VETTED_BUT_UNSUBTRACTED 1
-    new by class: 
+    new by class:
     cleared  ( 2511, 4439) VETTED_BUT_UNSUBTRACTED      295 ->       0
     cleared  ( 2178, 3340) NOT_IN_M7_CATALOG            234 ->       0
     cleared  ( 1023, 1027) SATSTAR_NEAR                 194 ->       0

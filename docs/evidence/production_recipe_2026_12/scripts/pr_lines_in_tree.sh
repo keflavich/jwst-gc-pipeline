@@ -2,7 +2,7 @@
 # pr_lines_in_tree.sh TREE_REV: for each recipe PR, the added lines of its own code diff (base...head, jwst_gc_pipeline/ non-test .py),
 # whitespace-trimmed, that do not occur as a whole line in the same file of TREE_REV.  Prints the count and up to 6 such lines per PR.
 SCR=${SCR:?set SCR to the scratch directory}
-T=$1; REPO=/blue/adamginsburg/adamginsburg/repos/jwst-gc-pipeline; cd $REPO
+T=$1; REPO=${REPO:-/blue/adamginsburg/adamginsburg/repos/jwst-gc-pipeline}; cd $REPO
 W=$SCR/recipe8/lines_work; mkdir -p $W
 tail -n +2 $SCR/recipe8/results/pr_bases.tsv | while IFS=$'\t' read -r n st dr base head sha mg title; do
   [ "$n" = 1414 ] && continue

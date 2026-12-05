@@ -327,13 +327,33 @@ Counts that are explained:
 |---|---|---|
 | #1408 | 63 / 126 | The tested Fix A commit is ba0e5f41, an earlier version. Its environment helper is `_env_threshold`, where the PR head has `_nsigma_from_env`, and its docstrings differ. |
 | #1377 | 6 / 233 | Commit 39cfac28 of the PR head changes the default keep radius from 1.75 to 1.5 and its help text. The recipe passes 1.5. |
-| #1376 | 8 / 438 | The six lines listed are lines that #1413's own diff removes or rewrites (band-pair parsing of the fraction floor). |
+| #1376 | 8 / 438 | All 8 are lines that #1413's own diff removes or rewrites (band-pair parsing of the fraction floor). |
 | #1366, #1394 | 1 / 371, 1 / 104 | One function signature, where the tree joins both new parameters on one line. |
 | #1368 | 8 / 42 | The environment parsing that #1369's `_fraction` helper replaces. |
 
-Counts that are not explained: the intermediate stack PRs #1360, #1361, #1364, #1367, #1370,
-#1374, #1375 and #1392, at 30, 26, 27, 10, 33, 23, 1 and 2 lines. Each of them has
-later PRs stacked on it or merged after it that edit the same files. Only #1368 was checked line by line.
+The intermediate stack PRs #1360, #1361, #1364, #1367, #1370, #1374, #1375 and #1392 count
+30, 26, 27, 10, 33, 23, 1 and 2 lines. Each absent line was matched against the removed lines
+(own diff, same file, trimmed) of the PRs that come after it in order A (section 2.2), with
+`scripts/verify_counts.sh` on 2c76082c (`results/merge/pr_lines_removed_later.txt`):
+
+| PR | absent | removed by a later order-A PR | rest |
+|---|---|---|---|
+| #1360 | 30 | 30: #1367 11, #1374 17, #1408 2 | 0 |
+| #1361 | 26 | 26: #1364 14, #1370 3, #1406 9 | 0 |
+| #1364 | 27 | 27: #1370 23, #1375 4 | 0 |
+| #1370 | 33 | 33: #1375 28, #1411 5 | 0 |
+| #1375 | 1 | 1: #1411 1 | 0 |
+| #1374 | 23 | 12: #1392 12 | 11 |
+| #1367 | 10 | 0 | 10 |
+| #1392 | 2 | 0 | 2 |
+
+The 23 remaining lines (#1374 11, #1367 10, #1392 2) are all in the per-frame mask helper of
+`crowdsource_catalogs_long.py`: its docstring, its comment and its `if not (events_on or …)`
+guard. Each PR writes its own version of the guard, for example `if not (events_on or ramp_on or nsigma):`
+in #1367 and `if not (events_on or nsigma or spike_min):` in #1374. The recipe tree and the reference
+branch hold one combined form, `if not (events_on or ramp_on or nsigma or spike_min or sat_nsigma):`,
+with a merged docstring. That form is the resolution of the #1367/#1408 versus #1374/#1392 conflict.
+The same check gives 8 of 8 for #1376 (all removed by #1413).
 
 The same script against the reference branch 77160018 (`results/merge/pr_lines_in_reference_branch.txt`) gives:
 - the same count for every PR above;
@@ -838,9 +858,11 @@ The merges and the six conflict resolutions stay with the maintainer.
   - `trial_merge_with_1414_on_72337839.txt` (order A), `trial_merge_with_1414_last_on_72337839.txt`, `trial_merge_1414_alone_on_72337839.txt`;
   - `trial_merge_on_72337839.txt`, `trial_merge_on_803d0794.txt`, `…_orderB.txt`, `…_orderC.txt` (without #1414);
   - `pr_lines_in_recipe_tree.txt` (against 2c76082c), `pr_lines_in_reference_branch.txt` (against 77160018).
+  - `pr_lines_removed_later.txt`: for each nonzero count, which later order-A PR removes each absent line.
 - `results/runtime_sacct.txt`.
 - `scripts/`:
   - `scan_prs.sh`: for each recipe variable or option, whether origin/main has it and which open PR's own commits add it, by `git log -S` over base..head.
   - `trial_merge.sh`.
   - `pr_lines_in_tree.sh`.
-  - The scripts need `SCR` set to a scratch directory, and are local helpers that push nothing.
+  - `verify_counts.sh`.
+  - The scripts need `SCR` set to a scratch directory, and are local helpers that push nothing. `REPO` defaults to the clone they were run from.
