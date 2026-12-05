@@ -7,13 +7,15 @@ tier for the fainter rows (``..._RING2_FLUX_MIN`` and ``..._RING2_RADIUS_PX``), 
 reader, the gate-rejected fits that ``MERGEDCAT_FOOTPRINT_MASK_REJECTED`` adds to the
 disks, the dilated DQ_SATURATED footprint of the resampled frames
 (``MERGEDCAT_FOOTPRINT_MASK_DQSAT_PX`` and ``..._DQSAT_MIN_PX``), the guard band along the
-edge of the data footprint (``MERGEDCAT_FOOTPRINT_MASK_EDGE_PX``), and the hand-over from
-``build_mergedcat_residuals``."""
+edge of the data footprint (``MERGEDCAT_FOOTPRINT_MASK_EDGE_PX``), the discs around the
+gate-rejected stars that nothing models (``MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED``), and
+the hand-over from ``build_mergedcat_residuals``."""
 import math
 import os
 
 import numpy as np
 import pytest
+from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy.table import Table
 from astropy.wcs import WCS
@@ -57,6 +59,9 @@ def _clean_env(monkeypatch):
     monkeypatch.delenv(fm.ENV_DQSAT_PX, raising=False)
     monkeypatch.delenv(fm.ENV_DQSAT_MIN_PX, raising=False)
     monkeypatch.delenv(fm.ENV_EDGE_PX, raising=False)
+    monkeypatch.delenv(fm.ENV_UNFIT, raising=False)
+    monkeypatch.delenv(fm.ENV_UNFIT_RADIUS, raising=False)
+    monkeypatch.delenv(fm.ENV_UNFIT_FLUX_MIN, raising=False)
     monkeypatch.delenv(snowball.ENV_FRAC, raising=False)
 
 
@@ -2088,3 +2093,382 @@ def test_the_render_keeps_every_disk_while_the_veto_is_off(tmp_path, monkeypatch
         assert h['SCI'].header['FPMASKN'] == 2
         assert 'FPSNOWN' not in h['SCI'].header
     assert calls == [] and 'snowball' not in out
+
+
+# --- the discs around the gate-rejected stars that nothing models ------------------------
+
+UNFIT_ON = {fm.ENV_KFAC: '1.5', fm.ENV_MARGIN: '1', fm.ENV_UNFIT: '1'}
+
+
+def test_the_unfit_discs_are_off_by_default_and_unread_while_the_mask_is_off(monkeypatch):
+    assert fm.unfit_params() == (0.0, None)
+    monkeypatch.setenv(fm.ENV_UNFIT, 'maybe')
+    monkeypatch.setenv(fm.ENV_UNFIT_RADIUS, 'abc')
+    monkeypatch.setenv(fm.ENV_UNFIT_FLUX_MIN, '-1')
+    assert fm.unfit_params() == (0.0, None)          # KFAC off: nothing is read
+    monkeypatch.setenv(fm.ENV_KFAC, '4')
+    monkeypatch.setenv(fm.ENV_UNFIT, 'off')
+    assert fm.unfit_params() == (0.0, None)          # switch off: radius and flux unread
+
+
+@pytest.mark.parametrize('switch, radius, flux, expected', [
+    ('1', None, None, (0.47, 5000.0)),
+    ('ON', '0.315', None, (0.315, 5000.0)),
+    ('yes', None, '0', (0.47, 0.0)),
+    ('true', '1', '2.5e4', (1.0, 25000.0)),
+])
+def test_unfit_values(monkeypatch, switch, radius, flux, expected):
+    monkeypatch.setenv(fm.ENV_KFAC, 'F212N=4,F480M=3')
+    monkeypatch.setenv(fm.ENV_UNFIT, switch)
+    for name, value in ((fm.ENV_UNFIT_RADIUS, radius), (fm.ENV_UNFIT_FLUX_MIN, flux)):
+        if value is not None:
+            monkeypatch.setenv(name, value)
+    assert fm.unfit_params() == pytest.approx(expected)
+
+
+@pytest.mark.parametrize('name, value', [
+    (fm.ENV_UNFIT, 'maybe'), (fm.ENV_UNFIT_RADIUS, 'abc'), (fm.ENV_UNFIT_RADIUS, '0'),
+    (fm.ENV_UNFIT_RADIUS, '-0.4'), (fm.ENV_UNFIT_FLUX_MIN, 'nan'),
+])
+def test_unfit_typo_raises_naming_the_variable(monkeypatch, name, value):
+    monkeypatch.setenv(fm.ENV_KFAC, '1.5')
+    monkeypatch.setenv(fm.ENV_UNFIT, '1')
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValueError, match=name):
+        fm.unfit_params()
+
+
+@pytest.mark.parametrize('value, expected', [
+    ('', False), (' off ', False), ('YES', True),
+    ('F212N=1,F480M=0', {'F212N': True, 'F480M': False}),
+    (' f212n = on , F480M=No ', {'F212N': True, 'F480M': False}),
+    ('F480M=true', {'F480M': True}),
+])
+def test_unfit_switch_values_read_one_value_or_band_pairs(monkeypatch, value, expected):
+    monkeypatch.setenv(fm.ENV_UNFIT, value)
+    assert fm.unfit_switch_values() == expected
+
+
+@pytest.mark.parametrize('value', [
+    'F212N', 'F212N=', '=1', 'F212N=1,1', '1,F480M=0', 'F212N=1,F212N=0', 'F212N=2',
+    'F212N=maybe', 'F212N=1=1',
+])
+def test_unfit_switch_pair_typo_raises_naming_the_variable(monkeypatch, value):
+    monkeypatch.setenv(fm.ENV_UNFIT, value)
+    with pytest.raises(ValueError, match=fm.ENV_UNFIT):
+        fm.unfit_switch_values()
+    monkeypatch.setenv(fm.ENV_KFAC, '4')
+    with pytest.raises(ValueError, match=fm.ENV_UNFIT):
+        fm.unfit_params('F212N')
+
+
+def test_per_band_unfit_pairs_set_the_bands_they_name(monkeypatch):
+    monkeypatch.setenv(fm.ENV_KFAC, '4')
+    monkeypatch.setenv(fm.ENV_UNFIT, 'F212N=1,F480M=0')
+    assert fm.unfit_params('F212N') == pytest.approx((0.47, 5000.0))
+    assert fm.unfit_params('f212n') == pytest.approx((0.47, 5000.0))
+    assert fm.unfit_params('F480M') == (0.0, None)
+    assert fm.unfit_params('F187N') == (0.0, None)       # no pair names it: off
+    assert fm.unfit_params() == pytest.approx((0.47, 5000.0))   # any band on
+    monkeypatch.setenv(fm.ENV_UNFIT, 'F212N=0,F480M=off')
+    assert fm.unfit_params() == (0.0, None)
+
+
+def test_per_band_unfit_pairs_read_the_radius_only_for_a_band_that_is_on(monkeypatch):
+    monkeypatch.setenv(fm.ENV_KFAC, '4')
+    monkeypatch.setenv(fm.ENV_UNFIT, 'F212N=1,F480M=0')
+    monkeypatch.setenv(fm.ENV_UNFIT_RADIUS, 'abc')
+    assert fm.unfit_params('F480M') == (0.0, None)
+    with pytest.raises(ValueError, match=fm.ENV_UNFIT_RADIUS):
+        fm.unfit_params('F212N')
+
+
+def test_per_band_unfit_pairs_follow_the_per_band_kfac(monkeypatch):
+    monkeypatch.setenv(fm.ENV_KFAC, 'F212N=0,F480M=3')
+    monkeypatch.setenv(fm.ENV_UNFIT, '1')
+    assert fm.unfit_params('F212N') == (0.0, None)       # mask off in this band
+    assert fm.unfit_params('F480M') == pytest.approx((0.47, 5000.0))
+
+
+def _rejected_rows(xy, flux, reason=None, wcs=None):
+    """Rejected rows at mosaic pixels ``xy`` (one per exposure and star)."""
+    wcs = wcs or _i2d_wcs()
+    tbl = Table({'skycoord_fit': wcs.pixel_to_world(np.array([p[0] for p in xy], float),
+                                                    np.array([p[1] for p in xy], float)),
+                 'flux_fit': np.asarray(flux, float)})
+    if reason is not None:
+        tbl['reject_reason'] = reason
+    return tbl
+
+
+def _sky(xy):
+    return _i2d_wcs().pixel_to_world(np.array([p[0] for p in xy], float),
+                                     np.array([p[1] for p in xy], float))
+
+
+def test_group_unfit_rejected_merges_the_exposures_of_one_star():
+    # one star in three exposures (0.4 px = 25 mas apart), a second star 5 px away
+    rows = _rejected_rows([(20.0, 20.0), (20.4, 20.0), (20.0, 20.4), (25.0, 20.0)],
+                          [6000.0, 9000.0, 7000.0, 8000.0],
+                          ['fit_quality_gate', 'implied_peak_gate', 'fit_quality_gate',
+                           'fit_quality_gate'])
+    got = fm.group_unfit_rejected(rows, None, 5000.0)
+    assert len(got) == 2 and got.meta == {'n_groups': 2, 'n_modelled': 0, 'n_below_flux': 0}
+    assert list(got['flux_fit']) == [9000.0, 8000.0]          # brightest first, largest flux
+    assert list(got['n_rows']) == [3, 1]
+    assert got['reject_reason'][0] == 'fit_quality_gate,implied_peak_gate'
+    mean = _sky([(60.4 / 3, 60.4 / 3)])[0]
+    centre = SkyCoord(got['ra'][0], got['dec'][0], unit='deg')
+    assert centre.separation(mean).to('mas').value < 0.5
+
+
+def test_group_unfit_rejected_leaves_out_the_modelled_and_the_faint_stars():
+    rows = _rejected_rows([(10.0, 10.0), (30.0, 30.0), (50.0, 40.0), (60.0, 15.0)],
+                          [2.0e4, 2.0e4, 4999.0, np.nan])
+    # a model row 1.2 px = 76 mas from the second star, one 2 px = 126 mas from the first
+    modelled = _sky([(31.2, 30.0), (12.0, 10.0)])
+    got = fm.group_unfit_rejected(rows, modelled, 5000.0)
+    assert len(got) == 1
+    assert got.meta == {'n_groups': 4, 'n_modelled': 1, 'n_below_flux': 2}
+    centre = SkyCoord(got['ra'][0], got['dec'][0], unit='deg')
+    assert _sky([(10.0, 10.0)])[0].separation(centre).to('mas').value < 0.5
+
+
+def test_group_unfit_rejected_groups_brightest_first():
+    # a chain of three rows 1.3 px (82 mas) apart: the brightest takes its neighbour only
+    rows = _rejected_rows([(20.0, 20.0), (21.3, 20.0), (22.6, 20.0)], [3e4, 1e4, 2e4])
+    got = fm.group_unfit_rejected(rows, None, 0.0)
+    assert list(got['n_rows']) == [2, 1] and list(got['flux_fit']) == [3e4, 2e4]
+
+
+def test_group_unfit_rejected_of_no_rows_is_empty():
+    got = fm.group_unfit_rejected(_rejected_rows([], []), None, 5000.0)
+    assert len(got) == 0 and got.meta['n_groups'] == 0
+    assert got.colnames == ['ra', 'dec', 'flux_fit', 'n_rows', 'reject_reason']
+
+
+def _unfit_stars(xy, flux=None):
+    sky = _sky(xy)
+    return Table({'ra': sky.ra.deg, 'dec': sky.dec.deg,
+                  'flux_fit': np.asarray(flux if flux is not None else [1e4] * len(xy), float),
+                  'n_rows': np.ones(len(xy), int),
+                  'reject_reason': np.array(['fit_quality_gate'] * len(xy), dtype='U64')})
+
+
+def test_mask_residual_unfit_blanks_the_discs_and_writes_the_list(tmp_path):
+    path = str(tmp_path / 'x_mergedcat_residual_i2d.fits')
+    _write_i2d(path)
+    got = fm.mask_residual_unfit(path, _unfit_stars([(20.0, 30.0), (200.0, 30.0)]), 0.47, 5000.0)
+    radius = 0.47 / SCALE
+    expected = _disk(20.0, 30.0, radius)
+    with fits.open(path) as h:
+        assert np.array_equal(np.isnan(h['SCI'].data), expected)
+        hdr = h['SCI'].header
+        assert hdr['FPUNFN'] == 2 and hdr['FPUNFR'] == 0.47 and hdr['FPUNFF'] == 5000.0
+    assert got['pixels'] == expected.sum() and got['finite'] == SHAPE[0] * SHAPE[1]
+    assert got['stars'] == 2 and got['on_image'] == 1
+    assert got['radius_px'] == pytest.approx(radius) and got['scale'] == pytest.approx(SCALE)
+    assert got['list_path'] == str(tmp_path / 'x_mergedcat_residual_i2d'
+                                   '_unfit_rejected_satstars.ecsv')
+    listed = Table.read(got['list_path'], format='ascii.ecsv')
+    assert list(listed['on_image']) == [True, False]
+    assert np.allclose(listed['x'], [20.0, 200.0]) and np.allclose(listed['y'], [30.0, 30.0])
+    assert np.allclose(listed['radius_px'], radius)
+    assert listed.meta['radius_arcsec'] == 0.47 and listed.meta['flux_min'] == 5000.0
+
+
+def test_mask_residual_unfit_of_no_star_keeps_the_image_and_writes_an_empty_list(tmp_path):
+    path = str(tmp_path / 'y_i2d.fits')
+    _write_i2d(path)
+    got = fm.mask_residual_unfit(path, _unfit_stars([]), 0.47)
+    with fits.open(path) as h:
+        assert np.all(h['SCI'].data == 1.0)
+        assert h['SCI'].header['FPUNFN'] == 0 and 'FPUNFF' not in h['SCI'].header
+    assert got['pixels'] == 0 and len(Table.read(got['list_path'])) == 0
+
+
+def test_read_unfit_rejected_reads_every_rejected_row_of_the_observation(tmp_path):
+    root = str(tmp_path)
+    _write_cache(root, _satstars(_i2d_wcs(), [(50.0, 40.0)], [30.0]))
+    # star 1 in two exposures, unflagged; star 2 under a consolidated row; star 3 under a
+    # catalog row; star 4 too faint
+    frame_a = _rejected_file(tmp_path, FRAME_A, 'm7',
+                             [(10.0, 10.0), (50.0, 40.0), (30.0, 20.0), (60.0, 50.0)],
+                             [20.0] * 4, flag=[False, True, False, False],
+                             flux=[2e4, 3e4, 2e4, 100.0])
+    frame_b = _rejected_file(tmp_path, FRAME_B, 'm7', [(10.2, 10.0)], [20.0], flag=None,
+                             flux=[2.5e4])
+    got = fm.read_unfit_rejected(root, 'F212N', PID, FIELD, _sky([(30.5, 20.0)]),
+                                 phase='m7', frames=[frame_a, frame_b])
+    assert len(got) == 1 and got['n_rows'][0] == 2 and got['flux_fit'][0] == 2.5e4
+    assert got.meta == {'n_groups': 4, 'n_modelled': 2, 'n_below_flux': 1}
+    # served on the frames' current WCS, not the one the files were written under
+    centre = SkyCoord(got['ra'][0], got['dec'][0], unit='deg')
+    assert _sky([(10.1, 10.0)])[0].separation(centre).to('mas').value < 0.5
+
+
+def test_read_unfit_rejected_needs_the_flux_column(tmp_path):
+    frame = _rejected_file(tmp_path, FRAME_A, 'm7', [(10.0, 10.0)], [20.0])
+    _write_cache(str(tmp_path), _satstars(_i2d_wcs(), [(50.0, 40.0)], [30.0]))
+    with pytest.raises(fm.FootprintMaskUnavailable, match='flux_fit'):
+        fm.read_unfit_rejected(str(tmp_path), 'F212N', PID, FIELD, None, phase='m7',
+                               frames=[frame])
+
+
+def test_read_unfit_rejected_without_rejected_files_or_cache_is_unavailable(tmp_path):
+    with pytest.raises(fm.FootprintMaskUnavailable, match='no gate-rejected'):
+        fm.read_unfit_rejected(str(tmp_path), 'F212N', PID, FIELD, None, phase='m7')
+    frame = _rejected_file(tmp_path, FRAME_A, 'm7', [(10.0, 10.0)], [20.0], flux=[2e4])
+    with pytest.raises(fm.FootprintMaskUnavailable, match='consolidated_satstar_catalog'):
+        fm.read_unfit_rejected(str(tmp_path), 'F212N', PID, FIELD, None, phase='m7',
+                               frames=[frame])
+
+
+def _merged_rows_on_the_i2d():
+    """Mosaic pixels of the merged catalog rows of ``_setup`` (same seed, its frames' WCS
+    has CRPIX (32.5, 32.5), the test i2d (40.5, 30.5))."""
+    rng = np.random.default_rng(5)
+    px, py = rng.uniform(4, 60, 25), rng.uniform(4, 60, 25)
+    return px + 8.0, py - 2.0
+
+
+#: rejected rows of the render's first frame: an unmodelled bright star (two rows), a star on
+#: a merged catalog row, and a faint star
+def _unfit_of_build():
+    mx, my = _merged_rows_on_the_i2d()
+    k = int(np.argmin(np.hypot(mx - 40.0, my - 30.0)))
+    return _rejected_rows([(12.0, 45.0), (12.3, 45.0), (mx[k], my[k]), (70.0, 10.0)],
+                          [2e4, 1.5e4, 2e4, 3000.0], ['fit_quality_gate'] * 4)
+
+
+def _assert_clear_of_the_models(root, xy):
+    merged = Table.read(str(root / 'merged_f480m_m7.fits'))
+    mx, my = _merged_rows_on_the_i2d()
+    got = _i2d_wcs().world_to_pixel(SkyCoord(merged['ra'], merged['dec'], unit='deg'))
+    assert np.allclose(got[0], mx, atol=1e-6) and np.allclose(got[1], my, atol=1e-6)
+    for x, y in xy:
+        assert np.hypot(mx - x, my - y).min() > 0.1 / SCALE
+        assert min(np.hypot(30.0 - x, 25.0 - y), np.hypot(55.3 - x, 40.6 - y)) > 0.1 / SCALE
+
+
+@pytest.mark.usefixtures('_registered_target')
+def test_the_unfit_discs_blank_the_unmodelled_rejected_star_in_the_render(
+        tmp_path, monkeypatch, capsys):
+    path, out = _build(tmp_path / 'u1', monkeypatch, capsys, rejected=_unfit_of_build(),
+                       env=UNFIT_ON)
+    _assert_clear_of_the_models(tmp_path / 'u1', [(12.15, 45.0)])
+    r = [1.5 * math.sqrt(a / math.pi) + 1.0 for a in (20.0, 45.0)]
+    expected = (_disk(30.0, 25.0, r[0]) | _disk(55.3, 40.6, r[1])
+                | _disk(12.15, 45.0, 0.47 / SCALE))
+    with fits.open(path) as h:
+        assert np.array_equal(np.isnan(h['SCI'].data), expected)
+        assert h['SCI'].header['FPUNFN'] == 1 and h['SCI'].header['FPMASKN'] == 2
+    listed = Table.read(fm.unfit_list_path(path), format='ascii.ecsv')
+    assert len(listed) == 1 and listed['n_rows'][0] == 2 and listed['flux_fit'][0] == 2e4
+    assert listed['x'][0] == pytest.approx(12.15, abs=1e-6)
+    assert ('within 0.47 arcsec of 1 star(s) whose satstar fits the gates rejected, with '
+            'flux_fit >= 5000') in out
+    assert '(3 rejected stars: 1 modelled, 1 fainter)' in out
+    assert '[resid i2d unfit-rejected discs] NaN' in out and '1 on the image' in out
+
+
+@pytest.mark.usefixtures('_registered_target')
+def test_the_unfit_discs_follow_the_radius_and_flux_settings(tmp_path, monkeypatch, capsys):
+    env = dict(UNFIT_ON, **{fm.ENV_UNFIT_RADIUS: '0.2', fm.ENV_UNFIT_FLUX_MIN: '1000'})
+    path, out = _build(tmp_path / 'u2', monkeypatch, capsys, rejected=_unfit_of_build(),
+                       env=env)
+    _assert_clear_of_the_models(tmp_path / 'u2', [(12.15, 45.0), (70.0, 10.0)])
+    r = [1.5 * math.sqrt(a / math.pi) + 1.0 for a in (20.0, 45.0)]
+    expected = (_disk(30.0, 25.0, r[0]) | _disk(55.3, 40.6, r[1])
+                | _disk(12.15, 45.0, 0.2 / SCALE) | _disk(70.0, 10.0, 0.2 / SCALE))
+    with fits.open(path) as h:
+        assert np.array_equal(np.isnan(h['SCI'].data), expected)
+        assert h['SCI'].header['FPUNFN'] == 2 and h['SCI'].header['FPUNFF'] == 1000.0
+
+
+@pytest.mark.usefixtures('_registered_target')
+def test_the_unfit_discs_stay_out_of_the_image_while_the_switch_is_off(tmp_path, monkeypatch,
+                                                                      capsys):
+    path, out = _build(tmp_path / 'u3', monkeypatch, capsys, rejected=_unfit_of_build(),
+                       env={fm.ENV_KFAC: '1.5', fm.ENV_MARGIN: '1'})
+    with fits.open(path) as h:
+        assert 'FPUNFN' not in h['SCI'].header
+        assert not np.isnan(h['SCI'].data[45, 12])
+    assert not os.path.exists(fm.unfit_list_path(path))
+    assert 'unfit-rejected' not in out and fm.ENV_UNFIT not in out
+
+
+@pytest.mark.usefixtures('_registered_target')
+def test_a_band_pair_that_turns_the_render_band_off_leaves_no_discs(tmp_path, monkeypatch,
+                                                                   capsys):
+    # _build renders F480M
+    path, out = _build(tmp_path / 'u7', monkeypatch, capsys, rejected=_unfit_of_build(),
+                       env=dict(UNFIT_ON, **{fm.ENV_UNFIT: 'F212N=1,F480M=0'}))
+    with fits.open(path) as h:
+        assert 'FPUNFN' not in h['SCI'].header
+        assert not np.isnan(h['SCI'].data[45, 12])
+        assert h['SCI'].header['FPMASKN'] == 2
+    assert not os.path.exists(fm.unfit_list_path(path))
+    assert (f'mergedcat: {fm.ENV_UNFIT} F212N=1,F480M=0: the unfit-rejected discs are off '
+            f'for F480M') in out
+    assert '[resid i2d unfit-rejected discs]' not in out
+
+
+@pytest.mark.usefixtures('_registered_target')
+def test_a_band_pair_that_turns_the_render_band_on_paints_the_discs(tmp_path, monkeypatch,
+                                                                   capsys):
+    path, out = _build(tmp_path / 'u8', monkeypatch, capsys, rejected=_unfit_of_build(),
+                       env=dict(UNFIT_ON, **{fm.ENV_UNFIT: 'F480M=1'}))
+    with fits.open(path) as h:
+        assert h['SCI'].header['FPUNFN'] == 1
+        assert np.isnan(h['SCI'].data[45, 12])
+    assert os.path.exists(fm.unfit_list_path(path))
+    assert (f'mergedcat: {fm.ENV_UNFIT} F480M=1: the unfit-rejected discs are on '
+            f'for F480M') in out
+
+
+@pytest.mark.usefixtures('_registered_target')
+def test_a_band_pair_that_names_another_band_only_says_so(tmp_path, monkeypatch, capsys):
+    path, out = _build(tmp_path / 'u9', monkeypatch, capsys, rejected=_unfit_of_build(),
+                       env=dict(UNFIT_ON, **{fm.ENV_UNFIT: 'F212N=1'}))
+    with fits.open(path) as h:
+        assert 'FPUNFN' not in h['SCI'].header
+    assert (f'mergedcat: {fm.ENV_UNFIT} F212N=1: the unfit-rejected discs are off for '
+            f'F480M (no pair names it)') in out
+
+
+@pytest.mark.usefixtures('_registered_target')
+def test_the_unfit_switch_does_nothing_while_the_mask_is_off(tmp_path, monkeypatch, capsys):
+    path, out = _build(tmp_path / 'u4', monkeypatch, capsys, rejected=_unfit_of_build(),
+                       env={fm.ENV_UNFIT: 'maybe', fm.ENV_UNFIT_RADIUS: 'abc'})
+    with fits.open(path) as h:
+        assert np.all(h['SCI'].data == 1.0) and 'FPUNFN' not in h['SCI'].header
+
+
+@pytest.mark.usefixtures('_registered_target')
+def test_an_unfit_typo_fails_before_any_residual_is_rendered(tmp_path, monkeypatch, capsys):
+    written = []
+    with pytest.raises(ValueError, match=fm.ENV_UNFIT_RADIUS):
+        _build(tmp_path / 'u5', monkeypatch, capsys, rejected=_unfit_of_build(),
+               env=dict(UNFIT_ON, **{fm.ENV_UNFIT_RADIUS: '0'}), written=written)
+    assert written == []
+
+
+@pytest.mark.usefixtures('_registered_target')
+def test_the_unfit_discs_without_rejected_files_warn_and_keep_the_other_masks(
+        tmp_path, monkeypatch, capsys):
+    path, out = _build(tmp_path / 'u6', monkeypatch, capsys, env=UNFIT_ON)
+    with fits.open(path) as h:
+        assert h['SCI'].header['FPMASKN'] == 2 and 'FPUNFN' not in h['SCI'].header
+    assert ('WARNING mergedcat: resid i2d unfit-rejected discs skipped: no gate-rejected '
+            'satstar files') in out
+
+
+@pytest.mark.usefixtures('_registered_target')
+def test_the_unfit_discs_leave_the_residual_i2d_of_an_earlier_pass_alone(
+        tmp_path, monkeypatch, capsys):
+    path, out = _build(tmp_path / 'u7', monkeypatch, capsys, rejected=_unfit_of_build(),
+                       env=UNFIT_ON, iteration_label='m6')
+    with fits.open(path) as h:
+        assert np.all(h['SCI'].data == 1.0) and 'FPUNFN' not in h['SCI'].header
+    assert not os.path.exists(fm.unfit_list_path(path))
