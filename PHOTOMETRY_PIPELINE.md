@@ -223,6 +223,29 @@ seed.  The seed catalog gains a `seed_round_bright` column and an `RBSNRMIN` key
 (the floor that the table's band used) when the window is on; with it off the
 catalog is unchanged.  Measurements: `docs/evidence/bright_seed_roundness/README.md`.
 
+The **cross-band forced seed** (opt-in, m7 own-band seed only:
+`--manual-m7-seed-crossband-forced-det-min F212N=100`) adds, after the i2d
+detections, the rows of the other bands' m6 vetted catalogs that the band's seed
+misses but its detection image shows.  A row becomes a seed when no seed row lies
+within one FWHM of it, the 3×3 peak of the detection image (the m6 residual minus
+its smoothed background) there is at least the floor (MJy/sr), it lies at least
+4 pixels from a hole of 20 or more masked pixels (the bright window's rule), and it
+lies outside the predicted footprint-mask disc of every saturated row
+(`replaced_saturated` or `is_saturated`) of the band's own m6 vetted catalog.  The
+m7 seed is built before the run's satstar catalog is consolidated, so the disc is
+predicted from the row's flux: radius = 1.583 × flux^0.186 mosaic pixels of
+0.0315″ + 2 pixels, and at least 8 pixels from a flux of 3×10⁴ and 25 pixels from
+10⁶.  The power law is a log-log fit of KFAC 4 × √(sat_area/π) against `flux_fit`
+over the 33361 rows of the F212N consolidated satstar catalogs of five GC Treasury (10678) tiles
+(scatter 0.057 dex), so only F212N can take a positive value; another band with one
+stops the run.  Rows of several other bands within one FWHM of each other give one
+seed.  The seed flux is the peak times 2π (FWHM/2.355)², and the rows carry
+`seed_origin` = `xband`; `annotate_independent_detection` does not count them as
+detections of the band.  The other bands' m6 catalogs are the source because no
+other band's m7 catalog exists when the band's m7 seed is built.  The seed catalog
+gains an `XBDETMIN` keyword with the option on.  Measurements:
+`docs/evidence/crossband_forced_seed/README.md`.
+
 ### The fit (identical every phase)
 
 Single-pass **BASIC** `photutils.PSFPhotometry` (`_manual_phot_pass`):
@@ -445,6 +468,7 @@ still run after m6.
 | `--manual-seed-round-bright-prom-min` | 50 | 50 | 50 | 50 |
 | `--manual-seed-round-bright-frac-min` | 0.9 | 0.9 | 0.9 | 0.9 |
 | `--manual-seed-round-bright-width-min` | 0.60 | 0.60 | 0.60 | 0.60 |
+| `--manual-m7-seed-crossband-forced-det-min` (one number for every band or `BAND=VALUE` pairs such as `F212N=100`; a band that no pair names stays off; F212N only) | 0 | 0 | 0 | 0 |
 | `--manual-seed-sharp-lo` / `-hi` | 0.4 / 1.2 | 0.4 / 1.2 | | |
 | `--manual-struct-noise-x` (`struct_x`) | 0.0 | 0.0 (off) | **1.0** (auto) | **5.0** m12–m4, **3.0** m5–m6 |
 | `--manual-struct-noise-y` (`struct_y`) | 0.0 | 0.0 (off) | **2.0** (auto) | **8.0** all phases |

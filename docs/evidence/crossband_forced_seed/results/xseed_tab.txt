@@ -1,0 +1,44 @@
+m6 det>= 50 none               n  742 leak 294 unmasked  448 whole  425 hits  48 {'B1': 1, 'G_': 2, 'I_': 2, 'J_': 43} lost(unmasked)   0 lost hits 0
+m6 det>= 50 hole               n  742 leak 294 unmasked  448 whole  425 hits  48 {'B1': 1, 'G_': 2, 'I_': 2, 'J_': 43} lost(unmasked)   0 lost hits 0
+m6 det>= 50 fp                 n  453 leak   5 unmasked  448 whole  425 hits  47 {'B1': 1, 'G_': 2, 'I_': 2, 'J_': 42} lost(unmasked)   0 lost hits 1
+m6 det>= 50 sat3               n  719 leak 271 unmasked  448 whole  425 hits  48 {'B1': 1, 'G_': 2, 'I_': 2, 'J_': 43} lost(unmasked)   0 lost hits 0
+m6 det>= 50 hole+fp            n  453 leak   5 unmasked  448 whole  425 hits  47 {'B1': 1, 'G_': 2, 'I_': 2, 'J_': 42} lost(unmasked)   0 lost hits 1
+m6 det>= 50 hole+fp+frac0.5    n  447 leak   4 unmasked  443 whole  425 hits  47 {'B1': 1, 'G_': 2, 'I_': 2, 'J_': 42} lost(unmasked)   5 lost hits 1
+m6 det>= 50 hole+fp+frac0.7    n  432 leak   4 unmasked  428 whole  423 hits  47 {'B1': 1, 'G_': 2, 'I_': 2, 'J_': 42} lost(unmasked)  20 lost hits 1
+m6 det>= 50 hole+frac0.7       n  499 leak  71 unmasked  428 whole  423 hits  48 {'B1': 1, 'G_': 2, 'I_': 2, 'J_': 43} lost(unmasked)  20 lost hits 0
+m6 det>= 50 frac0.7            n  499 leak  71 unmasked  428 whole  423 hits  48 {'B1': 1, 'G_': 2, 'I_': 2, 'J_': 43} lost(unmasked)  20 lost hits 0
+m6 det>= 50 hole+fp+frac0.9    n  383 leak   3 unmasked  380 whole  375 hits  45 {'B1': 1, 'G_': 2, 'I_': 2, 'J_': 40} lost(unmasked)  68 lost hits 3
+m6 det>=100 none               n  129 leak  78 unmasked   51 whole   46 hits  43 {'B1': 1, 'G_': 1, 'I_': 1, 'J_': 40} lost(unmasked)   0 lost hits 0
+m6 det>=100 hole               n  129 leak  78 unmasked   51 whole   46 hits  43 {'B1': 1, 'G_': 1, 'I_': 1, 'J_': 40} lost(unmasked)   0 lost hits 0
+m6 det>=100 fp                 n   53 leak   2 unmasked   51 whole   46 hits  42 {'B1': 1, 'G_': 1, 'I_': 1, 'J_': 39} lost(unmasked)   0 lost hits 1
+m6 det>=100 sat3               n  117 leak  66 unmasked   51 whole   46 hits  43 {'B1': 1, 'G_': 1, 'I_': 1, 'J_': 40} lost(unmasked)   0 lost hits 0
+m6 det>=100 hole+fp            n   53 leak   2 unmasked   51 whole   46 hits  42 {'B1': 1, 'G_': 1, 'I_': 1, 'J_': 39} lost(unmasked)   0 lost hits 1
+m6 det>=100 hole+fp+frac0.5    n   52 leak   1 unmasked   51 whole   46 hits  42 {'B1': 1, 'G_': 1, 'I_': 1, 'J_': 39} lost(unmasked)   0 lost hits 1
+m6 det>=100 hole+fp+frac0.7    n   50 leak   1 unmasked   49 whole   46 hits  42 {'B1': 1, 'G_': 1, 'I_': 1, 'J_': 39} lost(unmasked)   2 lost hits 1
+m6 det>=100 hole+frac0.7       n   71 leak  22 unmasked   49 whole   46 hits  43 {'B1': 1, 'G_': 1, 'I_': 1, 'J_': 40} lost(unmasked)   2 lost hits 0
+m6 det>=100 frac0.7            n   71 leak  22 unmasked   49 whole   46 hits  43 {'B1': 1, 'G_': 1, 'I_': 1, 'J_': 40} lost(unmasked)   2 lost hits 0
+m6 det>=100 hole+fp+frac0.9    n   47 leak   1 unmasked   46 whole   43 hits  41 {'B1': 1, 'G_': 1, 'I_': 1, 'J_': 38} lost(unmasked)   5 lost hits 2
+m6 frac of hits (min p10 p50 p90 max) [0.89, 0.94, 0.99, 1.0, 1.0] non-hits [0.61, 0.62, 0.97, 1.0, 1.0] n 42 9
+m6 non-hit unmasked whole 4 of 9
+m7 det>= 50 none               n  621 leak 189 unmasked  432 whole  413 hits  51 {'B1': 1, 'G_': 4, 'I_': 2, 'J_': 44} lost(unmasked)   0 lost hits 0
+m7 det>= 50 hole               n  621 leak 189 unmasked  432 whole  413 hits  51 {'B1': 1, 'G_': 4, 'I_': 2, 'J_': 44} lost(unmasked)   0 lost hits 0
+m7 det>= 50 fp                 n  435 leak   4 unmasked  431 whole  412 hits  50 {'B1': 1, 'G_': 4, 'I_': 2, 'J_': 43} lost(unmasked)   1 lost hits 1
+m7 det>= 50 sat3               n  609 leak 177 unmasked  432 whole  413 hits  51 {'B1': 1, 'G_': 4, 'I_': 2, 'J_': 44} lost(unmasked)   0 lost hits 0
+m7 det>= 50 hole+fp            n  435 leak   4 unmasked  431 whole  412 hits  50 {'B1': 1, 'G_': 4, 'I_': 2, 'J_': 43} lost(unmasked)   1 lost hits 1
+m7 det>= 50 hole+fp+frac0.5    n  428 leak   4 unmasked  424 whole  412 hits  50 {'B1': 1, 'G_': 4, 'I_': 2, 'J_': 43} lost(unmasked)   8 lost hits 1
+m7 det>= 50 hole+fp+frac0.7    n  419 leak   4 unmasked  415 whole  411 hits  50 {'B1': 1, 'G_': 4, 'I_': 2, 'J_': 43} lost(unmasked)  17 lost hits 1
+m7 det>= 50 hole+frac0.7       n  446 leak  30 unmasked  416 whole  412 hits  51 {'B1': 1, 'G_': 4, 'I_': 2, 'J_': 44} lost(unmasked)  16 lost hits 0
+m7 det>= 50 frac0.7            n  446 leak  30 unmasked  416 whole  412 hits  51 {'B1': 1, 'G_': 4, 'I_': 2, 'J_': 44} lost(unmasked)  16 lost hits 0
+m7 det>= 50 hole+fp+frac0.9    n  370 leak   3 unmasked  367 whole  363 hits  46 {'B1': 1, 'G_': 2, 'I_': 2, 'J_': 41} lost(unmasked)  65 lost hits 5
+m7 det>=100 none               n  113 leak  61 unmasked   52 whole   48 hits  45 {'B1': 1, 'G_': 2, 'I_': 1, 'J_': 41} lost(unmasked)   0 lost hits 0
+m7 det>=100 hole               n  113 leak  61 unmasked   52 whole   48 hits  45 {'B1': 1, 'G_': 2, 'I_': 1, 'J_': 41} lost(unmasked)   0 lost hits 0
+m7 det>=100 fp                 n   53 leak   1 unmasked   52 whole   48 hits  44 {'B1': 1, 'G_': 2, 'I_': 1, 'J_': 40} lost(unmasked)   0 lost hits 1
+m7 det>=100 sat3               n  105 leak  53 unmasked   52 whole   48 hits  45 {'B1': 1, 'G_': 2, 'I_': 1, 'J_': 41} lost(unmasked)   0 lost hits 0
+m7 det>=100 hole+fp            n   53 leak   1 unmasked   52 whole   48 hits  44 {'B1': 1, 'G_': 2, 'I_': 1, 'J_': 40} lost(unmasked)   0 lost hits 1
+m7 det>=100 hole+fp+frac0.5    n   53 leak   1 unmasked   52 whole   48 hits  44 {'B1': 1, 'G_': 2, 'I_': 1, 'J_': 40} lost(unmasked)   0 lost hits 1
+m7 det>=100 hole+fp+frac0.7    n   52 leak   1 unmasked   51 whole   48 hits  44 {'B1': 1, 'G_': 2, 'I_': 1, 'J_': 40} lost(unmasked)   1 lost hits 1
+m7 det>=100 hole+frac0.7       n   67 leak  16 unmasked   51 whole   48 hits  45 {'B1': 1, 'G_': 2, 'I_': 1, 'J_': 41} lost(unmasked)   1 lost hits 0
+m7 det>=100 frac0.7            n   67 leak  16 unmasked   51 whole   48 hits  45 {'B1': 1, 'G_': 2, 'I_': 1, 'J_': 41} lost(unmasked)   1 lost hits 0
+m7 det>=100 hole+fp+frac0.9    n   47 leak   1 unmasked   46 whole   43 hits  42 {'B1': 1, 'G_': 1, 'I_': 1, 'J_': 39} lost(unmasked)   6 lost hits 3
+m7 frac of hits (min p10 p50 p90 max) [0.89, 0.94, 0.99, 1.0, 1.0] non-hits [0.62, 0.7, 0.92, 0.98, 1.0] n 44 8
+m7 non-hit unmasked whole 4 of 8
