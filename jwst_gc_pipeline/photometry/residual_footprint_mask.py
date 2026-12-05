@@ -687,8 +687,10 @@ def group_unfit_rejected(rejected, modelled, flux_min,
              for q in range(n_groups)]
     near = np.zeros(n_groups, dtype=bool)
     if modelled is not None and len(modelled):
-        _, sep, _ = centres.match_to_catalog_sky(modelled.icrs)
-        near = sep.arcsec <= match_arcsec
+        # a radius test: is any model row within match_arcsec of the star
+        _, i_star, _, _ = centres.search_around_sky(modelled.icrs,
+                                                    match_arcsec * u.arcsec)
+        near[i_star] = True
     with np.errstate(invalid='ignore'):
         bright = g_flux >= flux_min
     keep = ~near & bright
