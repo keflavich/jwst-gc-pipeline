@@ -140,6 +140,10 @@ ALLOWLIST = {
     "docs/evidence/faint_prom_floor_bright/scripts/build_pl.py",
     "docs/evidence/faint_prom_floor_bright/scripts/exempt_gallery.py",
     "docs/evidence/faint_prom_floor_bright/scripts/peak_check.py",
+    # PR #1420 evidence script: the merged F212N m6 mergedcat residual *_i2d
+    # mosaic (rectified, no SIP), to place the saturated rows of the m6
+    # vetted catalog on the mosaic grid for the disc-proxy count.
+    "docs/evidence/crossband_forced_seed/scripts/xseed_proxy_combo.py",
     "scripts/satstar_deblend/batch_validate.py",
 }
 

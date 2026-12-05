@@ -7165,6 +7165,153 @@ def _minor_axis_sigma(img, x, y, half=7, level=0.25):
     return out
 
 
+# Cross-band forced seed (opt-in, m7 seed only; see _crossband_forced_seeds).
+# The residual footprint mask blanks a disc around each saturated star whose
+# radius follows from the star's saturated area (KFAC 4 sqrt(sat_area / pi)
+# native pixels + 2 mosaic pixels, at least 8 px from flux_fit 3e4 and 25 px
+# from 1e6: the 2026-12 recipe).  The m7 seed is built before the run's satstar
+# catalog is consolidated, so the forced seed predicts the disc from the flux of
+# the saturated rows of the own-band m6 vetted catalog: radius = A flux^B +
+# margin, and at least the radius of each flux tier the row reaches, in arcsec.
+# A and B are a log-log least-squares fit of KFAC 4 sqrt(sat_area / pi) native
+# pixels against flux_fit over the 33361 rows with a positive sat_area and
+# flux_fit of the F212N consolidated satstar catalogs of GC Treasury (10678)
+# tiles o045, o105, o118, o130 and o138 (A = 1.583 mosaic px of 0.0315", B = 0.186, scatter
+# 0.057 dex).  Only bands with a fit can take the forced seed.
+_XBAND_FORCED_SATDISC_AB = {'F212N': (1.583 * 0.0315, 0.186)}
+_XBAND_FORCED_SATDISC_MARGIN_AS = 2 * 0.0315
+_XBAND_FORCED_SATDISC_TIERS_AS = ((3e4, 8 * 0.0315), (1e6, 25 * 0.0315))
+
+
+def _max3(img, x, y):
+    """3x3 maximum of ``img`` (NaN ignored) at each (x, y); NaN off the image or
+    where the 3x3 box has no finite pixel."""
+    ny, nx = img.shape
+    out = np.full(len(x), np.nan)
+    for i, (xi, yi) in enumerate(zip(x, y)):
+        if not (np.isfinite(xi) and np.isfinite(yi)):
+            continue
+        ix, iy = int(round(float(xi))), int(round(float(yi)))
+        if not (0 <= ix < nx and 0 <= iy < ny):
+            continue
+        box = img[max(iy - 1, 0):iy + 2, max(ix - 1, 0):ix + 2]
+        if np.isfinite(box).any():
+            out[i] = np.nanmax(box)
+    return out
+
+
+def _saturated_disc_radius_as(flux, filtername):
+    """Predicted radius (arcsec) of the residual-footprint-mask disc of a
+    saturated star of fitted ``flux`` in ``filtername`` (see
+    ``_XBAND_FORCED_SATDISC_AB``); the margin alone for a flux that is not
+    positive and finite.  ``ValueError`` for a band without a fit."""
+    band = str(filtername).upper()
+    if band not in _XBAND_FORCED_SATDISC_AB:
+        raise ValueError(f"cross-band forced seed: no saturated-disc fit for {band} "
+                         f"(bands with one: {', '.join(sorted(_XBAND_FORCED_SATDISC_AB))})")
+    a, b = _XBAND_FORCED_SATDISC_AB[band]
+    flux = np.asarray(flux, dtype=float)
+    good = np.isfinite(flux) & (flux > 0)
+    radius = np.full(flux.shape, _XBAND_FORCED_SATDISC_MARGIN_AS)
+    radius[good] += a * flux[good] ** b
+    for flux_min, r_as in _XBAND_FORCED_SATDISC_TIERS_AS:
+        radius = np.where(good & (flux >= flux_min), np.maximum(radius, r_as), radius)
+    return radius
+
+
+def _crossband_forced_seeds(img, mask, ww, filtername, fwhm_pix, pixscale_as,
+                            det_min, other_paths, seed_sky, satref_path, label=''):
+    """Positions of other-band catalog rows that the band's m7 seed misses but
+    its detection image shows: the cross-band forced seed.
+
+    ``img`` is the detection image (the m6 residual minus its smoothed
+    background), ``mask`` its masked pixels, ``ww`` its WCS.  A row of a catalog
+    in ``other_paths`` (the other bands' m6 vetted catalogs) becomes a seed when
+      * no row of ``seed_sky`` (the seed built so far: cross-band, own-band and
+        i2d rows) lies within one FWHM of the band (``fwhm_pix`` pixels),
+      * the 3x3 maximum of ``img`` there is at least ``det_min``,
+      * it lies at least 4 pixels from a hole of 20 or more masked pixels
+        (``_near_large_hole``, the bright window's rule), and
+      * it lies outside the predicted footprint-mask disc of every saturated row
+        (``replaced_saturated`` or ``is_saturated``) of ``satref_path``, the
+        band's own m6 vetted catalog (``_saturated_disc_radius_as``).
+    Rows of different other bands within one FWHM of each other give one seed,
+    the one with the higher 3x3 maximum.  The seed flux is that maximum times
+    2 pi (FWHM / 2.355)^2, the volume of a Gaussian of the PSF width.
+
+    Returns ``(SkyCoord, flux, counts)``; ``counts`` holds the number of rows
+    left after each step.  With no ``satref_path`` that exists the disc gate
+    cannot be applied, and no row is returned.
+    """
+    from astropy.coordinates import SkyCoord
+    _saturated_disc_radius_as(np.zeros(0), filtername)  # ValueError for a band without a fit
+    counts = dict(rows=0, far=0, on_image=0, det=0, hole=0, disc=0, kept=0)
+    none = (SkyCoord(np.zeros(0), np.zeros(0), unit='deg'), np.zeros(0), counts)
+    cats = []
+    for p in other_paths:
+        t = _L._resolve_seed_skycoords(Table.read(p))
+        if len(t) == 0:
+            continue
+        sc = t['skycoord'] if isinstance(t['skycoord'], SkyCoord) else SkyCoord(t['skycoord'])
+        cats.append(sc.icrs)
+    if not cats:
+        return none
+    cand = SkyCoord(cats) if len(cats) > 1 else cats[0]
+    counts['rows'] = len(cand)
+    match_as = float(fwhm_pix) * float(pixscale_as)
+    if len(seed_sky):
+        _, sep, _ = cand.match_to_catalog_sky(seed_sky)
+        cand = cand[sep.arcsec > match_as]
+    counts['far'] = len(cand)
+    if len(cand) == 0:
+        return none
+    x, y = (np.asarray(v, dtype=float) for v in ww.world_to_pixel(cand))
+    ny, nx = img.shape
+    ix, iy = np.round(x), np.round(y)
+    on = np.isfinite(x) & np.isfinite(y) & (ix >= 0) & (iy >= 0) & (ix < nx) & (iy < ny)
+    cand, x, y = cand[on], x[on], y[on]
+    counts['on_image'] = len(cand)
+    peak = _max3(np.where(mask, np.nan, img), x, y)
+    keep = np.isfinite(peak) & (peak >= float(det_min))
+    counts['det'] = int(keep.sum())
+    if keep.any():
+        keep[keep] = ~_near_large_hole(mask, x[keep], y[keep])
+    counts['hole'] = int(keep.sum())
+    if not (satref_path and os.path.exists(satref_path)):
+        print(f"[{label}] cross-band forced seed: no own-band catalog for the "
+              f"saturated-star discs ({satref_path}); none added", flush=True)
+        return none
+    ref = _L._resolve_seed_skycoords(Table.read(satref_path))
+    sat = np.zeros(len(ref), dtype=bool)
+    for col in ('replaced_saturated', 'is_saturated'):
+        if col in ref.colnames:
+            sat |= np.asarray(ref[col], dtype=bool)
+    if sat.any() and keep.any():
+        rsc = ref['skycoord'] if isinstance(ref['skycoord'], SkyCoord) else SkyCoord(ref['skycoord'])
+        rsc = rsc[sat]
+        rflux = (np.asarray(ref['flux'], dtype=float)[sat] if 'flux' in ref.colnames
+                 else np.full(int(sat.sum()), np.nan))
+        r_as = _saturated_disc_radius_as(rflux, filtername)
+        # every saturated row within the largest radius, then its own radius
+        # (search_around_sky returns indices into its argument first)
+        idx_s, idx_c, sep, _ = cand[keep].search_around_sky(rsc, float(r_as.max()) * u.arcsec)
+        inside = np.zeros(int(keep.sum()), dtype=bool)
+        hit = sep.arcsec <= r_as[idx_s]
+        inside[np.unique(idx_c[hit])] = True
+        keep[np.where(keep)[0][inside]] = False
+    counts['disc'] = int(keep.sum())
+    cand, x, y, peak = cand[keep], x[keep], y[keep], peak[keep]
+    # one seed per star seen in several other bands: the higher peak wins
+    taken = []
+    for i in np.argsort(-peak, kind='stable'):
+        if not taken or np.min(np.hypot(x[taken] - x[i], y[taken] - y[i])) > float(fwhm_pix):
+            taken.append(int(i))
+    sel = np.sort(np.asarray(taken, dtype=int))
+    counts['kept'] = len(sel)
+    flux = peak[sel] * 2 * np.pi * (float(fwhm_pix) / 2.355) ** 2
+    return cand[sel], flux, counts
+
+
 def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, *,
                               local_snr_min=5.0, roundlo=-0.5, roundhi=0.5,
                               sharplo=0.4, sharphi=1.2, bg_subtract_path=None,
@@ -7176,6 +7323,9 @@ def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, 
                               round_bright_prom_min=50.0, round_bright_frac_min=0.9,
                               round_bright_width_min=0.60,
                               data_i2d_path=None,
+                              crossband_forced_det_min=0.0,
+                              crossband_forced_paths=(),
+                              crossband_forced_satref_path=None,
                               label=''):
     """daofind on the merged i2d co-add, unioned with the previous vetted merged
     catalog, written as a seed catalog (``skycoord`` + ``flux``) for the next
@@ -7264,6 +7414,21 @@ def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, 
     a column that exists only when the window is on; ``seed_round_loose`` is
     then True only for the detections inside the loose window.  Measurements
     per tile and band: docs/evidence/bright_seed_roundness/README.md.
+
+    ``crossband_forced_det_min`` > 0 (opt-in; default 0 = off; the m7 seed
+    only): after the i2d detections, also seed the rows of the catalogs in
+    ``crossband_forced_paths`` (the other bands' m6 vetted catalogs) that no
+    seed row lies within one FWHM of and where the detection image peaks at
+    ``crossband_forced_det_min`` or more, outside the predicted footprint-mask
+    discs of the saturated rows of ``crossband_forced_satref_path`` (the band's
+    own m6 vetted catalog) and away from holes: see ``_crossband_forced_seeds``.
+    Such rows carry ``seed_origin`` = 'xband' and the seed catalog records the
+    floor as ``XBDETMIN``.  ``annotate_independent_detection`` does not count
+    them as detections of the band (it reads the 'i2d' rows only).  In five
+    GC Treasury (10678) tiles at F212N, 40 of the 53 sites where a whole star
+    with no seed row and no bright neighbour is left in the masked m7 residual
+    have an F480M m6 vetted row that this rule seeds at 100 MJy/sr:
+    docs/evidence/crossband_forced_seed/README.md.
 
     The i2d cutouts are drizzled at the native detector scale (0.063"/px), so the
     per-frame pixel FWHM applies unchanged.  Returns the seed-catalog path.
@@ -7544,32 +7709,59 @@ def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, 
     else:
         all_sky, all_flux = prev_sky, prev_flux
 
+    # cross-band forced seed (opt-in): other-band rows the seed misses where the
+    # detection image shows a source
+    n_xb = 0
+    _xband = float(crossband_forced_det_min) > 0
+    if _xband:
+        xb_sky, xb_flux, xb_counts = _crossband_forced_seeds(
+            data, mask, ww_i2d, filtername, fwhm_pix, pixscale_as,
+            float(crossband_forced_det_min), crossband_forced_paths, all_sky,
+            crossband_forced_satref_path, label=label)
+        n_xb = len(xb_flux)
+        print(f"[{label}] cross-band forced seed: {xb_counts['rows']} other-band row(s), "
+              f"{xb_counts['far']} beyond 1 FWHM of a seed row, {xb_counts['on_image']} on the "
+              f"detection image, {xb_counts['det']} at a 3x3 peak >= "
+              f"{float(crossband_forced_det_min):g}, {xb_counts['hole']} away from holes, "
+              f"{xb_counts['disc']} outside the saturated-star discs, {n_xb} after merging "
+              f"the bands", flush=True)
+        if n_xb:
+            all_sky = (SkyCoord([all_sky, xb_sky.transform_to(all_sky)]) if len(all_sky)
+                       else xb_sky)
+            all_flux = np.concatenate([all_flux, xb_flux])
+
+    n_prev = len(prev_origin)
     out = Table()
     out['skycoord'] = all_sky
     out['flux'] = all_flux
-    out['seed_origin'] = np.concatenate([prev_origin, np.full(n_new, 'i2d')]).astype(str)
+    out['seed_origin'] = np.concatenate([prev_origin, np.full(n_new, 'i2d'),
+                                         np.full(n_xb, 'xband')]).astype(str)
     _det_loose = (np.asarray(det['seed_round_loose'], dtype=bool)[fresh]
                   if n_new and 'seed_round_loose' in det.colnames
                   else np.zeros(n_new, dtype=bool))
-    out['seed_round_loose'] = np.concatenate([np.zeros(len(all_flux) - n_new, dtype=bool),
-                                              _det_loose])
+    out['seed_round_loose'] = np.concatenate([np.zeros(n_prev, dtype=bool), _det_loose,
+                                              np.zeros(n_xb, dtype=bool)])
     if _bright:
         # only written with the window on, so the default seed table is unchanged
         _det_bright = (np.asarray(det['seed_round_bright'], dtype=bool)[fresh]
                        if n_new and 'seed_round_bright' in det.colnames
                        else np.zeros(n_new, dtype=bool))
-        out['seed_round_bright'] = np.concatenate([np.zeros(len(all_flux) - n_new, dtype=bool),
-                                                   _det_bright])
+        out['seed_round_bright'] = np.concatenate([np.zeros(n_prev, dtype=bool), _det_bright,
+                                                   np.zeros(n_xb, dtype=bool)])
     # every 'i2d' row is at least this far from every prev seed
     # (annotate_independent_detection matches them back at this radius)
     out.meta['DEDUPMAS'] = float(match_as * 1e3)
     if _bright:
         # the ERR S/N floor of this band, only with the window on (see seed_round_bright)
         out.meta['RBSNRMIN'] = float(round_bright_snr_min)
+    if _xband:
+        # the detection floor of the cross-band forced seed, only with it on
+        out.meta['XBDETMIN'] = float(crossband_forced_det_min)
     # keyed by (filter, module), not by shard -- see write_table_atomic
     write_table_atomic(out, outpath)
     print(f"[{label}] i2d-augmented seed: {len(prev_sky)} prev + {n_new} new i2d "
-          f"-> {len(out)} ({os.path.basename(outpath)})", flush=True)
+          + (f"+ {n_xb} cross-band forced " if _xband else '')
+          + f"-> {len(out)} ({os.path.basename(outpath)})", flush=True)
     return outpath
 
 
@@ -12279,6 +12471,9 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
                 vetted_prev = None
                 det_i2d = None
                 bg_sub = None
+                # cross-band forced seed inputs (m7 own-band seed only): the
+                # other bands' m6 vetted catalogs and this band's own
+                _xb_other, _xb_own = [], None
                 if phase == 'm3':
                     vetted_prev = _merged_path('m2', module, filt, False).replace('.fits', f'{_vtok}_vetted.fits')
                     det_i2d = _data_i2d_path(module, filt)          # raw i2d
@@ -12322,6 +12517,10 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
                                 label=f'{phase}:{filt}')
                             det_i2d = resid_i2d_for_next.get((module, filt))  # m6 residual
                             bg_sub = bg_for_next.get((module, filt))          # minus m6 bg
+                            _xb_own = _own[0]
+                            _xb_other = [q for _m, _f, q in crossband_seed_inputs(
+                                             cut_bp, modules, filternames, options)
+                                         if _m == module and _f != filt]
                         else:
                             print(f"manual [m7]: no m6 vetted {filt} catalog for "
                                   f"the own-band seed; cross-band seed only", flush=True)
@@ -12338,6 +12537,13 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
                                if phase == 'm7' else 0.0)
                     _rb_snr = band_mopt(opts_phase, 'manual_seed_round_bright_snr_min', filt,
                                         label=f'{phase}:{filt}' if _rb_max > 0 else None)
+                    # the cross-band forced seed floor of this band (m7 only),
+                    # also read and checked before the try
+                    _xb_det = (band_mopt(opts_phase, 'manual_m7_seed_crossband_forced_det_min',
+                                         filt, label=f'{phase}:{filt}')
+                               if phase == 'm7' else 0.0)
+                    if _xb_det > 0:
+                        _saturated_disc_radius_as(np.zeros(0), filt)  # ValueError: no disc fit
                     try:
                         _sround = float(mopt(opts_phase, 'manual_seed_round_max'))
                         prev_seed = _build_i2d_augmented_seed(
@@ -12352,6 +12558,9 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
                             round_bright_frac_min=float(mopt(opts_phase, 'manual_seed_round_bright_frac_min')),
                             round_bright_width_min=float(mopt(opts_phase, 'manual_seed_round_bright_width_min')),
                             data_i2d_path=_data_i2d_path(module, filt),
+                            crossband_forced_det_min=_xb_det,
+                            crossband_forced_paths=_xb_other,
+                            crossband_forced_satref_path=_xb_own,
                             sharplo=float(mopt(opts_phase, 'manual_seed_sharp_lo')),
                             sharphi=float(mopt(opts_phase, 'manual_seed_sharp_hi')),
                             bg_subtract_path=bg_sub,

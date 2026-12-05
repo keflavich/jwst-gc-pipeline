@@ -180,6 +180,12 @@ MANUAL_DEFAULTS = {
     'manual_seed_round_bright_prom_min': 50.0,
     'manual_seed_round_bright_frac_min': 0.9,
     'manual_seed_round_bright_width_min': 0.60,
+    # opt-in (0 = off; the m7 own-band seed only; one value or BAND=VALUE
+    # pairs): seed the other bands' m6 vetted rows that the band's seed misses
+    # where its detection image peaks at this many MJy/sr or more, away from
+    # holes and outside the predicted footprint-mask discs of its saturated
+    # rows (cataloging._crossband_forced_seeds).  F212N only (the disc fit).
+    'manual_m7_seed_crossband_forced_det_min': 0.0,
     'manual_seed_sharp_lo': 0.4,
     'manual_seed_sharp_hi': 1.2,
     # -- per-pass prominence reject (ext-emission NIRCam; 0 = off)
