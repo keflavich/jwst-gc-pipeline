@@ -313,8 +313,11 @@ def main(argv=None):
         # Those counts are HISTORICAL and no longer reproducible from the tree:
         # both tables were cleaned back to 69 and 46 rows (min 8.01 / 8.06, no
         # sub-floor rows left) right after the measurement, with the originals
-        # kept beside them as `*.pre_floor_cleanup_*`.  So the regression this
-        # guards against is not visible on disk any more, and the test
+        # kept beside them as `*.pre_floor_cleanup_*`.  69 and 46 are the
+        # post-cleanup counts, not current ones: Brick7213 has since grown to
+        # 75 rows (edited 2026-11-12), still none below the floor.  So the
+        # regression this guards against is not visible on disk any more, and
+        # the test
         # `test_checkpoint_cli_drops_subfloor_and_keeps_the_bulk_tie`
         # (tests/test_reduction_scripts.py) is the only thing holding the
         # guarantee.
