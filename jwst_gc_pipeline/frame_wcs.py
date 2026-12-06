@@ -34,7 +34,9 @@ measurement made for the astrometry paper: two detectors at fixed filter
 (nrca1 vs nrcb1, F182M) differ by max 4.38 mas (median 0.65); two filters on the
 same detector (F182M vs F212N, nrca1) differ by max 0.70 mas (median 0.15).  So
 it biases inter-detector and inter-module comparisons at the full few-mas level,
-and cross-filter comparisons only at the sub-mas level.  With the tight fit this
+and cross-filter comparisons on the same detector only at the sub-mas level (a
+cross-filter pair on different detectors, e.g. SW vs LW, carries the detector
+term; that case was not measured separately).  With the tight fit this
 package now writes the residual is ~0.00 mas; on every frame written before that
 fix it is 5-8 mas.  The full characterisation is in the astrometry paper draft
 (Overleaf project, not in this repository).

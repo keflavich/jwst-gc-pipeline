@@ -173,9 +173,9 @@ of that fit carry error:
   project, not in this repo): nrca1 vs nrcb1 at fixed filter (F182M) differ by
   up to 4.38 mas (median 0.65), but F182M vs F212N on the SAME detector (nrca1)
   by only up to 0.70 mas (median 0.15) -- so it biases inter-detector/inter-module
-  comparisons directly and cross-filter ones only at the sub-mas level. (An
-  earlier version of this rule said "per detector and per filter"; that
-  overstated the real but sub-mas filter term.)
+  comparisons directly and cross-filter ones ON THE SAME DETECTOR only at the
+  sub-mas level. A cross-filter pair on different detectors (e.g. SW F212N vs
+  LW F480M) carries the detector term; that case was not measured separately.
   Cause: `gwcs.WCS.to_fits()` defaults to `max_pix_error=0.25` **px**
   (STScI uses 0.01), and the reduction re-stamped headers with a bare
   `header.update(ww.to_fits()[0])`. In pixels that is up to ~165 mpix — the same
