@@ -727,7 +727,15 @@ than five independent checks would be.
     statistic and is NOT caught (a 2% corner of a footprint predicts ~24 pairs
     and reads clean).  `n_skipped` / `skipped_expected_pairs` record how much of
     the field got no coverage verdict, so a `clean=True` over silently unchecked
-    cells is distinguishable from one over a field that was checked.  The
+    cells is distinguishable from one over a field that was checked.  A cell
+    whose prediction clears `min_stars` and that is not lost by the coverage
+    bar, but that holds fewer than `min_stars` matched pairs and so was never
+    measured (typically because the opt-in `REF_SIGMA_CUT_ENABLE` sigma cut
+    removed some of them), is counted in `n_skipped` as well as in
+    `n_dropped_by_cut` and named in `dropped_by_cut_cells`
+    (`reason="dropped_by_cut"`).  Before this it appeared in no list and the
+    map read clean as if it had been checked.  It is an unverified cell, not a
+    flagged one: like any skipped cell it does not by itself change `clean`.  The
     reference bound adds to this limit: where a cell's reference count predicts
     fewer than `min_stars` pairs (the thin-reference nuclear-cluster core), a
     displaced region is NOT caught either.  At nuclear-cluster density (sgra F212N
