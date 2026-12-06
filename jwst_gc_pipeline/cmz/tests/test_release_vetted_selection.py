@@ -292,3 +292,70 @@ def test_a_genuinely_missing_partner_is_still_reported():
 ])
 def test_obs_token_from_name(name, expect):
     assert sr._obs_token_from_name(name) == expect
+
+
+# --- review notes on #1431: the two lookup alternatives and the anchor --------
+
+def test_own_module_image_pairs_with_the_tokened_merged_catalog_of_its_observation():
+    """The filename lookup tries ``(filter, token, own module)`` and then
+    ``(filter, token, "merged")``.  brick cannot exercise the second alternative
+    (its images and catalogs are both ``merged``, so the first already hits), so
+    this is the only case where it matters: an untagged NRCA image, and an
+    observation that has ONLY a merged, tokened catalog.  The merged table spans
+    every module, so it is the right partner -- the same rule the exact lookup
+    applies for a tagged image."""
+    pairs, unpaired = sr.same_run_pairs([
+        _img('F115W', '/x/jw01182-o004_t001_nircam_clear-f115w-nrca_i2d.fits'),
+        _cat('F115W', obs='o004'),                      # merged, tokened; no nrca table
+    ])
+    assert not unpaired
+    assert len(pairs) == 1
+    key, _img_, cat = pairs[0]
+    assert key == ('F115W', None, 'nrca')               # the image's own module and tag
+    assert cat['src'].endswith('f115w_merged_o004_cat.fits')
+
+
+def test_merged_catalog_of_the_filename_observation_is_not_borrowed_from_another():
+    """Same shape as above, but the only merged catalog belongs to a DIFFERENT
+    observation: still unpaired.  Pins that the merged alternative is keyed on
+    the filename's token and is not a blanket ``(filter, *, merged)`` lookup."""
+    pairs, unpaired = sr.same_run_pairs([
+        _img('F115W', '/x/jw01182-o004_t001_nircam_clear-f115w-nrca_i2d.fits'),
+        _cat('F115W', obs='o001'),
+    ])
+    assert pairs == []
+    assert unpaired == [('F115W', None, 'nrca')]
+
+
+@pytest.mark.parametrize('name', [
+    # `jwPPPPP-oNNN` present, but not at the START of the name: a prefix, a
+    # directory, or a rename must not be read as a product's observation.
+    'prefix_jw01182-o004_t001_nircam_clear-f115w-merged_i2d.fits',
+    'copy-of-jw01182-o004_t001_nircam_clear-f115w-merged_i2d.fits',
+    '/data/mosaics/jw01182-o004_t001_nircam_clear-f115w-merged_i2d.fits',
+    # an o-token elsewhere in a name that DOES start like a product
+    'jw01182-t001_o004_nircam_clear-f115w-merged_i2d.fits',
+    'jw01182_o004_t001_nircam_clear-f115w-merged_i2d.fits',
+    'mosaic_o004_f115w-merged_i2d.fits',
+    # the program number is exactly five digits
+    'jw011820-o004_t001_nircam_clear-f115w-merged_i2d.fits',
+    'jw0118-o004_t001_nircam_clear-f115w-merged_i2d.fits',
+])
+def test_obs_token_from_name_reads_only_the_product_prefix(name):
+    """``_obs_token_from_name`` is anchored: the token must follow a leading
+    ``jwPPPPP-`` and nothing before it.  The call site passes ``basename``, so a
+    path is deliberately not searched.  An unanchored ``re.search`` would turn
+    each of the first three names into ``'o004'`` and pair a renamed or copied
+    file with the catalog of an observation it merely mentions."""
+    assert sr._obs_token_from_name(name) is None
+
+
+def test_an_image_whose_name_only_mentions_an_observation_stays_unpaired():
+    """The same anchor, seen through the pairing: a renamed mosaic that carries
+    ``jw01182-o004`` after a prefix is NOT looked up under ``o004``."""
+    pairs, unpaired = sr.same_run_pairs([
+        _img('F115W', '/x/old_jw01182-o004_t001_nircam_clear-f115w-merged_i2d.fits'),
+        _cat('F115W', obs='o004'),
+    ])
+    assert pairs == []
+    assert unpaired == [('F115W', None, 'merged')]
