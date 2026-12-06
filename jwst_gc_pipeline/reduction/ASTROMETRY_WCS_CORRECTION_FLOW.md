@@ -8,7 +8,8 @@ L2 products (`*_cal.fits`) to the final mosaics and catalogs, and to prevent
 Implemented in:
 - `PipelineRerunNIRCAM-LONG.py` — `fix_alignment()` (per-exposure), Image3 call.
 - `alignment_config.py` — the per-field registry: which reference frame and which
-  shift source each `(proposal, observation)` uses (**NIRCam only**).
+  shift source each `(proposal, observation)` uses (NIRCam, and MIRI since
+  #832; NIRISS not yet — see SCOPE below).
 - `unified_alignment.py` — `resolve_shift()` resolves that declaration for one
   exposure; the single code path all NIRCam fields take.
 - `photometry/merge_catalogs.py` — `shift_individual_catalog()` (catalog side).
@@ -266,12 +267,28 @@ A field with **no entry** is now loud: `resolve_shift` prints
 `NO CONFIGURED ALIGNMENT for proposal=… field=…` and returns
 `AlignmentShift(configured=False)`; the frame stays at `(0, 0)` and says so.
 
-⚠ **SCOPE: NIRCam only.** `PipelineMIRI.fix_alignment` carries its own dispatch
-and its own inline policy constants (a `_PER_VISIT_SHIFT` map and a w51 rule);
-`PipelineRerunNIRISS.fix_alignment` hardcodes
-`rashift = decshift = 0 arcsec`. Both skip the component keywords and the
-staleness guard. Folding them
-in is follow-up work — read `alignment_config.py` as NIRCam-only.
+⚠ **SCOPE: NIRCam and MIRI, not NIRISS.** Since #832 (2026-09-10)
+`PipelineMIRI.fix_alignment` resolves its shift through
+`unified_alignment.resolve_shift` (module `mirimage`), so a MIRI frame reads
+`alignment_config.py` like a NIRCam one; it still keeps an inline w51 rule and
+the (now empty) `_PER_VISIT_SHIFT` map, summed on top.
+`PipelineRerunNIRISS.fix_alignment` still hardcodes
+`rashift = decshift = 0 arcsec` and skips the component keywords and the
+staleness guard; folding it in is follow-up work, so do not read
+`alignment_config.py` as covering NIRISS (`TABLE_DRIVEN_INSTRUMENTS`).
+
+Since 2026-12-03 the `_PER_VISIT_SHIFT` map is empty: its one brick entry
+(2221 o002 visit 001, `(-1.01, 4.12)"`) corrected only the inter-visit term and
+left both visits 3.85" off VIRAC2. The full per-visit tie is now an
+**instrument-scoped** `alignment_config` entry (`FieldAlignment.instruments =
+('miri',)`, `RECORDED_BULK` + `consensus_jitter`). A scoped entry is returned
+only by `resolve(proposal, field, instrument=...)` naming that instrument, so
+the cloudc NIRCam prime of the same observation number keeps its module-locked
+table, and a caller that names no instrument gets the historical answer.
+
+*The next paragraphs predate #832 and still describe MIRI as having no
+channel; since #832 only NIRISS does (`offsets_channel(..., instrument='miri')`
+answers from the entry — see the 3958 row in the field table).*
 
 That scope is now answerable in code, because m2 has to act on it:
 `offsets_channel(proposal, field, instrument='miri')` (and `'niriss'`) returns
@@ -330,6 +347,7 @@ around the visit consensus, re-measured every re-tie iteration.
 |---|---|---|---|---|---|
 | 1182 | 004 | VIRAC2 | `TABLE_LOCKED` | — | brick, top-half visit-001 fix |
 | 2221 | 001, 002 | VIRAC2 | `TABLE_LOCKED` | — | brick / cloudc |
+| 2221 | 002 | VIRAC2 | `RECORDED_BULK` + jitter | F2550W | brick MIRI F2550W, the parallel of the cloudc NIRCam prime. `instruments=('miri',)`: only a caller naming MIRI resolves it (#1415). Per-visit totals from `_cal`; m2 refines them in `Offsets_JWST_Brick2221_consensus.csv` |
 | 4147 | all | VIRAC2 | `TABLE_LOCKED` | F212N | sgrc |
 | 6151 | all | **Gaia** | `TABLE_CONSENSUS` | F210M | w51 (outside the VVV footprint); was F200W, which 6151 does not observe |
 | 1905 | all | **Gaia** | `TABLE_CONSENSUS` | F212N | wd1 (Westerlund 1), outside the VVV footprint, so the reference is the field's own `gaia_refcat.fits`; unregistered until 2026-08-25, so every frame stayed on the raw `assign_wcs` frame ~40 mas off Gaia across all 11 filters; the bulk entry leaves a ~±10 mas residual because a ~20 mas east-west gradient sits under it, tracked separately. `all` covers both nircam obsids, but `resolve` prefers the field-specific 1905/001 row below, so in practice this row applies to obs 003 |

@@ -99,7 +99,8 @@ import time
 import numpy as np
 from astropy.io import fits
 
-from jwst_gc_pipeline.reduction.alignment_config import roll_blocked_by_locked_table
+from jwst_gc_pipeline.reduction.alignment_config import (
+    instrument_from_frame_name, roll_blocked_by_locked_table)
 from jwst_gc_pipeline.reduction.roll_correction import (
     MARKER, PENDING, rotation_about_pivot, roll_adjusted_wcs, verify_rotation,
     _tangent, _untangent)
@@ -960,7 +961,8 @@ def main(argv=None):
                 key = (prog, obs)
                 if key not in models:
                     rec['status'] = 'no-roll-row'
-                elif not args.restore and roll_blocked_by_locked_table(prog, obs):
+                elif not args.restore and roll_blocked_by_locked_table(
+                        prog, obs, instrument=instrument_from_frame_name(p)):
                     rec['status'] = 'locked-table'
                 elif writing and is_busy(prog, obs, args.field, busy_obs, names):
                     rec['status'] = 'in-flight'

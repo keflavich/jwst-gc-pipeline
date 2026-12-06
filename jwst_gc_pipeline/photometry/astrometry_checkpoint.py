@@ -4018,7 +4018,9 @@ def resolve_tie_reference(refcat, basepath, proposal_id, field, filtername,
     from jwst_gc_pipeline.reduction import alignment_config as _alignment_config
     if refcat is None:
         return None
-    cfg = _alignment_config.resolve(proposal_id, field)
+    cfg = _alignment_config.resolve(
+        proposal_id, field,
+        instrument='miri' if _is_miri_filtername(filtername) else None)
     if cfg is None or not cfg.tie_through_reference_filter or not cfg.reference_filter:
         return refcat
     if _is_miri_filtername(filtername):
@@ -4093,7 +4095,9 @@ def attach_bulk_prior(refcat, proposal_id, field, filtername):
     from jwst_gc_pipeline.reduction import alignment_config as _alignment_config
     if refcat is None:
         return None
-    cfg = _alignment_config.resolve(proposal_id, field)
+    cfg = _alignment_config.resolve(
+        proposal_id, field,
+        instrument='miri' if _is_miri_filtername(filtername) else None)
     priors = {str(k).upper(): v for k, v in (cfg.bulk_prior_mas.items()
                                              if cfg is not None else ())}
     if str(filtername).upper() not in priors:

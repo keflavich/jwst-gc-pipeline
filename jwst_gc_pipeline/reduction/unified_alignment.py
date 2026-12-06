@@ -210,8 +210,12 @@ def resolve_shift(fn, proposal_id, field, filtername, module, basepath,
     the reduction script), needed only for the non-locked fallback table paths.
     It is passed in rather than imported so this module does not depend on the
     reduction script.
+
+    ``module`` also names the instrument (``'mirimage'`` -> MIRI, ``nrc*`` ->
+    NIRCam), so an instrument-scoped ``alignment_config`` entry is the one
+    resolved for its own instrument's frames.
     """
-    cfg = _cfgmod.resolve(proposal_id, field)
+    cfg = _cfgmod.resolve(proposal_id, field, instrument=module)
     if cfg is None:
         print(f"NO CONFIGURED ALIGNMENT for proposal={proposal_id} field={field} "
               f"({os.path.basename(fn)}): leaving this frame at the raw assign_wcs "

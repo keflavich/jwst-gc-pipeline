@@ -642,7 +642,7 @@ def main(filtername, Observations=None, regionname='brick',
                   f"only per-frame correction")
             tweakreg_parameters['skip'] = True
             abs_refcat = None
-        elif table_only_tie(proposal_id, field):
+        elif table_only_tie(proposal_id, field, instrument='miri'):
             print(f"TweakRegStep SKIPPED: {proposal_id} o{field} is "
                   f"table_only_tie (alignment_config); the consensus offsets "
                   f"table is the only per-frame correction")
@@ -854,14 +854,17 @@ def fix_alignment(fn, proposal_id=None, regionname='brick', field=None, basepath
     # that standard tweakreg/refcat alignment CANNOT recover (too few F2550W
     # refcat counterparts at 25um; frame-vs-mosaic cross-correlation follows each
     # visit locally and is circular).  Left uncorrected it makes a DOUBLED star
-    # and a tile-boundary SEAM where the two visits' tiles abut.  Values measured
-    # from per-visit sub-mosaics vs NIRCam-confirmed stars (brick F2550W obs002
-    # visit001 = the v14 fix that achieved the seamless mosaic; the standard
-    # pipeline applying NO per-visit shift is the seam regression).
+    # and a tile-boundary SEAM where the two visits' tiles abut.
     # (regionname, field/obs, visit) -> (dRA arcsec, dDec arcsec).
-    _PER_VISIT_SHIFT = {
-        ('brick', '002', '001'): (-1.01, 4.12),
-    }
+    #
+    # EMPTY since 2026-12-03.  Its one entry, brick 2221 o002 visit 001
+    # (-1.01, 4.12)", corrected only the inter-visit term: both visits kept a
+    # shared 3.85" pointing error.  The full per-visit tie now lives in
+    # alignment_config (the MIRI-scoped 2221 o002 RECORDED_BULK entry), where
+    # resolve_shift below applies it and m2 can refine it.  Keeping the
+    # constant here as well would apply visit 001's inter-visit term twice.
+    # Put a new per-visit tie in alignment_config, not here.
+    _PER_VISIT_SHIFT = {}
     _pvs = _PER_VISIT_SHIFT.get((regionname, str(field), str(visit)))
     if _pvs is not None:
         rashift = _pvs[0] * u.arcsec
@@ -886,8 +889,10 @@ def fix_alignment(fn, proposal_id=None, regionname='brick', field=None, basepath
     # codebase already uses (`unified_alignment._shift_from_recorded_bulk`): the
     # hand-measured constant is the STARTING bulk and the checkpoint's tie is
     # the residual measured ON TOP of an already-shifted frame.  Replacing it
-    # would silently drop w51's 0.2" and brick 002/001's (-1.01, 4.12)" the
-    # moment their tables gained any MIRI row.
+    # would silently drop w51's 0.2" the moment its table gained any MIRI
+    # row.  (Brick 002/001's (-1.01, 4.12)" is no longer a constant here: since
+    # 2026-12-03 it is inside the 2221 o002 MIRI entry's recorded bulk, so
+    # restoring it in _PER_VISIT_SHIFT would apply it twice.)
     # An inherited bulk is resolved against the roll the frame carries
     # (resolve_shift subtracts that translation, #1402), so roll BEFORE the
     # shift, as the NIRCam reducer does.  Rolling afterwards would move the
