@@ -314,8 +314,10 @@ def main(argv=None):
         # both tables were cleaned back to 69 and 46 rows (min 8.01 / 8.06, no
         # sub-floor rows left) right after the measurement, with the originals
         # kept beside them as `*.pre_floor_cleanup_*`.  So the regression this
-        # guards against is not visible on disk any more, and the test below is
-        # the only thing holding the guarantee.
+        # guards against is not visible on disk any more, and the test
+        # `test_checkpoint_cli_drops_subfloor_and_keeps_the_bulk_tie`
+        # (tests/test_reduction_scripts.py) is the only thing holding the
+        # guarantee.
         #
         # It matters most on THIS path: `--seed` is the documented way to
         # bootstrap a field's first table, so the floor was absent exactly where
