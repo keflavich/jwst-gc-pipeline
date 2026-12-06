@@ -147,3 +147,148 @@ def test_untokened_combined_is_kept_when_no_per_obs_table_exists(tmp_path):
     full = [i for i in items if i['kind'] == 'catalog_full']
     assert len(full) == 1
     assert full[0]['observation'] is None
+
+
+# --- same-run pairing: the filename finds the partner, the key is untouched --
+#
+# brick declares `observations` but does not lay its images out per
+# observation, so `discover_images` leaves `observation: None` on mosaics whose
+# catalogs carry o001/o004.  `same_run_pairs` keys on the item's OWN tag, so
+# the exact lookup finds nothing and all ten filters used to report "no catalog
+# partner".  The fix is a LOOKUP fallback on the observation token in the
+# image's filename; the pair key keeps the item's own tag (None stays None), so
+# nothing that consumes the key changes shape.
+
+def _img(filt, src, obs=None):
+    return {'category': 'image', 'kind': 'science', 'filter': filt,
+            'observation': obs, 'src': src}
+
+
+def _cat(filt, obs=None, module=None):
+    # `category` is present on every real manifest item; same_run_pairs reads
+    # it directly, so a synthetic item without one is not a faithful stand-in.
+    # The observation is in the src so a test can tell WHICH catalog was chosen.
+    return {'category': 'catalog', 'kind': 'catalog_per_filter_vetted',
+            'filter': filt, 'observation': obs, 'module': module,
+            'src': f"/x/{filt.lower()}_{module or 'merged'}_{obs or 'untokened'}_cat.fits"}
+
+
+def test_untagged_image_finds_its_catalog_by_filename_and_keeps_a_none_key():
+    pairs, unpaired = sr.same_run_pairs([
+        _img('F115W', '/x/jw01182-o004_t001_nircam_clear-f115w-merged_i2d.fits'),
+        _cat('F115W', obs='o004'),
+    ])
+    assert not unpaired
+    assert len(pairs) == 1
+    key, _img_, cat = pairs[0]
+    assert key == ('F115W', None, 'merged')       # the image's own tag, unchanged
+    assert cat['src'].endswith('f115w_merged_o004_cat.fits')
+
+
+def test_two_untagged_filters_each_find_their_own_observation():
+    # brick: F182M lives in o001, F115W in o004; the filename picks the catalog.
+    pairs, unpaired = sr.same_run_pairs([
+        _img('F182M', '/x/jw02221-o001_t001_nircam_clear-f182m-merged_i2d.fits'),
+        _img('F115W', '/x/jw01182-o004_t001_nircam_clear-f115w-merged_i2d.fits'),
+        _cat('F182M', obs='o001'), _cat('F115W', obs='o004'),
+    ])
+    assert not unpaired
+    got = {k: c['src'].rsplit('/', 1)[1] for k, _, c in pairs}
+    assert got == {('F115W', None, 'merged'): 'f115w_merged_o004_cat.fits',
+                   ('F182M', None, 'merged'): 'f182m_merged_o001_cat.fits'}
+
+
+def test_filename_lookup_prefers_the_own_module_catalog():
+    pairs, unpaired = sr.same_run_pairs([
+        _img('F115W', '/x/jw01182-o004_t001_nircam_clear-f115w-nrca_i2d.fits'),
+        _cat('F115W', obs='o004', module='nrca'),
+        _cat('F115W', obs='o004'),
+    ])
+    assert not unpaired
+    assert pairs[0][0] == ('F115W', None, 'nrca')
+    assert pairs[0][2]['src'].endswith('f115w_nrca_o004_cat.fits')
+
+
+def test_an_explicit_observation_tag_wins_over_the_filename():
+    pairs, _ = sr.same_run_pairs([
+        _img('F115W', '/x/jw01182-o004_t001_x-f115w-merged_i2d.fits', obs='o009'),
+        _cat('F115W', obs='o009'), _cat('F115W', obs='o004'),
+    ])
+    assert len(pairs) == 1
+    assert pairs[0][0] == ('F115W', 'o009', 'merged')
+    assert pairs[0][2]['src'].endswith('f115w_merged_o009_cat.fits')
+
+
+def test_an_explicit_tag_is_not_second_guessed_from_the_filename():
+    # Only the filename's observation has a catalog; the tag says o009, so the
+    # image is unpaired rather than quietly re-homed to o004.
+    pairs, unpaired = sr.same_run_pairs([
+        _img('F115W', '/x/jw01182-o004_t001_x-f115w-merged_i2d.fits', obs='o009'),
+        _cat('F115W', obs='o004'),
+    ])
+    assert pairs == []
+    assert unpaired == [('F115W', 'o009', 'merged')]
+
+
+def test_untokened_catalogs_still_pair_with_tokened_image_names():
+    # arches / sgra: single-observation fields write no token on the catalog,
+    # but their mosaics are named jw02045-o001_...  This is the exact lookup,
+    # which already worked; the filename fallback must leave it alone.
+    pairs, unpaired = sr.same_run_pairs([
+        _img('F212N', '/x/jw02045-o001_t001_nircam_clear-f212n-nrca_i2d.fits'),
+        _cat('F212N', obs=None, module='nrca'),
+    ])
+    assert not unpaired
+    assert pairs[0][0] == ('F212N', None, 'nrca')
+
+
+def test_a_pairing_that_already_worked_is_not_changed_by_the_filename_lookup():
+    # The fallback is reached only when the exact lookup finds nothing, so the
+    # partner an untagged image had before this change is still its partner
+    # even if a tokened catalog for the filename's observation also ships.
+    pairs, _ = sr.same_run_pairs([
+        _img('F212N', '/x/jw02045-o001_t001_nircam_clear-f212n-merged_i2d.fits'),
+        _cat('F212N', obs=None), _cat('F212N', obs='o001'),
+    ])
+    assert pairs[0][2]['src'].endswith('f212n_merged_untokened_cat.fits')
+
+
+def test_the_filename_lookup_never_crosses_observations():
+    pairs, unpaired = sr.same_run_pairs([
+        _img('F115W', '/x/jw01182-o001_t001_x-f115w-merged_i2d.fits'),
+        _cat('F115W', obs='o004'),
+    ])
+    assert pairs == []
+    assert unpaired == [('F115W', None, 'merged')]
+
+
+def test_an_image_name_with_no_token_stays_unpaired_against_tokened_catalogs():
+    pairs, unpaired = sr.same_run_pairs([
+        _img('F115W', '/x/mosaic_f115w-merged_i2d.fits'),
+        _cat('F115W', obs='o004'),
+    ])
+    assert pairs == []
+    assert unpaired == [('F115W', None, 'merged')]
+
+
+def test_a_genuinely_missing_partner_is_still_reported():
+    # The fallback must not pair an image with a different filter's catalog.
+    pairs, unpaired = sr.same_run_pairs([
+        _img('F115W', '/x/jw01182-o004_t001_x-f115w-merged_i2d.fits'),
+        _cat('F200W', obs='o004'),
+    ])
+    assert len(pairs) == 0
+    assert len(unpaired) == 1
+    assert unpaired[0][0] == 'F115W'
+
+
+@pytest.mark.parametrize('name,expect', [
+    ('jw01182-o004_t001_nircam_clear-f115w-merged_i2d.fits', 'o004'),
+    ('jw02221-o001_t001_nircam_clear-f182m-merged_i2d.fits', 'o001'),
+    # a jointly registered pair is spelled the way the vetted catalogs spell it
+    ('jw05365-o001-002_t001_miri_f770w_i2d.fits', 'o001-002'),
+    ('basic_merged_indivexp_photometry_tables_merged_m8.fits', None),
+    ('', None),
+])
+def test_obs_token_from_name(name, expect):
+    assert sr._obs_token_from_name(name) == expect

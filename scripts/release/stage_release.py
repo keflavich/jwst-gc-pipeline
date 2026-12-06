@@ -1170,6 +1170,12 @@ def same_run_pairs(items):
     nothing, which is the failure mode this gate was written to prevent.  So the
     pairing widens, and ``unpaired`` lets the caller turn a still-empty
     comparison into a refusal rather than a silent pass.
+
+    The OBSERVATION is spelled differently on the two sides for some fields
+    (brick: images untagged, catalogs ``o001``/``o004``).  An untagged image
+    that finds no catalog by its own key is looked up once more by the
+    observation token in its filename -- a lookup only: the returned key keeps
+    the item's own tag, and an image that already paired never changes partner.
     """
     imgs = {(it["filter"], it.get("observation"), _img_module_of(it["src"])): it
             for it in items
@@ -1192,6 +1198,24 @@ def same_run_pairs(items):
     pairs, unpaired = [], []
     for key in sorted(imgs, key=lambda k: (k[0], k[1] or "", k[2] or "")):
         cat = cats.get(key) or cats.get((key[0], key[1], "merged"))
+        if cat is None and key[1] is None:
+            # LOOKUP ONLY -- `key` is not touched, so an untagged image still
+            # reports as (filter, None, module).  The two sides name the
+            # observation independently: `discover_images` tags an image only
+            # for a field that lays its images out per observation, so brick's
+            # mosaics arrive with `observation: None` while its catalogs carry
+            # o001/o004 and the lookup above finds nothing.  The observation is
+            # still in the image's own filename, so ask for the catalog of THAT
+            # observation.  This runs only after the exact lookup has failed,
+            # so a pairing that already worked (arches, sgra: untokened
+            # catalogs, `jw02045-o001_...` mosaics) is never changed, and an
+            # image is never paired across observations -- a name that carries
+            # no token, or a token with no catalog, stays unpaired.  An
+            # explicit tag is never second-guessed from the filename.
+            tok = _obs_token_from_name(os.path.basename(str(imgs[key]["src"])))
+            if tok is not None:
+                cat = (cats.get((key[0], tok, key[2]))
+                       or cats.get((key[0], tok, "merged")))
         if cat is None:
             # Only a release shipping catalogs FOR THIS INSTRUMENT owes this
             # image a partner; an images-only release ships none by design.
@@ -1524,6 +1548,24 @@ def _obs_keys_from_name(name):
     if m.group("obs2"):
         keys.add(f"{m.group('prop')}-{m.group('obs2')}")
     return keys
+
+
+def _obs_token_from_name(name):
+    """The observation token of a product basename ``jwPPPPP-oNNN...``, spelled
+    the way a vetted catalog spells it (``"o004"``, or ``"o001-002"`` for a
+    jointly registered pair), else None.
+
+    A science mosaic carries its observation in its own filename
+    (``jw01182-o004_t001_nircam_clear-f115w-merged_i2d.fits``) but
+    `discover_images` only TAGS an item with one for a field that declares
+    `observations` and lays its images out per observation.  brick declares
+    them and does not lay them out that way, so its images reach the same-run
+    pairing with ``observation: None`` while its catalogs carry ``o001``/
+    ``o004``.  `same_run_pairs` uses this token to FIND the partner catalog; it
+    never writes it back onto the image or into the pairing key.
+    """
+    m = re.match(r"^jw\d{5}-(o\d+(?:-\d+)*)", str(name))
+    return m.group(1) if m else None
 
 
 def _instrument_of(item):
