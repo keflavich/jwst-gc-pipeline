@@ -599,6 +599,58 @@ def test_far_companion_exemption_saturated_donor(tmp_path):
     assert out.meta['NCOMPAN'] == 6
 
 
+def test_far_companion_exemption_saturated_host_opt_in(tmp_path, monkeypatch, capsys):
+    """M7_SEED_KEEP_SATURATED_HOST=1 drops the unsaturated-neighbour condition:
+    B1 (saturated neighbour) and C1 (replaced-saturated neighbour) are kept
+    next to A1 and E1, while the S/N floor (A2) and the keep radius (A3, D1)
+    still cut.  Unset and 0 leave the exemption as it was."""
+    xpath, opath = _keep_fixture(tmp_path)
+    run = dict(companion_fwhm=2.5, fwhm_arcsec=0.062, companion_keep_snr=50.0)
+    monkeypatch.delenv('M7_SEED_KEEP_SATURATED_HOST', raising=False)
+    base = Table.read(_build_m7_band_seed(xpath, opath, 'F182M', 'merged', **run))
+    assert base.meta['NCOMPKEP'] == 2 and base.meta['NCOMPAN'] == 5
+    assert base.meta['COMPKSAT'] is False
+    for off in ('0', '', ' 0 '):
+        monkeypatch.setenv('M7_SEED_KEEP_SATURATED_HOST', off)
+        same = Table.read(_build_m7_band_seed(xpath, opath, 'F182M', 'merged', **run))
+        assert same.meta['NCOMPKEP'] == 2 and same.meta['NCOMPAN'] == 5
+        assert sorted(same['flux']) == sorted(base['flux'])
+    capsys.readouterr()
+    monkeypatch.setenv('M7_SEED_KEEP_SATURATED_HOST', '1')
+    on = Table.read(_build_m7_band_seed(xpath, opath, 'F182M', 'merged', **run))
+    assert on.meta['NCOMPKEP'] == 4 and on.meta['NCOMPAN'] == 3
+    assert on.meta['COMPKSAT'] is True
+    assert sorted(on['flux']) == sorted(list(base['flux']) + [6.0, 6.0])
+    new = [i for i in range(len(on)) if on['flux'][i] == 6.0]
+    xs = sorted(round(float(on['skycoord'][i].separation(_sc([0], [0])[0]).to_value(u.mas)), 0)
+                for i in new)
+    assert xs == [130.0, 3130.0, 4130.0, 8120.0]
+    assert 'saturated or not (M7_SEED_KEEP_SATURATED_HOST=1)' in capsys.readouterr().out
+    # the keep radius still applies next to a saturated source
+    on_wide = Table.read(_build_m7_band_seed(xpath, opath, 'F182M', 'merged',
+                                             companion_fwhm=2.5, fwhm_arcsec=0.062,
+                                             companion_keep_snr=50.0, companion_keep_fwhm=2.2))
+    assert on_wide.meta['NCOMPKEP'] == 0
+    # a saturated cross-band donor no longer blocks A1
+    xpath, opath = _keep_fixture(tmp_path, donor_saturated=True)
+    donor = Table.read(_build_m7_band_seed(xpath, opath, 'F182M', 'merged', **run))
+    assert donor.meta['NCOMPKEP'] == 4
+    # without the exemption the switch changes nothing
+    cut_only = Table.read(_build_m7_band_seed(xpath, opath, 'F182M', 'merged',
+                                              companion_fwhm=2.5, fwhm_arcsec=0.062))
+    assert cut_only.meta['NCOMPKEP'] == 0 and cut_only.meta['NCOMPAN'] == 7
+
+
+def test_far_companion_exemption_saturated_host_bad_value(tmp_path, monkeypatch):
+    """A value other than 0 or 1 raises before any catalog is read."""
+    xpath, opath = _keep_fixture(tmp_path)
+    for bad in ('yes', '2', 'true'):
+        monkeypatch.setenv('M7_SEED_KEEP_SATURATED_HOST', bad)
+        with pytest.raises(ValueError, match='M7_SEED_KEEP_SATURATED_HOST'):
+            _build_m7_band_seed(xpath, opath, 'F182M', 'merged', companion_fwhm=2.5,
+                                fwhm_arcsec=0.062, companion_keep_snr=50.0)
+
+
 def test_far_companion_exemption_needs_its_columns(tmp_path):
     """Asking for the exemption without flux_err or without any saturation
     column raises; with the cut off the columns are not read."""

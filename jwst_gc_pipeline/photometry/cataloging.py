@@ -6467,6 +6467,23 @@ def _own_band_snr_and_saturation(own, flux):
     return snr, sat
 
 
+M7_SEED_KEEP_SATURATED_HOST_ENV = 'M7_SEED_KEEP_SATURATED_HOST'
+
+
+def _m7_seed_keep_saturated_host():
+    """``M7_SEED_KEEP_SATURATED_HOST`` (opt-in, default off): ``1`` lets the
+    far-companion exemption of :func:`_build_m7_band_seed` keep a candidate
+    whose brighter neighbour is saturated; the S/N floor and the keep radius
+    still apply.  Unset, blank or ``0`` keeps the unsaturated-neighbour
+    condition.  Any other value raises ``ValueError``."""
+    raw = os.environ.get(M7_SEED_KEEP_SATURATED_HOST_ENV, '').strip()
+    if raw in ('', '0'):
+        return False
+    if raw == '1':
+        return True
+    raise ValueError(f"{M7_SEED_KEEP_SATURATED_HOST_ENV}={raw!r}: expected 0 or 1")
+
+
 def _build_m7_band_seed(crossband_seed_path, own_vetted_path, filtername, module, *,
                         max_sep_mas=MANUAL_DEFAULTS['manual_crossband_seed_max_sep_mas'],
                         companion_fwhm=MANUAL_DEFAULTS['manual_m7_seed_own_band_companion_fwhm'],
@@ -6527,6 +6544,14 @@ def _build_m7_band_seed(crossband_seed_path, own_vetted_path, filtername, module
     F212N=50,F480M=0``; see :func:`band_option.parse_band_values`) and the
     caller passes this function the value of ``filtername``.
 
+    Saturated dominating sources (``M7_SEED_KEEP_SATURATED_HOST``, opt-in,
+    default off; :func:`_m7_seed_keep_saturated_host`): with ``1`` in the
+    environment the exemption drops the condition that the brighter source
+    is unsaturated, and keeps the S/N floor and the ``companion_keep_fwhm``
+    separation.  It acts only where the exemption is on
+    (``companion_keep_snr`` > 0).  The saturation columns are still read.
+    The table records the setting in header ``COMPKSAT``.
+
     Seed dedup (``dedup_fwhm``, ``manual_m7_seed_dedup_fwhm``): a cross-band
     position and the own-band m6 position of the same star can differ by more
     than ``max_sep_mas`` in the red bands (31 / 41 / 61 mas at p10 / 50 / 90
@@ -6562,6 +6587,7 @@ def _build_m7_band_seed(crossband_seed_path, own_vetted_path, filtername, module
     if companion_keep_snr < 0 or companion_keep_fwhm < 0:
         raise ValueError("companion_keep_snr and companion_keep_fwhm must be >= 0, got "
                          f"{companion_keep_snr} and {companion_keep_fwhm}")
+    keep_sat_host = _m7_seed_keep_saturated_host()
     xb = Table.read(crossband_seed_path)
     xsc = xb['skycoord'] if isinstance(xb['skycoord'], SkyCoord) else SkyCoord(xb['skycoord'])
     own = _L._resolve_seed_skycoords(Table.read(own_vetted_path))
@@ -6635,16 +6661,18 @@ def _build_m7_band_seed(crossband_seed_path, own_vetted_path, filtername, module
             # own S/N reaches the floor when the brighter source is far
             # enough away and unsaturated.  A cross-band position takes the
             # flag of the own-band row it took its flux from; one without a
-            # row counts as saturated.
-            pool_sat = np.ones(len(pool_flux), dtype=bool)
-            if len(xsc):
-                idx, sep, _ = xsc.match_to_catalog_sky(osc)
-                hit = sep.to_value(u.mas) < match_mas
-                pool_sat[:len(xsc)][hit] = osat[idx[hit]]
-            pool_sat[len(xsc):] = osat[cand]
+            # row counts as saturated.  M7_SEED_KEEP_SATURATED_HOST=1 drops
+            # the saturation condition.
             keep = ((osnr[cand][ic] >= companion_keep_snr)
-                    & (sep2d.to_value(u.arcsec) >= companion_keep_fwhm * fwhm_arcsec)
-                    & ~pool_sat[ip])
+                    & (sep2d.to_value(u.arcsec) >= companion_keep_fwhm * fwhm_arcsec))
+            if not keep_sat_host:
+                pool_sat = np.ones(len(pool_flux), dtype=bool)
+                if len(xsc):
+                    idx, sep, _ = xsc.match_to_catalog_sky(osc)
+                    hit = sep.to_value(u.mas) < match_mas
+                    pool_sat[:len(xsc)][hit] = osat[idx[hit]]
+                pool_sat[len(xsc):] = osat[cand]
+                keep &= ~pool_sat[ip]
             cut = dominant & ~keep
         companion = np.zeros(len(cand), dtype=bool)
         companion[ic[cut]] = True
@@ -6665,6 +6693,7 @@ def _build_m7_band_seed(crossband_seed_path, own_vetted_path, filtername, module
     out.meta['COMPKSNR'] = float(companion_keep_snr)
     out.meta['COMPKFWH'] = float(companion_keep_fwhm)
     out.meta['NCOMPKEP'] = n_keep
+    out.meta['COMPKSAT'] = bool(keep_sat_host)
     out.meta['DEDUPFWH'] = float(dedup_fwhm)
     out.meta['NDEDUP'] = n_dedup
     outpath = m7_band_seed_path(crossband_seed_path, module, filtername)
@@ -6672,9 +6701,12 @@ def _build_m7_band_seed(crossband_seed_path, own_vetted_path, filtername, module
     dedup_msg = (f"{n_dedup} within {dedup_fwhm:g} FWHM ({dedup_mas:g} mas) of a seed "
                  f"position or a brighter own-band source left out, "
                  if dedup_fwhm > 0 else "")
+    nbr_msg = ("every brighter neighbour, saturated or not "
+               f"({M7_SEED_KEEP_SATURATED_HOST_ENV}=1)" if keep_sat_host
+               else "every brighter unsaturated neighbour")
     keep_msg = (f", {n_keep} of the {n_keep + n_companion} sources there kept "
                 f"(S/N >= {companion_keep_snr:g}, >= {companion_keep_fwhm:g} FWHM from "
-                f"every brighter unsaturated neighbour)"
+                f"{nbr_msg})"
                 if osnr is not None else "")
     print(f"[{label}] m7 band seed: {len(xsc)} cross-band + {n_own} own-band m6 "
           f"vetted (not within {match_mas:g} mas of a cross-band position; "
