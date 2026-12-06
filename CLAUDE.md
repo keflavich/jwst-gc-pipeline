@@ -166,8 +166,17 @@ SIP cannot represent the JWST distortion; it can only fit it, and both direction
 of that fit carry error:
 
 - **the fit residual**: 5–8 mas on every frame written before 2026-07-29,
-  *position-dependent and different per detector and per filter*, so no bulk tie
-  removes it. Cause: `gwcs.WCS.to_fits()` defaults to `max_pix_error=0.25` **px**
+  *position-dependent and a different surface per DETECTOR*, so no bulk tie
+  removes it: removing the best-fit six-parameter affine (the most general
+  frame-level registration) absorbs only 0.5-5.3% of its RMS. From the
+  2026-07-30 measurement made for the astrometry paper (draft in the Overleaf
+  project, not in this repo): nrca1 vs nrcb1 at fixed filter (F182M) differ by
+  up to 4.38 mas (median 0.65), but F182M vs F212N on the SAME detector (nrca1)
+  by only up to 0.70 mas (median 0.15) -- so it biases inter-detector/inter-module
+  comparisons directly and cross-filter ones ON THE SAME DETECTOR only at the
+  sub-mas level. A cross-filter pair on different detectors (e.g. SW F212N vs
+  LW F480M) carries the detector term; that case was not measured separately.
+  Cause: `gwcs.WCS.to_fits()` defaults to `max_pix_error=0.25` **px**
   (STScI uses 0.01), and the reduction re-stamped headers with a bare
   `header.update(ww.to_fits()[0])`. In pixels that is up to ~165 mpix — the same
   error, not a second one: SIP's own forward→inverse round trip closes to 0.000 mpix.

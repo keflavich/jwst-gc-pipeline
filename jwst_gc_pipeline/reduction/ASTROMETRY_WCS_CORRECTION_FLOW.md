@@ -202,10 +202,12 @@ therefore *replaced the delivered fit with one an order of magnitude worse*:
 | sickle F770W `_align`/`_crf` (MIRI) | 3 | 1.22 mas | **8.4 mas** |
 | same GWCS refit at `max_pix_error=0.01` | 4–5 | 0.000 mas | 0.000 mas |
 
-That 5–8 mas is *position-dependent* and differs per detector **and per filter**,
-so a bulk tie leaves it in place: it injects spurious structure exactly where
-the astrometric gates look (2 mas m2 per-exposure consensus, 5 mas m7
-cross-filter, 30 mas inter-frame overlap).
+That 5–8 mas is *position-dependent* and differs per **detector** (in the
+2026-07-30 measurement for the astrometry paper: max 4.38 mas between two
+detectors at fixed filter, max 0.70 mas between two filters on the same
+detector), so a bulk tie leaves it in place: it injects spurious structure
+exactly where the astrometric gates look (2 mas m2 per-exposure consensus, 5 mas
+m7 cross-filter, 30 mas inter-frame overlap).
 
 Two further defects of the bare update, both now fixed:
 
