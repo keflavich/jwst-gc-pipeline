@@ -452,6 +452,17 @@ def test_an_array_job_logs_per_task_and_a_single_job_does_not():
     assert single.endswith('_%x_%j.out')
 
 
+def test_a_tilde_in_log_dir_is_expanded(tmp_path, monkeypatch):
+    """sbatch does not expand `~`: a config saying `~/logs` reached SLURM as a
+    relative directory literally named `~`."""
+    monkeypatch.setenv('HOME', str(tmp_path))
+    argument = rp._log_arguments({'log_dir': '~/logs'}, 'reduce')[0]
+    assert argument.startswith(f'--output={tmp_path}/logs/reduce_')
+    assert '~' not in argument
+    rp._make_log_dir({'log_dir': '~/logs'})
+    assert (tmp_path / 'logs').is_dir()
+
+
 def test_no_log_dir_leaves_the_scripts_own_directive_alone():
     assert rp._log_arguments({}, 'reduce') == []
 

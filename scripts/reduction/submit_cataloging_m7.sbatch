@@ -43,8 +43,14 @@
 # script itself (jwst-gc-pipeline#428).
 ulimit -c 0
 
+# ~/.bash_profile sources ~/.bashrc, which exports CRDS_PATH and STPSF_PATH on
+# this account -- so sourcing it OVERWRITES whatever the caller set, and a bare
+# ${VAR:-default} below would then read .bashrc's value rather than the caller's.
+# Remember what the caller passed, first.
+_caller_CRDS_PATH=${CRDS_PATH:-}
+_caller_CRDS_SERVER_URL=${CRDS_SERVER_URL:-}
 source ~/.bash_profile 2>/dev/null
-export CRDS_PATH=${CRDS_PATH:-/orange/adamginsburg/jwst/crds}
+export CRDS_PATH=${_caller_CRDS_PATH:-${CRDS_PATH:-/orange/adamginsburg/jwst/crds}}
 # Run guard (jwst_gc_pipeline.versioning.tags.assert_runnable_version): the
 # imaging/cataloging entry points HARD-BLOCK an untagged or dirty tree.  The live
 # reduction runs from the working tree (a development run), so permit it by
@@ -53,7 +59,7 @@ export CRDS_PATH=${CRDS_PATH:-/orange/adamginsburg/jwst/crds}
 # passes as production regardless of this flag.  Set GC_ALLOW_DEV=0 to force the
 # block (e.g. to guarantee a run is on a tagged checkout).
 export GC_ALLOW_DEV="${GC_ALLOW_DEV:-1}"
-export CRDS_SERVER_URL=${CRDS_SERVER_URL:-https://jwst-crds.stsci.edu}
+export CRDS_SERVER_URL=${_caller_CRDS_SERVER_URL:-${CRDS_SERVER_URL:-https://jwst-crds.stsci.edu}}
 # CRDS transient-outage retries.  The client's own defaults are ONE attempt with
 # a ZERO-second delay (crds.core.config.get_client_retry_count/_delay_seconds),
 # so a single 504 from jwst-crds.stsci.edu kills the whole job -- even when the

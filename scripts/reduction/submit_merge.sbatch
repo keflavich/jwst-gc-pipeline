@@ -49,9 +49,16 @@
 # script itself (jwst-gc-pipeline#428).
 ulimit -c 0
 
+# ~/.bash_profile sources ~/.bashrc, which exports CRDS_PATH and STPSF_PATH on
+# this account -- so sourcing it OVERWRITES whatever the caller set, and a bare
+# ${VAR:-default} below would then read .bashrc's value rather than the caller's.
+# Remember what the caller passed, first.
+_caller_CRDS_PATH=${CRDS_PATH:-}
+_caller_CRDS_SERVER_URL=${CRDS_SERVER_URL:-}
+_caller_STPSF_PATH=${STPSF_PATH:-}
 source ~/.bash_profile 2>/dev/null
-export CRDS_PATH=${CRDS_PATH:-/orange/adamginsburg/jwst/crds}
-export CRDS_SERVER_URL=${CRDS_SERVER_URL:-https://jwst-crds.stsci.edu}
+export CRDS_PATH=${_caller_CRDS_PATH:-${CRDS_PATH:-/orange/adamginsburg/jwst/crds}}
+export CRDS_SERVER_URL=${_caller_CRDS_SERVER_URL:-${CRDS_SERVER_URL:-https://jwst-crds.stsci.edu}}
 # CRDS transient-outage retries.  The client's own defaults are ONE attempt with
 # a ZERO-second delay (crds.core.config.get_client_retry_count/_delay_seconds),
 # so a single 504 from jwst-crds.stsci.edu kills the whole job -- even when the
@@ -70,7 +77,7 @@ export CRDS_SERVER_URL=${CRDS_SERVER_URL:-https://jwst-crds.stsci.edu}
 # provenance and neither is needed to survive a blip.
 export CRDS_CLIENT_RETRY_COUNT=${CRDS_CLIENT_RETRY_COUNT:-8}
 export CRDS_CLIENT_RETRY_DELAY_SECONDS=${CRDS_CLIENT_RETRY_DELAY_SECONDS:-20}
-export STPSF_PATH=${STPSF_PATH:-/orange/adamginsburg/jwst/stpsf-data}
+export STPSF_PATH=${_caller_STPSF_PATH:-${STPSF_PATH:-/orange/adamginsburg/jwst/stpsf-data}}
 # The entry points refuse to run on a checkout that is not on a release tag.
 # The live merge runs from the working tree, so permit it; the products are
 # stamped with a dev tag and can never be mistaken for a release.
