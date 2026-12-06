@@ -4487,7 +4487,7 @@ def _prepare_frame_for_photometry(options, filtername, module, field, basepath,
     # it.  Read the GWCS (ASDF extension), not the SCI header's SIP fit -- SIP
     # is only a fitted approximation of the true distortion, and on frames
     # written before the tight-fit change it is 5-8 mas off in a
-    # position-dependent, per-detector, per-filter way (see frame_wcs).  Falls
+    # position-dependent way that differs per detector (see frame_wcs).  Falls
     # back to the SIP WCS, with a warning, if the product has no GWCS.
     ww = frame_wcs(filename)
 
@@ -10898,7 +10898,7 @@ def _stamp_wcs_source(path):
     presence-and-value is what makes a catalog self-identifying across that
     change.  Without it the only discriminator is the build date, which is
     exactly what should not be relied on at staging time -- positions moved by
-    up to ~5-8 mas (position-dependent, per detector and per filter).
+    up to ~5-8 mas (position-dependent, and a different surface per detector).
 
     FAIL-SOFT, like the sidecar stamping above: provenance never breaks
     cataloging.

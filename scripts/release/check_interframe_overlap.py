@@ -161,9 +161,9 @@ SAMESTAR_REQUIRE_RESOLVABLE = os.environ.get(
 def _detect(path, nsigma=8.0, box=5):
     # GWCS, not the SCI header's SIP fit.  This is the BLOCKING inter-frame
     # overlap gate: it compares frame-vs-frame star positions at a 30 mas
-    # tolerance, so a 5-8 mas position-dependent SIP-fit error (different per
-    # detector and per filter, i.e. different for the two frames being
-    # compared) is a large fraction of the gate's own budget.
+    # tolerance, so a 5-8 mas position-dependent SIP-fit error (a different
+    # surface per detector, i.e. different for two frames on different
+    # detectors) is a large fraction of the gate's own budget.
     with fits.open(path, memmap=True) as h:
         d = np.asarray(h["SCI"].data)
         w = frame_wcs(h)
