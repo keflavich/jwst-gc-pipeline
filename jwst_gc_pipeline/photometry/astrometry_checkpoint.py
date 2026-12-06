@@ -83,7 +83,8 @@ from .visit_consensus import (
     # found the same way the restriction that created it was.
     _mutual_match_mask,
 )
-from .astrometry_offsets import measure_offset, local_residual_map
+from .astrometry_offsets import (measure_offset, local_residual_map,
+                                 DEFAULT_SIGMA_CAP_MAS)
 from .consensus_catalog import (pool_visit_consensi,
                                  write_filter_consensus)
 from ..atomic_io import atomic_write, keep_a_copy, locked
@@ -521,13 +522,17 @@ MAX_CORRECTION_ARCSEC = 0.5
 MAX_BULK_CORRECTION_ARCSEC = 60.0
 
 
-def _positive_env_float(name, default):
+def _positive_env_float(name, default, unit="arcsec"):
     """Read a positive float from the environment, else ``default``.
 
     A blank/whitespace value means "unset" (mirrors ``_env_flag`` above, which
     strips).  A non-positive or unparseable value is a configuration error, not
     a licence to refuse every correction: ``ASTROM_MAX_CORRECTION_ARCSEC=0``
     would otherwise make a 1 mas correction raise.
+
+    ``unit`` is only the word the error messages use ("arcsec" for the
+    correction limits; "mas" for ``REF_SIGMA_CAP_MAS``), so a bad value is not
+    reported in the wrong unit.
     """
     raw = os.environ.get(name, "").strip()
     if not raw:
@@ -536,10 +541,10 @@ def _positive_env_float(name, default):
         val = float(raw)
     except ValueError:
         raise OffsetsTableUpdateError(
-            f"{name}={raw!r} is not a number (expected arcsec, e.g. 30)")
+            f"{name}={raw!r} is not a number (expected {unit}, e.g. 30)")
     if not (val > 0) or not np.isfinite(val):
         raise OffsetsTableUpdateError(
-            f"{name}={raw!r} must be a positive, finite number of arcsec")
+            f"{name}={raw!r} must be a positive, finite number of {unit}")
     return val
 
 
@@ -577,7 +582,12 @@ def _sigma_cut_kwargs(refcat):
     if not ref_sigma_cut_enabled() or refcat is None:
         return dict(ref_sigma_pred_mas=None, ref_sigma_cap_mas=None)
     cap_raw = os.environ.get(REF_SIGMA_CAP_ENV, "").strip()
-    cap = float(cap_raw) if cap_raw else None
+    # `_positive_env_float` validates (positive, finite, a real number) the
+    # same way every other operator-facing knob in this module does; the
+    # `DEFAULT_SIGMA_CAP_MAS` passed as its `default` is never returned here,
+    # since this branch only runs when `cap_raw` is non-empty.
+    cap = (_positive_env_float(REF_SIGMA_CAP_ENV, DEFAULT_SIGMA_CAP_MAS, unit="mas")
+           if cap_raw else None)
     return dict(ref_sigma_pred_mas=refcat.get("sigma_pred_mas"),
                ref_sigma_cap_mas=cap)
 

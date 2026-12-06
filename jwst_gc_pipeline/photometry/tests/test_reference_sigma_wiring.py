@@ -31,6 +31,7 @@ import os
 import tempfile
 
 import numpy as np
+import pytest
 import astropy.units as u
 from astropy.coordinates import SkyCoord
 from astropy.table import Table
@@ -172,6 +173,45 @@ def test_sigma_cut_cap_override_env(monkeypatch):
     refcat = dict(sigma_pred_mas=np.array([5.0]))
     kwargs = _ac._sigma_cut_kwargs(refcat)
     assert kwargs["ref_sigma_cap_mas"] == 42.0
+
+
+@pytest.mark.parametrize("bad", ["0", "-5", "nan", "inf", "-inf", "abc", "12 mas"])
+def test_sigma_cut_cap_override_rejects_a_bad_value(monkeypatch, bad):
+    """``REF_SIGMA_CAP_MAS`` goes through ``_positive_env_float`` like every
+    other operator-facing knob in the module (round-3 review of #970): a
+    non-positive, non-finite or unparseable cap is a configuration error, not a
+    silently disabled (``nan``), unbounded (``inf``) or inverted (``<= 0``,
+    which would cut every pair with a known sigma) cut.  A bare ``float()``
+    accepted all of those except the non-numeric ones, and raised a bare
+    ``ValueError`` for those.
+    """
+    monkeypatch.setenv(_ac.REF_SIGMA_CUT_ENV, "1")
+    monkeypatch.setenv(_ac.REF_SIGMA_CAP_ENV, bad)
+    refcat = dict(sigma_pred_mas=np.array([5.0]))
+    with pytest.raises(_ac.OffsetsTableUpdateError) as exc:
+        _ac._sigma_cut_kwargs(refcat)
+    msg = str(exc.value)
+    assert _ac.REF_SIGMA_CAP_ENV in msg
+    # the cap is in MILLIARCSECONDS; the message must not tell the operator to
+    # supply arcsec (the unit the correction-limit knobs use)
+    assert "mas" in msg and "arcsec" not in msg, msg
+
+
+def test_sigma_cut_cap_override_blank_means_default_cap(monkeypatch):
+    """A blank/whitespace cap is "unset", so the library default applies
+    (``None`` passes through to ``DEFAULT_SIGMA_CAP_MAS``) -- not an error."""
+    monkeypatch.setenv(_ac.REF_SIGMA_CUT_ENV, "1")
+    monkeypatch.setenv(_ac.REF_SIGMA_CAP_ENV, "   ")
+    kwargs = _ac._sigma_cut_kwargs(dict(sigma_pred_mas=np.array([5.0])))
+    assert kwargs["ref_sigma_cap_mas"] is None
+
+
+def test_correction_limit_knob_still_reports_arcsec(monkeypatch):
+    """The unit word is per-call: the existing arcsec knobs keep their message."""
+    monkeypatch.setenv("ASTROM_MAX_CORRECTION_ARCSEC", "abc")
+    with pytest.raises(_ac.OffsetsTableUpdateError) as exc:
+        _ac._positive_env_float("ASTROM_MAX_CORRECTION_ARCSEC", 30.0)
+    assert "expected arcsec" in str(exc.value)
 
 
 def test_sigma_cut_kwargs_is_none_safe(monkeypatch):
