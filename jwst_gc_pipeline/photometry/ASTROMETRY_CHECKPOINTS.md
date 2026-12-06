@@ -1068,6 +1068,20 @@ and the rule in CLAUDE.md is unchanged until then.
   | per-exposure jitter (has an `exposure` or a `module`) | `MAX_CORRECTION_ARCSEC` | **0.5″** | `ASTROM_MAX_CORRECTION_ARCSEC` |
   | per-visit BULK tie (`exposure is None` **and** `module is None`) | `MAX_BULK_CORRECTION_ARCSEC` | **60″** | `ASTROM_MAX_BULK_CORRECTION_ARCSEC` |
 
+  **Declared large shifts.** An exposure that really is arcseconds from the
+  rest of its visit (gc-treasury o113 F770W exposures 4-6) is listed in
+  `reduction/declared_exposure_shifts.csv`, one row per exposure, with a reason.
+  The consensus-table writer (`seed_offsets_table_from_consensus`) then accepts a
+  value past the ceiling for exactly that (visit, filter, exposure, module,
+  vgroup) when each axis is within 50 mas of the declared shift and its
+  declination within 0.1 deg of the declared one, both for the incoming
+  correction and for the resulting row. The 50 mas does not follow
+  `ASTROM_MAX_CORRECTION_ARCSEC`. A doubled, sign-flipped or undeclared shift is
+  refused as before, and `update_offsets_table` ignores the list.
+  Without a declaration, one such row makes every later write to the table fail,
+  because the resulting-row check covers all rows. Write declared rows with
+  `scripts/reduction/apply_declared_shifts.py`.
+
   Jitter is mas-scale by construction, so 0.5″ is already generous — that is the
   gate cloudef needed (its +102″ runaway was written to a per-EXPOSURE row). The
   bulk tie is deliberately loose because a wrong-guide-star visit really is
