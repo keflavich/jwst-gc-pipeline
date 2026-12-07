@@ -314,3 +314,49 @@ def test_fix_alignment_orients_before_the_shift(tmp_path, monkeypatch):
     rap, decp = rc.rotation_about_pivot(ra0, dec0, RA0, DEC0, 52.0)
     want = (rap + h['RAOFFSET'] / 3600.0, decp + h['DEOFFSET'] / 3600.0)
     assert _dev_mas((ra1, dec1), want) < 0.05
+
+
+def test_fix_alignment_rolls_then_orients_an_inheriting_10678_frame(tmp_path, monkeypatch):
+    """Through the real fix_alignment on unrolled 10678 frames: roll, then
+    orientation, then the inherited shift.  The 10678 row needs the roll, so
+    orienting first would be refused."""
+    from jwst_gc_pipeline.reduction.PipelineMIRI import fix_alignment
+    from jwst_gc_pipeline.tests.test_miri_inherited_bulk import _row, _write
+
+    monkeypatch.setenv('ROLL_CORRECTION_ARCSEC', '18.5')
+    fn = _visit(tmp_path, prefix='jw10678040001', program='10678', observation='040')[1]
+    # the same two rotations, in order, without a shift
+    byhand = fn.replace('_align.fits', '_byhand.fits')
+    shutil.copyfile(fn, byhand)
+    rc.ensure_roll_correction(byhand, verbose=False)
+    moc.ensure_miri_orientation_before_shift(byhand, verbose=False)
+    bp = _write(tmp_path, [_row('F212N', 'all', -1, 0.10, -0.20, dec=DEC0)])
+
+    fix_alignment(fn, proposal_id='10678', field='040', basepath=bp,
+                  regionname='gc-treasury', filtername='F770W', visit='001')
+
+    h = fits.getheader(fn, ('SCI', 1))
+    assert h['ROLLARC'] == 18.5 and h['ORNTARC'] == 50.0
+    assert abs(h['RAOFFSET']) > 0.05 and abs(h['DEOFFSET']) > 0.05
+    ra, dec = _sky(byhand)[:, 36]                      # reference pixel (32, 32)
+    want = (ra + h['RAOFFSET'] / 3600.0, dec + h['DEOFFSET'] / 3600.0)
+    assert _dev_mas(_sky(fn)[:, 36], want) < 0.05
+
+
+def test_crash_between_gwcs_and_marker_is_refused_not_rotated_twice(tmp_path, monkeypatch):
+    fn = _visit(tmp_path)[1]
+    before = _sky(fn)
+
+    def crash(*args, **kwargs):
+        raise OSError('simulated crash after the GWCS write')
+
+    with monkeypatch.context() as mp:
+        mp.setattr(moc, 'sync_header_to_gwcs', crash)
+        with pytest.raises(OSError, match='simulated crash'):
+            moc.ensure_miri_orientation_before_shift(fn, verbose=False)
+    once = _sky(fn)
+    assert _dev_mas(once, before).max() > 1.0          # the rotation did reach the file
+    assert moc.MARKER not in fits.getheader(fn, ('SCI', 1))
+    with pytest.raises(moc.MiriOrientationError, match='pending'):
+        moc.ensure_miri_orientation_before_shift(fn, verbose=False)
+    assert np.array_equal(_sky(fn), once)
