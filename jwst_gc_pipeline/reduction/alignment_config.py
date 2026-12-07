@@ -895,7 +895,7 @@ ALIGNMENT_CONFIG = (
         notes=('M4 (o002 + o003="M-4-shift"): halo cluster outside VIRAC2/VVV. '
                'Audit 2026-07-11: fell through to the else and sat ~2" off Gaia. '
                'Re-measured 2026-12-07 (data-qa#390): one Gaia bulk per visit, '
-               'the same for SW (F150W2) and LW (F322W2); o002 is 67 mas and '
+               'the same for SW (F150W2) and LW (F322W2); o002 is 68 mas and '
                'o003 2.09" from the raw frame.  ngc6397 (field 001) shares this '
                'proposal and has no recorded entry: its bulk is the consensus '
                'table row alone.'),
