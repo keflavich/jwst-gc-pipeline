@@ -903,6 +903,16 @@ def fix_alignment(fn, proposal_id=None, regionname='brick', field=None, basepath
             ensure_roll_before_shift)
         ensure_roll_before_shift(fn)
 
+    # MIRI in-frame orientation (#1435): every MIRI frame measured sits rotated
+    # +50..+68" against VIRAC2/Gaia, which no shift removes.  Rotate the whole
+    # visit rigidly about its mean reference point, AFTER the roll (the 10678
+    # value is measured on top of it) and BEFORE the shift.  The visit pivot
+    # keeps the exposures registered to each other and the bulk in place, so
+    # the offsets table stays valid.  MIRI_ORIENTATION_CORRECTION=0 turns it off.
+    from jwst_gc_pipeline.reduction.miri_orientation_correction import (
+        ensure_miri_orientation_before_shift)
+    ensure_miri_orientation_before_shift(fn)
+
     from jwst_gc_pipeline.reduction.unified_alignment import (
         resolve_shift, warn_or_raise_if_stale)
     _shift = resolve_shift(fn, proposal_id, field, filtername, 'mirimage',
