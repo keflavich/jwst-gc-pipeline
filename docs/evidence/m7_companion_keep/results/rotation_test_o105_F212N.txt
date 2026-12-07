@@ -1,0 +1,53 @@
+Six-fold residual rotation test on o105 F212N (gc-treasury 10678), 2026-12-03.
+
+Images: data = the F212N merged data i2d mosaic of o105; e7nm = the unmasked residual (footprint-mask variables unset) of the
+opt arm of the end-to-end run of PR #1396 (run 7); Cnm and Bnm = the same render of two A/B arms that differ from run 7
+in one setting each (C: the saturated-host keep of PR #1407 on, F212N keep S/N 45; B: finalize with
+SATSTAR_SECOND_PASS_NEIGHBOUR_FRAC_MIN=0.05).
+Test: the 3x3 mean of the image at the row (v0) against the 3x3 means at the 5 positions that rotate the row about its
+host by 60, 120, 180, 240 and 300 degrees.  The row passes against a set of 4 of the 5 rotations when v0 exceeds every
+one of them by more than 3 sigma, sigma = hypot(ERR of a 3x3 mean, 1.4826 MAD of the 4 values); pass = mean over the 5
+sets.  chance = the same test applied to each rotation against the other four.  The last column is
+(pass - chance) / (1 - chance) with standard error sqrt(pass (1 - pass) / n) / (1 - chance).
+Groups of table 1: 'added to the merged seed by C' = the 390 positions of the C merged F212N seed that the run-7 seed lacks;
+'kept by the exemption in run 7' = the own-band rows of the run-7 merged seed with a >10x brighter seed source within
+2.5 FWHM.  Host of a seed row: the brightest source of the C merged F212N seed within 2.5 FWHM with more than 10x the
+row's flux; "host saturated" = that source's m6 vetted row has is_saturated or replaced_saturated.  'cut rows, S/N 20-45' = m6 vetted rows at
+S/N 20-45 more than 30 mas from every position of the C merged seed (cut in both seeds) and 1.5-2.5 FWHM from a >10x
+brighter seed source; a random subset of 400.
+A row without an m7 row in run 7 (within 1 px) is unsubtracted in e7nm, so its e7nm test asks whether the data hold
+flux at the row that the host model lacks.
+
+Table 1: rows split by an m7 row in run 7 and by host saturation
+| group | m7 row in run 7 within 1 px | host saturated in m6 | image | n | pass | chance | (pass - chance) / (1 - chance) |
+| :--- | :--- | :--- | :--- | ---: | ---: | ---: | ---: |
+| added to the merged seed by C | no | yes | data | 60 | 0.277 | 0.080 | 0.21 ± 0.06 |
+| added to the merged seed by C | no | yes | e7nm | 60 | 0.810 | 0.057 | 0.80 ± 0.05 |
+| added to the merged seed by C | no | no | data | 23 | 0.635 | 0.078 | 0.60 ± 0.11 |
+| added to the merged seed by C | no | no | e7nm | 23 | 0.939 | 0.078 | 0.93 ± 0.05 |
+| added to the merged seed by C | yes | yes | data | 299 | 0.577 | 0.063 | 0.55 ± 0.03 |
+| added to the merged seed by C | yes | yes | e7nm | 299 | 0.027 | 0.053 | -0.03 ± 0.01 |
+| added to the merged seed by C | yes | no | data | 8 | 0.600 | 0.075 | 0.57 ± 0.19 |
+| added to the merged seed by C | yes | no | e7nm | 8 | 0.025 | 0.050 | -0.03 ± 0.06 |
+| cut rows, S/N 20-45 | no | yes | data | 53 | 0.113 | 0.053 | 0.06 ± 0.05 |
+| cut rows, S/N 20-45 | no | yes | e7nm | 53 | 0.917 | 0.064 | 0.91 ± 0.04 |
+| cut rows, S/N 20-45 | no | no | data | 229 | 0.535 | 0.074 | 0.50 ± 0.04 |
+| cut rows, S/N 20-45 | no | no | e7nm | 229 | 0.921 | 0.058 | 0.92 ± 0.02 |
+| cut rows, S/N 20-45 | yes | yes | data | 102 | 0.365 | 0.033 | 0.34 ± 0.05 |
+| cut rows, S/N 20-45 | yes | yes | e7nm | 102 | 0.018 | 0.045 | -0.03 ± 0.01 |
+| cut rows, S/N 20-45 | yes | no | data | 14 | 0.400 | 0.071 | 0.35 ± 0.14 |
+| cut rows, S/N 20-45 | yes | no | e7nm | 14 | 0.214 | 0.043 | 0.18 ± 0.11 |
+| kept by the exemption in run 7 | yes | no | data | 49 | 0.673 | 0.073 | 0.65 ± 0.07 |
+| kept by the exemption in run 7 | yes | no | e7nm | 49 | 0.033 | 0.065 | -0.03 ± 0.03 |
+
+
+Table 2: catalog rows that an arm gains over run 7 (no run-7 row within 1 px); host = the brightest row of the arm
+within 0.3" with at least 1.25x the flux.  rank 1 of 6 = fraction of rows whose v0 is the largest of the 6 values.
+| arm | image | n | pass | chance | (pass - chance) / (1 - chance) | rank 1 of 6 |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| C | data | 80 | 0.480 | 0.092 | 0.43 ± 0.06 | 0.60 |
+| C | e7nm | 80 | 0.825 | 0.068 | 0.81 ± 0.05 | 0.88 |
+| C | Cnm | 80 | 0.050 | 0.065 | -0.02 ± 0.03 | 0.14 |
+| B | data | 102 | 0.247 | 0.037 | 0.22 ± 0.04 | 0.56 |
+| B | e7nm | 102 | 0.859 | 0.033 | 0.85 ± 0.04 | 0.91 |
+| B | Bnm | 102 | 0.041 | 0.029 | 0.01 ± 0.02 | 0.12 |
