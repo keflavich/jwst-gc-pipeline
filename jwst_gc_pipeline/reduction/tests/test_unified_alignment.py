@@ -69,9 +69,10 @@ def _assert_same(leg, uni, atol=1e-12):
     # sickle 3958 lived here (per-filter GNS tie, catch-all filter included)
     # until 2026-08-04.  It is now VIRAC2/TABLE_LOCKED, so it is no longer a
     # "no table needed" field -- see test_sickle_is_locked_on_virac2 below.
-    # M4 / M92: arcsecond-scale Gaia ties, per (visit, filter)
-    ('jw01979002001_02101_00002_nrcb1_destreak.fits', '1979', '002', 'F150W2'),
-    ('jw01979003001_02101_00002_nrcb1_destreak.fits', '1979', '003', 'F322W2'),
+    # M92: arcsecond-scale Gaia ties, per (visit, filter).  M4 (1979) left
+    # this list on 2026-12-07: its constants were re-measured as one bulk per
+    # visit (JWST-GC/data-qa#390), so they no longer equal the frozen legacy
+    # snapshot by design.  M92 exercises the same recorded-bulk path.
     ('jw01334001001_02101_00002_nrcb1_destreak.fits', '1334', '001', 'F090W'),
     ('jw01334001001_02101_00002_nrcb1_destreak.fits', '1334', '001', 'F444W'),
     # a visit/filter with no recorded tie -> stays at the raw frame
