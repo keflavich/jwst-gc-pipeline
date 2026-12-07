@@ -640,6 +640,40 @@ Shareable technical report on this issue (for STScI / upstream):
 
 ---
 
+## MIRI in-frame orientation (`miri_orientation_correction.py`, default ON)
+
+**What it corrects.** Every MIRI imager frame measured so far is rotated
+against VIRAC2/Gaia by +50 to +68" (+N->E, the `roll_corrections.csv` sense),
+independent of position angle, all with `jwst_miri_distortion_0142` (#1435):
+10678 F770W +50.0 +- 0.6" on frames that already carry the NIRCam field roll
+(+68.5" unrolled), gc1266 +52.0 +- 2.7", gc3571 +60.9 +- 1.3". The offsets
+table carries shifts only, so it cannot absorb this: a 50" rotation moves
+stars by about 16 mas at the frame corners and 15-25 mas at the edges of a
+dithered 10678 tile (it contributes to the o042 m3 failure).
+
+**The correction.** `PipelineMIRI.fix_alignment` rotates each frame's GWCS
+by the row in `reduction/miri_orientation_corrections.csv`, after the field
+roll and before the reference shift, about ONE pivot per visit and filter:
+the mean `RA_REF`/`DEC_REF` of the visit's `_cal` frames on disk. A rigid
+rotation of the whole visit keeps the exposures registered to each other and
+the visit center in place, so **neither the m2 per-exposure rows nor the bulk
+tie are invalidated**. (Rotating each frame about its own center would move
+the 10678 dithers by about 6 mas relative to each other.) Idempotent via
+`ORNTCORR`/`ORNTARC`, `ORNTPEND` as the crash flag, pivot in
+`ORNTPVRA`/`ORNTPVDE`.
+
+**Policy.**
+- Rows are per program (no all-MIRI wildcard row yet). A program without a
+  row is unchanged.
+- A row is scoped to its `distortion_ref` and `carries_roll` state; a frame
+  that differs in either is refused rather than corrected with the wrong value.
+- `MIRI_ORIENTATION_CORRECTION=0` turns it off; `MIRI_ORIENTATION_ARCSEC`
+  overrides the table without scope checks.
+- Frames reduced before this lack `ORNTCORR`. Regenerate from `_cal`, run m2
+  to confirm the per-exposure rows still hold, then re-catalog from m3.
+
+---
+
 _Last updated 2026-07-11: retired the post-resample mosaic realign (`realign_to_catalog` /
 `realign_to_vvv` / `sync_gwcs_to_fits_wcs` / `*_realigned-to-refcat.fits` gone — the tie is applied
 once, per-exposure, and `_i2d` is the final image deliverable); added the opt-in inter-detector DVA
