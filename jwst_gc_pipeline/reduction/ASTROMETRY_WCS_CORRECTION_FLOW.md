@@ -647,8 +647,9 @@ against VIRAC2/Gaia by +50 to +68" (+N->E, the `roll_corrections.csv` sense),
 independent of position angle, all with `jwst_miri_distortion_0142` (#1435):
 10678 F770W +50.0 +- 0.6" on frames that already carry the NIRCam field roll
 (+68.5" unrolled), gc1266 +52.0 +- 2.7", gc3571 +60.9 +- 1.3". The offsets
-table carries shifts only, so it cannot absorb this: at the edge of the
-74" field a 50" rotation moves stars by about 9 mas (10678 o042 fails m3).
+table carries shifts only, so it cannot absorb this: a 50" rotation moves
+stars by about 16 mas at the frame corners and 15-25 mas at the edges of a
+dithered 10678 tile (it contributes to the o042 m3 failure).
 
 **The correction.** `PipelineMIRI.fix_alignment` rotates each frame's GWCS
 by the row in `reduction/miri_orientation_corrections.csv`, after the field

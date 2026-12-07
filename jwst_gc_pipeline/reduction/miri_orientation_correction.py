@@ -14,9 +14,10 @@ against the checkpoint reference catalog give:
 The term does not depend on position angle, and all of these frames use
 ``jwst_miri_distortion_0142``.  It is therefore taken as a property of the
 MIRI imager's orientation in the distortion solution or SIAF, not as a
-pointing error of one program.  A shift-only tie cannot remove it: at the
-edge of the 74" field a 50" rotation moves stars by ~9 mas, which is what
-blocked 10678 F770W o042 at m3.
+pointing error of one program.  A shift-only tie cannot remove it: a 50"
+rotation moves stars by ~16 mas at the frame corners and 15-25 mas at the
+edges of a dithered 10678 tile.  It contributes to the +39.6 mas edge cell
+(limit 30) that blocks 10678 F770W o042 at m3.
 
 WHAT THIS APPLIES
 -----------------
@@ -66,8 +67,9 @@ ORDER AND STATE
 ---------------
 ``PipelineMIRI.fix_alignment`` calls :func:`ensure_miri_orientation_before_shift`
 after the field roll and before the reference shift.  The reducer copies
-``_align.fits`` fresh from ``_cal`` on every run, so the frame is always
-unrotated there.  A frame that already carries the current value is left
+``_align.fits`` fresh from ``_cal`` on every run, and this correction is never
+written to ``_cal``, so the frame never carries it at that point (a 10678
+``_cal`` may already carry the field roll).  A frame that already carries the current value is left
 alone; a frame that carries another value, or that already carries
 ``RAOFFSET`` without the marker, is refused (regenerate it from ``_cal``).
 An ``ORNTPEND`` flag makes a crash between the GWCS write and the marker
