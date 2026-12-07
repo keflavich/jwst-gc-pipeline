@@ -344,14 +344,19 @@ def test_fix_alignment_rolls_then_orients_an_inheriting_10678_frame(tmp_path, mo
 
 
 def test_crash_between_gwcs_and_marker_is_refused_not_rotated_twice(tmp_path, monkeypatch):
+    """The pending flag must be on disk BEFORE the rotated GWCS, so the crash is
+    injected as soon as the save returns."""
+    from jwst.datamodels import ImageModel
     fn = _visit(tmp_path)[1]
     before = _sky(fn)
+    real_save = ImageModel.save
 
-    def crash(*args, **kwargs):
+    def save_then_crash(self, *args, **kwargs):
+        real_save(self, *args, **kwargs)
         raise OSError('simulated crash after the GWCS write')
 
     with monkeypatch.context() as mp:
-        mp.setattr(moc, 'sync_header_to_gwcs', crash)
+        mp.setattr(ImageModel, 'save', save_then_crash)
         with pytest.raises(OSError, match='simulated crash'):
             moc.ensure_miri_orientation_before_shift(fn, verbose=False)
     once = _sky(fn)
