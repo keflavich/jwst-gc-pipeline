@@ -5,7 +5,7 @@ from astropy.io import fits
 
 from jwst_gc_pipeline.reduction import miri_saturation_dq as msd
 from jwst_gc_pipeline.reduction.saturated_star_finding import (
-    satstar_fit_switch_signature)
+    remove_saturated_stars, satstar_fit_switch_signature)
 
 SAT, DNU, JUMP = msd.SATURATED, msd.DO_NOT_USE, msd.JUMP_DET
 NGROUP = 6
@@ -116,3 +116,38 @@ def test_cache_key_follows_the_switch_and_the_ramp(frame, monkeypatch):
     monkeypatch.delenv(msd.ENV)
     assert msd.signature(crf) == ''
     assert 'us' not in satstar_fit_switch_signature(crf)
+
+
+def test_content_key_includes_the_switch():
+    from jwst_gc_pipeline.photometry.satstar_cache import keyed_env
+    assert (msd.ENV, '1') in keyed_env({msd.ENV: '1'})
+
+
+def test_satstar_finder_uses_the_split_dq(frame, monkeypatch):
+    class Called(Exception):
+        pass
+
+    def stop(dq, filename, instrument):
+        assert instrument == 'MIRI'
+        raise Called
+
+    monkeypatch.setattr(msd, 'keep_usable_slopes', stop)
+    with pytest.raises(Called):
+        remove_saturated_stars(frame[0])
+
+
+def test_normal_fit_uses_the_split_dq(tmp_path, monkeypatch):
+    """Pixels whose SATURATED bit is cleared leave the fit mask and the
+    near-saturation veto."""
+    from jwst_gc_pipeline.photometry.tests import test_gate_reject_handoff as G
+    monkeypatch.delenv('DAOPHOT_HANDOFF_UNACCEPTED_SAT', raising=False)
+
+    def masked(path):
+        ctx, _ = G._prepare(path, monkeypatch, reject_reason='fit_quality_gate',
+                            target=G.NO_DEFAULT_TARGET)
+        return ctx.mask[50, 40], bool(ctx.dq_for_satveto[50, 40] & SAT)
+
+    assert masked(tmp_path / 'off') == (True, True)
+    monkeypatch.setattr(msd, 'keep_usable_slopes',
+                        lambda dq, filename, instrument: dq & ~np.uint32(SAT))
+    assert masked(tmp_path / 'on') == (False, False)

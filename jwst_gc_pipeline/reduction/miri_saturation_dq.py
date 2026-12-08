@@ -22,10 +22,10 @@ An integration with good groups but no such pair spoils the pixel, because its
 single-group rate is averaged into the result.
 
 ``MIRI_FIRSTGROUP_SAT_DQ`` is the older switch for the same problem.  It keeps
-``SATURATED`` only where group 0 saturates.  Group 0 is ``DO_NOT_USE`` in MIRI
-ramps, so it also clears the bit on pixels whose first usable group is already
-saturated, and the saturated-star finder then misses those cores.  Setting both
-switches is an error.
+``SATURATED`` only where group 0 saturates.  Group 0 is ``DO_NOT_USE`` in most
+MIRI ramps (it stays usable where group 1 or 2 saturates), so that test also
+clears the bit on pixels with one usable group or none, and the saturated-star
+finder then misses those cores.  Setting both switches is an error.
 """
 import os
 import zlib

@@ -442,8 +442,9 @@ the residual). The gate drops a component unless it is a compact bright star:
 **MIRI first-group DQ** (`correct_dq_first_group_saturation`, env
 `MIRI_FIRSTGROUP_SAT_DQ`, default off): clears the SATURATED bit on pixels that
 saturate only in *later* ramp groups (recoverable), keeping only truly
-unrecoverable first-group saturation. Group 0 is always DO_NOT_USE in MIRI ramps,
-so this also clears the bit on pixels with no usable group; prefer the next switch.
+unrecoverable first-group saturation. Group 0 is DO_NOT_USE in most MIRI ramps, so
+this also clears the bit on pixels with one usable group or none; prefer the next
+switch.
 
 **MIRI usable-slope DQ** (`reduction/miri_saturation_dq.py`, env
 `MIRI_USABLE_SLOPE_DQ`, default off): clears the SATURATED bit on pixels whose
