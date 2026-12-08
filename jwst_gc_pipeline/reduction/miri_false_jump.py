@@ -9,8 +9,12 @@ MIRI CRDS parameters (``after_jump_flag_dn1/dn2`` = 500 / 1000 DN above the
 median difference, ``time1/time2`` = 15 / 3000 s) then flag the groups after it.
 Group 0 is DO_NOT_USE, so group 1 is all that is left.  ``PipelineMIRI.py`` runs
 ``ramp_fit`` with ``suppress_one_group=False``, which turns the accumulated
-signal of that one group into a rate 2.2-3.2 times too high.  The pixel is
-usually not flagged SATURATED, so the photometry uses it.
+signal of that one group into a rate 2.2-3.2 times too high.
+
+In short ramps few of these pixels are flagged SATURATED (13% in Treasury tile
+o040), but the outlier step of Image3 masks most of them (93% in four Treasury
+tiles), so the PSF fit loses the star's center.  In long ramps most are flagged
+SATURATED (gc3571 o005: 91% in F560W, 95% in F770W).
 
 Measured 2026-12-07 on aperture fluxes of the same stars in gc3571 (40 groups)
 and gc1266 (5 groups x 8 integrations): +0.47 to +0.55 mag in F560W and +0.39
