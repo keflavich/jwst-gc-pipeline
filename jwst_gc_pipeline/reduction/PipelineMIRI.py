@@ -273,6 +273,18 @@ def relocate_manifest_products(manifest, output_dir):
             print(f"Failed to move file with error {ex}")
 
 
+def cal_member_name(expname):
+    """The ``_cal.fits`` name of an association member.
+
+    The alignment loop in ``main`` rewrites the association with ``_align.fits``
+    members, so on a re-run the members no longer name the ``_cal.fits`` files.
+    """
+    cal_name = expname.replace('_align.fits', '_cal.fits')
+    if not cal_name.endswith('_cal.fits'):
+        raise ValueError(f"association member {expname} is neither _cal nor _align")
+    return cal_name
+
+
 def main(filtername, Observations=None, regionname='brick',
          field='001', proposal_id='2221', skip_step1and2=False, use_average=True,
          reference_catalog=None, skip_download_for_existing=False,
@@ -513,17 +525,18 @@ def main(filtername, Observations=None, regionname='brick',
         print(f"In cwd={os.getcwd()}")
         members = asn_data['products'][0]['members']
         if skip_step1and2:
-            missing_cal = [member['expname'] for member in members if not os.path.exists(member['expname'])]
+            missing_cal = [member['expname'] for member in members
+                           if not os.path.exists(cal_member_name(member['expname']))]
             if len(missing_cal) == 0:
                 print("Skipped step 1 and step2")
             else:
                 print(f"skip_step1and2 requested, but {len(missing_cal)} _cal files are missing; running detector/image2 for missing files")
 
-        if (not skip_step1and2) or (skip_step1and2 and len([member['expname'] for member in members if not os.path.exists(member['expname'])]) > 0):
+        if (not skip_step1and2) or missing_cal:
             # re-calibrate uncal files -> cal files *without* suppressing first group
             for member in members:
                 assert f'{jw_prefix(proposal_id)}{field}' in member['expname']
-                cal_name = member['expname']
+                cal_name = cal_member_name(member['expname'])
                 if skip_step1and2 and os.path.exists(cal_name):
                     continue
 
@@ -559,13 +572,8 @@ def main(filtername, Observations=None, regionname='brick',
         for member in asn_data['products'][0]['members']:
             print(f"Running  maybe alignment on {member}")
             fname = member['expname']
-            # Idempotent re-run: this loop rewrites the asn with _align.fits
-            # members at the end (json.dump below), so on a RE-RUN the members
-            # are already _align.fits and the old `assert _cal.fits` failed.
-            # Normalize back to the _cal.fits source, then re-copy + re-align
-            # fresh from cal each run.
-            cal_name = fname.replace("_align.fits", "_cal.fits")
-            assert cal_name.endswith('_cal.fits'), cal_name
+            # Re-copy + re-align fresh from cal each run.
+            cal_name = cal_member_name(fname)
             align_name = cal_name.replace("_cal.fits", "_align.fits")
             member['expname'] = align_name
             # copyFILE (data only), NOT copy: shutil.copy also copymode()s the
