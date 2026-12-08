@@ -25,8 +25,9 @@ import json
 from ..aladin_controls import ALADIN_CONTROLS
 from ..aladin_loader import aladin_fallback_chain_html
 
-#: HiPS layers under the footprints, in paint order (last on top).  Same URLs
-#: and the same order as the main viewer, so the two pages show the same sky.
+#: HiPS layers under the footprints, in paint order (last on top).  The JWST
+#: layers use the same URLs and order as the main viewer, so the two pages show
+#: the same sky.  The Roman first-look image goes first, under all of them.
 _AVM = 'https://starformation.astro.ufl.edu/avm_images/'
 #: `vminmax` is the NIRCam layer, matching the main viewer's default: fixed
 #: asinh cuts, so one surface brightness is one colour across the whole mosaic.

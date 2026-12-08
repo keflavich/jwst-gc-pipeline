@@ -92,8 +92,8 @@ PRODUCTS = (
      'hips': 'Roman_FirstLook_GalacticCenter_hips',
      'layers': 'RGB_480-mean-212_vminmax', 'centre': 'nircam',
      'coverage': True,
-     'note': 'NASA <b>Roman</b> first-look color image at the same '
-             'pointings (not JWST data)'},
+     'note': 'tile pointings over the NASA <b>Roman</b> first-look color '
+             'image (not JWST data)'},
 )
 
 #: Degrees across the viewport.  The HiPS is order 14, so its pixels are about
