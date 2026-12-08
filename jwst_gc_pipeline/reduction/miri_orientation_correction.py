@@ -47,6 +47,25 @@ gets the same pivot no matter which caller reduces it.  ``RA_REF``/``DEC_REF``
 are the commanded reference point, which neither the roll nor the shift
 rewrites.
 
+FILTER SCALE (``scale_ppm``)
+----------------------------
+CRDS selects the MIRI distortion file without looking at the filter, and
+filters at 10 um and longer come out too large on the sky against F560W.
+Same-dither star-finder centroids on ``_cal`` frames give -558 +- 7 ppm for
+F1000W (3571) and -489 +- 11 ppm for F1130W (1266); F770W is +20 ppm.  At
+-558 ppm a star 56" from the center is 31 mas off.  A row's ``scale_ppm``
+(blank = none) multiplies the frame's scale by ``1 + scale_ppm * 1e-6``.
+
+The scale is a detector property, so it is applied about each frame's OWN
+reference point, in the same write as the rotation, and not about the visit
+pivot.  Two consequences for a filter that gains a scale:
+
+* the positions that two exposures give one star change by scale x dither
+  relative to each other, so per-exposure rows measured on that filter before
+  the change are no longer valid;
+* the reference point is about 20" from the detector center, so the visit's
+  mean position moves by about 11 mas.  Run m2 again for that filter.
+
 WHERE THE VALUE COMES FROM
 --------------------------
 ``miri_orientation_corrections.csv`` next to this module.  Rows match on
@@ -76,8 +95,8 @@ An ``ORNTPEND`` flag makes a crash between the GWCS write and the marker
 write fail loud instead of double-rotating.
 
 Keywords written to the SCI header: ``ORNTCORR`` (marker), ``ORNTARC``
-(arcsec applied), ``ORNTPVRA``/``ORNTPVDE`` (pivot), ``ORNTPVN`` (frames in
-the pivot), ``ORNTDIST`` (R_DISTOR the row was measured with), ``ORNTVMAS``
+(arcsec applied), ``ORNTSCL`` (ppm applied), ``ORNTPVRA``/``ORNTPVDE`` (pivot),
+``ORNTPVN`` (frames in the pivot), ``ORNTDIST`` (R_DISTOR the row was measured with), ``ORNTVMAS``
 (verification), ``ORNTDATE`` and ``ORNTPEND``.
 """
 import copy
@@ -91,10 +110,12 @@ from astropy.io import fits
 
 from jwst_gc_pipeline.reduction.fits_wcs_sync import sync_header_to_gwcs
 from jwst_gc_pipeline.reduction.roll_correction import (
-    MARKER as ROLL_MARKER, roll_adjusted_wcs, verify_rotation)
+    MARKER as ROLL_MARKER, _reference_sky, _tangent, _untangent, roll_adjusted_wcs,
+    verify_rotation)
 
 __all__ = ['TABLE', 'MARKER', 'PENDING', 'MiriOrientationError', 'correction_enabled',
            'load_table', 'resolve_orientation_row', 'visit_pivot_sky', 'orientation_apply_plan',
+           'scaled_wcs',
            'ensure_miri_orientation_before_shift',
            'ORNT_APPLY', 'ORNT_SKIP_CURRENT', 'ORNT_SKIP_NO_ROW']
 
@@ -104,7 +125,7 @@ TABLE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                      'miri_orientation_corrections.csv')
 TABLE_COLUMNS = ('program', 'observation', 'visit', 'filter', 'distortion_ref',
                  'carries_roll', 'correction_arcsec', 'correction_err_arcsec',
-                 'reference', 'source')
+                 'scale_ppm', 'reference', 'source')
 
 #: ``orientation_apply_plan`` verdicts.
 ORNT_APPLY = 'apply'
@@ -112,6 +133,7 @@ ORNT_SKIP_CURRENT = 'skip-current'
 ORNT_SKIP_NO_ROW = 'skip-no-row'
 
 ORNT_TOL_ARCSEC = 1e-6
+ORNT_TOL_PPM = 1e-3
 
 
 class MiriOrientationError(RuntimeError):
@@ -157,7 +179,7 @@ def resolve_orientation_row(program, observation, visit='*', filtername='*', tab
     env = os.environ.get('MIRI_ORIENTATION_ARCSEC')
     if env not in (None, ''):
         return dict(correction_arcsec=float(env), distortion_ref='*', carries_roll='*',
-                    source='MIRI_ORIENTATION_ARCSEC')
+                    scale_ppm=0.0, source='MIRI_ORIENTATION_ARCSEC')
     if program in (None, '') or observation in (None, '') or not os.path.exists(table):
         return None
     prog, obs = _norm_prog(program), _norm_num(observation)
@@ -174,6 +196,7 @@ def resolve_orientation_row(program, observation, visit='*', filtername='*', tab
             best, best_rank = dict(row), rank
     if best is not None:
         best['correction_arcsec'] = float(best['correction_arcsec'])
+        best['scale_ppm'] = float(best.get('scale_ppm') or 0.0)
     return best
 
 
@@ -232,12 +255,14 @@ def orientation_apply_plan(header0, header, row, fn=''):
             raise MiriOrientationError(
                 f"{label}: carries {MARKER} (ORNTARC={header.get('ORNTARC')!r}) but "
                 f"miri_orientation_corrections.csv has no row for it. Regenerate it from _cal.")
-        if abs(applied - row['correction_arcsec']) <= ORNT_TOL_ARCSEC:
-            return ORNT_SKIP_CURRENT, f'already carries {applied:+.3f}"'
+        scaled, scale = float(header.get('ORNTSCL', 0.0)), row.get('scale_ppm', 0.0)
+        if (abs(applied - row['correction_arcsec']) <= ORNT_TOL_ARCSEC
+                and abs(scaled - scale) <= ORNT_TOL_PPM):
+            return ORNT_SKIP_CURRENT, f'already carries {applied:+.3f}", {scaled:+.0f} ppm'
         raise MiriOrientationError(
-            f"{label}: carries {applied:+.3f}\" but the table says "
-            f"{row['correction_arcsec']:+.3f}\". Regenerate it from _cal (the MIRI "
-            f"reducer does, on every run).")
+            f"{label}: carries {applied:+.3f}\" and {scaled:+.0f} ppm but the table says "
+            f"{row['correction_arcsec']:+.3f}\" and {scale:+.0f} ppm. Regenerate it from "
+            f"_cal (the MIRI reducer does, on every run).")
     if row is None:
         return ORNT_SKIP_NO_ROW, 'no orientation row'
     if 'RAOFFSET' in header:
@@ -261,7 +286,33 @@ def orientation_apply_plan(header0, header, row, fn=''):
             f"{'carries a roll' if rolled else 'carries no roll'} "
             f"(ROLLARC={header.get('ROLLARC')!r}); the value would be off by the roll. "
             f"Check ROLL_CORRECTION and roll_corrections.csv.")
-    return ORNT_APPLY, f'{row["correction_arcsec"]:+.3f}" ({row.get("source", "")})'
+    return ORNT_APPLY, (f'{row["correction_arcsec"]:+.3f}", {row.get("scale_ppm", 0.0):+.0f} ppm '
+                        f'({row.get("source", "")})')
+
+
+def scaled_wcs(wcs, scale_ppm, shape, tol_mas=0.5):
+    """``wcs`` scaled by ``1 + scale_ppm * 1e-6`` about the frame's own reference point.
+
+    Returns ``(new_wcs, worst_mas)``; raises if the change is not that scaling
+    to ``tol_mas`` on a pixel grid.
+    """
+    from jwst.tweakreg.utils import adjust_wcs
+    factor = 1.0 + scale_ppm * 1e-6
+    ww = adjust_wcs(wcs, scale_factor=factor)
+    ra0, dec0 = _reference_sky(wcs)
+    yy, xx = np.mgrid[0:shape[0]:max(shape[0] // 8, 1), 0:shape[1]:max(shape[1] // 8, 1)]
+    before, after = (np.array(w(xx.ravel(), yy.ravel())) for w in (wcs, ww))
+    good = np.isfinite(before).all(axis=0) & np.isfinite(after).all(axis=0)
+    xi, eta = _tangent(*before[:, good], ra0, dec0)
+    ra, dec = _untangent(xi * factor, eta * factor, ra0, dec0)
+    dev = np.hypot((after[0, good] - ra) * np.cos(np.radians(dec)), after[1, good] - dec) * 3.6e6
+    worst = float(np.max(dev)) if dev.size else np.inf
+    if not worst <= tol_mas:
+        raise MiriOrientationError(
+            f"scale verification failed: the applied change deviates from {scale_ppm:+.0f} ppm "
+            f"about the reference point by up to {worst:.3f} mas (tolerance {tol_mas} mas); "
+            f"NOT writing.")
+    return ww, worst
 
 
 def _write_orientation(fn, angle, pivot, npivot, row):
@@ -273,6 +324,10 @@ def _write_orientation(fn, angle, pivot, npivot, row):
     wcsobj = fa.meta.wcs
     ww, (dra, ddec), _ = roll_adjusted_wcs(wcsobj, angle, pivot=pivot)
     worst = verify_rotation(wcsobj, ww, fa.data.shape, pivot, angle)
+    scale = float(row.get('scale_ppm', 0.0))
+    if scale:
+        ww, worst_scale = scaled_wcs(ww, scale, fa.data.shape)
+        worst = max(worst, worst_scale)
     fa.meta.oldwcs = copy.copy(wcsobj)
     fa.meta.wcs = ww
     fa.save(fn, overwrite=True)
@@ -283,11 +338,12 @@ def _write_orientation(fn, angle, pivot, npivot, row):
         h['SIPGWMAX'] = (sip_max, '[mas] max FITS/SIP vs GWCS disagreement')
         h[MARKER] = (True, 'MIRI orientation correction applied (#1435)')
         h['ORNTARC'] = (float(angle), '[arcsec] orientation rotation applied, +N->E')
+        h['ORNTSCL'] = (scale, '[ppm] filter scale applied about the ref point')
         h['ORNTPVRA'] = (pivot[0], '[deg] pivot RA (visit mean MIRI ref point)')
         h['ORNTPVDE'] = (pivot[1], '[deg] pivot Dec (visit mean MIRI ref point)')
         h['ORNTPVN'] = (int(npivot), '_cal frames averaged for the pivot')
         h['ORNTDIST'] = (_ref_basename(row.get('distortion_ref', '*')), 'R_DISTOR of the row')
-        h['ORNTVMAS'] = (worst, '[mas] max deviation from pure rotation')
+        h['ORNTVMAS'] = (worst, '[mas] max deviation from the intended change')
         h['ORNTDATE'] = (time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'UTC applied')
         h[PENDING] = (False, 'MIRI orientation apply completed')
         hdul.writeto(fn, overwrite=True)

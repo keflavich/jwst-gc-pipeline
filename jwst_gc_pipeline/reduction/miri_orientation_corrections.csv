@@ -7,9 +7,13 @@
 # carries_roll: 'yes' = measured on frames that carry their roll_corrections.csv roll (the
 #   value is the rotation left ON TOP of that roll); 'no' = measured on unrolled frames.
 #   A frame whose roll state differs is refused.
+# scale_ppm: filter scale to APPLY about each frame's own reference point (blank = none).
+#   Measured against F560W of the same visit and dither, on the same distortion file.
 # Rows match exact values or '*'; the row with the fewest wildcards wins.  A program
 # without a row gets no correction.  There is deliberately no all-MIRI wildcard row yet.
-program,observation,visit,filter,distortion_ref,carries_roll,correction_arcsec,correction_err_arcsec,reference,source
-10678,*,*,*,jwst_miri_distortion_0142.asdf,yes,50.0,0.6,VIRAC2+GaiaDR3,#1435 F770W m3 vetted catalogs of 65 tiles; weighted mean (median +49.4 MAD 7.3)
-1266,*,*,*,jwst_miri_distortion_0142.asdf,no,52.0,2.7,VIRAC2+GaiaDR3,#1435 24 _cal frames F560W/F770W/F1130W; reduced chi2 0.9
-3571,*,*,*,jwst_miri_distortion_0142.asdf,no,60.9,1.3,VIRAC2+GaiaDR3,#1435 120 _cal frames F560W/F770W/F1000W; reduced chi2 0.9
+program,observation,visit,filter,distortion_ref,carries_roll,correction_arcsec,correction_err_arcsec,scale_ppm,reference,source
+10678,*,*,*,jwst_miri_distortion_0142.asdf,yes,50.0,0.6,,VIRAC2+GaiaDR3,#1435 F770W m3 vetted catalogs of 65 tiles; weighted mean (median +49.4 MAD 7.3)
+1266,*,*,*,jwst_miri_distortion_0142.asdf,no,52.0,2.7,,VIRAC2+GaiaDR3,#1435 24 _cal frames F560W/F770W/F1130W; reduced chi2 0.9
+1266,*,*,F1130W,jwst_miri_distortion_0142.asdf,no,52.0,2.7,-489,VIRAC2+GaiaDR3,#1435 rotation as the 1266 row; scale +-11 from 6 _cal frames vs F560W
+3571,*,*,*,jwst_miri_distortion_0142.asdf,no,60.9,1.3,,VIRAC2+GaiaDR3,#1435 120 _cal frames F560W/F770W/F1000W; reduced chi2 0.9
+3571,*,*,F1000W,jwst_miri_distortion_0142.asdf,no,60.9,1.3,-558,VIRAC2+GaiaDR3,#1435 rotation as the 3571 row; scale +-7 from 24 _cal frames vs F560W

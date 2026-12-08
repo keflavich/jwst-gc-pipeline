@@ -52,6 +52,13 @@ def test_shipped_table_parses_and_holds_the_measured_programs():
     assert got['10678']['correction_arcsec'] == 50.0 and got['10678']['carries_roll'] == 'yes'
     assert got['1266']['correction_arcsec'] == 52.0 and got['1266']['carries_roll'] == 'no'
     assert got['3571']['correction_arcsec'] == 60.9 and got['3571']['carries_roll'] == 'no'
+    assert all(r['scale_ppm'] == 0.0 for r in got.values())
+    # the two filters with a measured scale keep their program's rotation
+    for prog, filt, arcsec, ppm in (('3571', 'F1000W', 60.9, -558.0), ('1266', 'F1130W', 52.0, -489.0)):
+        row = moc.resolve_orientation_row(prog, '005', '001', filt)
+        assert (row['correction_arcsec'], row['scale_ppm']) == (arcsec, ppm)
+        assert row['distortion_ref'] == DIST and row['carries_roll'] == 'no'
+    assert moc.resolve_orientation_row('3571', '005', '001', 'F1280W')['scale_ppm'] == 0.0
     # no all-MIRI wildcard row: a program not measured gets nothing
     assert moc.resolve_orientation_row('2221', '002', '001', 'F2550W') is None
     assert moc.resolve_orientation_row(None, '002') is None
@@ -71,6 +78,7 @@ def test_env_override_is_unscoped(monkeypatch):
     row = moc.resolve_orientation_row('9999', '001')
     assert row['correction_arcsec'] == -7.5
     assert row['distortion_ref'] == '*' and row['carries_roll'] == '*'
+    assert row['scale_ppm'] == 0.0
 
 
 def test_enabled_by_default(monkeypatch):
@@ -97,6 +105,7 @@ def _hdrs(rolled=False, distortion=DIST, **sci):
 
 
 ROW_NO = dict(correction_arcsec=52.0, distortion_ref=DIST, carries_roll='no', source='t')
+ROW_SCALE = dict(ROW_NO, scale_ppm=-489.0)
 ROW_YES = dict(correction_arcsec=50.0, distortion_ref=DIST, carries_roll='yes', source='t')
 
 
@@ -106,12 +115,16 @@ def test_plan_verdicts():
     assert moc.orientation_apply_plan(*_hdrs(rolled=True), ROW_YES)[0] == moc.ORNT_APPLY
     done = _hdrs(ORNTCORR=True, ORNTARC=52.0, RAOFFSET=0.1)
     assert moc.orientation_apply_plan(*done, ROW_NO)[0] == moc.ORNT_SKIP_CURRENT
+    done = _hdrs(ORNTCORR=True, ORNTARC=52.0, ORNTSCL=-489.0, RAOFFSET=0.1)
+    assert moc.orientation_apply_plan(*done, ROW_SCALE)[0] == moc.ORNT_SKIP_CURRENT
 
 
 @pytest.mark.parametrize('hdrs, row, match', [
     (_hdrs(ORNTPEND=True), ROW_NO, 'pending'),
     (_hdrs(ORNTCORR=True, ORNTARC=40.0), ROW_NO, 'Regenerate'),
     (_hdrs(ORNTCORR=True, ORNTARC=52.0), None, 'no row'),
+    (_hdrs(ORNTCORR=True, ORNTARC=52.0), ROW_SCALE, 'Regenerate'),      # older frame, no scale
+    (_hdrs(ORNTCORR=True, ORNTARC=52.0, ORNTSCL=-489.0), ROW_NO, 'Regenerate'),
     (_hdrs(RAOFFSET=0.2, DEOFFSET=0.0), ROW_NO, 'before the shift'),
     (_hdrs(distortion='jwst_miri_distortion_0200.asdf'), ROW_NO, 'R_DISTOR'),
     (_hdrs(distortion=None), ROW_NO, 'R_DISTOR=missing'),
@@ -233,6 +246,48 @@ def test_visit_rotates_rigidly_about_the_shared_pivot(tmp_path):
     s1 = _sky(frames[0])
     assert moc.ensure_miri_orientation_before_shift(frames[0], verbose=False) == moc.ORNT_SKIP_CURRENT
     assert np.array_equal(_sky(frames[0]), s1)
+
+
+def test_filter_scale_shrinks_each_frame_about_its_own_reference_point(tmp_path):
+    """F1130W of 1266: the visit rotation, then 1 - 489 ppm about the frame's own center."""
+    frames = _visit(tmp_path, filt='F1130W')
+    for f in frames:
+        b = _sky(f)
+        assert moc.ensure_miri_orientation_before_shift(f, verbose=False) == moc.ORNT_APPLY
+        after = _sky(f)
+        rot = np.array(rc.rotation_about_pivot(b[0], b[1], RA0, DEC0, 52.0))
+        c = rot[:, 36]                                  # reference pixel (32, 32)
+        cosd = np.cos(np.radians(c[1]))
+        off = (after - rot) * [[cosd], [1.0]]
+        pos = (rot - c[:, None]) * [[cosd], [1.0]]
+        assert _dev_mas(after[:, 36], c) < 0.05         # the reference point stays
+        assert np.abs(off + 489e-6 * pos).max() * 3.6e6 < 0.05
+        assert np.hypot(*off).max() * 3.6e6 > 2.0       # 45 px = 5", so 2.4 mas
+        h = fits.getheader(f, ('SCI', 1))
+        assert h['ORNTSCL'] == -489.0 and h['ORNTARC'] == 52.0 and h['SIPGWMAX'] < 0.05
+        assert moc.ensure_miri_orientation_before_shift(f, verbose=False) == moc.ORNT_SKIP_CURRENT
+
+
+def test_fix_alignment_shift_keeps_the_filter_scale(tmp_path, monkeypatch):
+    from jwst.datamodels import ImageModel
+    from jwst_gc_pipeline.reduction import alignment_config
+    from jwst_gc_pipeline.reduction.PipelineMIRI import fix_alignment
+
+    monkeypatch.setattr(alignment_config, 'inherited_bulk', lambda *a, **k: None)
+    fn = _visit(tmp_path, filt='F1130W')[1]
+    byhand = fn.replace('_align.fits', '_byhand.fits')
+    shutil.copyfile(fn, byhand)
+    moc.ensure_miri_orientation_before_shift(byhand, verbose=False)
+    ra0, dec0 = ImageModel(fn).meta.wcs(32.0, 32.0)
+    with fits.open(fn, mode='update') as hdul:
+        hdul['SCI'].header['CRVAL1'] = ra0
+        hdul['SCI'].header['CRVAL2'] = dec0
+    fix_alignment(fn, proposal_id='1266', field='004', basepath=str(tmp_path),
+                  regionname='gc1266', filtername='F1130W', visit='001')
+    h = fits.getheader(fn, ('SCI', 1))
+    assert h['ORNTSCL'] == -489.0
+    want = _sky(byhand) + np.array([[h['RAOFFSET']], [h['DEOFFSET']]]) / 3600.0
+    assert _dev_mas(_sky(fn), want).max() < 0.05
 
 
 def test_positive_correction_moves_north_toward_east(tmp_path):

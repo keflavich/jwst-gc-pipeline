@@ -662,6 +662,15 @@ the 10678 dithers by about 6 mas relative to each other.) Idempotent via
 `ORNTCORR`/`ORNTARC`, `ORNTPEND` as the crash flag, pivot in
 `ORNTPVRA`/`ORNTPVDE`.
 
+**Filter scale (`scale_ppm`, card `ORNTSCL`).** One CRDS distortion file serves
+every MIRI filter, and F1000W and longer come out about 0.05% too large against
+F560W: -558 +- 7 ppm in F1000W (3571), -489 +- 11 in F1130W (1266), up to about
+30 mas at the detector edges. F770W is +20 ppm and gets nothing. The scale is
+applied in the same write, about each frame's own reference point. That moves
+the visit's mean position by about 11 mas and the exposures by scale x dither,
+so **run m2 again for a filter that gains a scale**. F1280W and F1500W have no
+value yet: too few stars.
+
 **Policy.**
 - Rows are per program (no all-MIRI wildcard row yet). A program without a
   row is unchanged.
