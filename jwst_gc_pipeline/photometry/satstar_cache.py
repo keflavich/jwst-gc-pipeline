@@ -86,6 +86,7 @@ _CATALOG_SUFFIXES = ('_extended_satstar_catalog.fits', '_satstar_catalog.fits')
 #: named for it.
 _EXTRA_KEYED_ENV = (
     'MIRI_FIRSTGROUP_SAT_DQ',
+    'MIRI_USABLE_SLOPE_DQ',
     'MIRI_DROP_OFFFP_SATSTAR',
     'MIRI_EDGE_DETECT_MARGIN',
     'STPSF_PATH',

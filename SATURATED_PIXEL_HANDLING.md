@@ -442,7 +442,14 @@ the residual). The gate drops a component unless it is a compact bright star:
 **MIRI first-group DQ** (`correct_dq_first_group_saturation`, env
 `MIRI_FIRSTGROUP_SAT_DQ`, default off): clears the SATURATED bit on pixels that
 saturate only in *later* ramp groups (recoverable), keeping only truly
-unrecoverable first-group saturation.
+unrecoverable first-group saturation. Group 0 is DO_NOT_USE in most MIRI ramps, so
+this also clears the bit on pixels with one usable group or none; prefer the next
+switch.
+
+**MIRI usable-slope DQ** (`reduction/miri_saturation_dq.py`, env
+`MIRI_USABLE_SLOPE_DQ`, default off): clears the SATURATED bit on pixels whose
+ramp has at least one usable pair of groups, and adds DO_NOT_USE to the SATURATED
+pixels that have none. Needs the sibling `_ramp.fits` and raises without it.
 
 ---
 
@@ -731,6 +738,7 @@ consolidated catalog silently goes stale again the next time a frame moves.
 | `SATSTAR_DATA_FLOOR` | per-filter | override the finder data floor |
 | `SATSTAR_DATA_FLOOR_READOUT_FRAC` | 0.5 | NIRCam: lower a per-filter finder floor to FRAC × 50000 × PHOTMJSR / t_last when smaller; 0 keeps the table |
 | `MIRI_FIRSTGROUP_SAT_DQ` | 0 | MIRI: keep only first-group (unrecoverable) saturation |
+| `MIRI_USABLE_SLOPE_DQ` | 0 | MIRI: keep SATURATED only where the ramp has no usable slope |
 | `MIRI_SATSTAR_SPIKE_MERGE` / `…_RATIO` | 3 / 3.0 | spike-satellite merge gap / size ratio |
 | `MIRI_SATSTAR_SEED_{PROM,CORE,CONC}_MIN` | 8.0 / 1000 / 1.3 | seed-gate thresholds |
 | `MIRI_SATSTAR_SEED_PROM_ROBUST` | 0 | neighbour-robust prominence metric |

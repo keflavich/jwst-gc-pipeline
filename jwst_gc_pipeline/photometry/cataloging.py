@@ -79,6 +79,7 @@ from jwst_gc_pipeline.photometry.psf_fitting import (
 # module at load time is fine: it does NOT import this module at top level
 # (only lazily in its dispatch branch), so there is no import cycle.
 from jwst_gc_pipeline.frame_wcs import frame_wcs
+from jwst_gc_pipeline.reduction import miri_saturation_dq
 from jwst_gc_pipeline.photometry import crowdsource_catalogs_long as _L
 from jwst_gc_pipeline.photometry.crowdsource_catalogs_long import (
     SeededFinder,
@@ -4644,6 +4645,10 @@ def _prepare_frame_for_photometry(options, filtername, module, field, basepath,
         # 15.7% of the mask on both NIRCam and MIRI.  See
         # scripts/analysis/truly_lost_saturation_census.py.
         dqarr = _L.correct_dq_first_group_saturation(dqarr, filename, instrument)
+        # MIRI_USABLE_SLOPE_DQ=1 (default off): SATURATED only where the ramp has
+        # no usable slope.  It reaches the fit mask and the near-sat veto too,
+        # because both read `dqarr` below.
+        dqarr = miri_saturation_dq.keep_usable_slopes(dqarr, filename, instrument)
         truly_lost = _L.truly_lost_saturated_mask(dqarr)
         is_saturated = truly_lost
         # A real saturated core sits at/near the detector saturation level; but
