@@ -77,6 +77,9 @@ SURVEYS = (
     # plain layer so the matching can be switched against rather than assumed.
     ('Treasury MIRI bg-matched', _AVM + 'jwst_gc_treasury_miri_bgmatch_hips/'),
     ('CMZ RGB', _AVM + 'rgb_final_uncropped_hips/'),
+    # Roman first-look color image (NASA, 2026-12-07): not JWST data, covers
+    # the Galactic Center only.
+    ('Roman GC first look', _AVM + 'Roman_FirstLook_GalacticCenter_hips/'),
     ('Spitzer', 'CDS/P/SPITZER/color'),
     ('2MASS', 'P/2MASS/color'),
     ('DSS', 'P/DSS2/color'),

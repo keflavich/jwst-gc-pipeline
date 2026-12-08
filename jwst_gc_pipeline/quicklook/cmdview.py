@@ -34,6 +34,8 @@ _AVM = 'https://starformation.astro.ufl.edu/avm_images/'
 #: distribution, which renders equal sky as unequal colour at every seam --
 #: wrong for a page whose point is comparing one pointing against the rest.
 HIPS_LAYERS = (
+    ('roman', _AVM + 'Roman_FirstLook_GalacticCenter_hips/',
+     'Roman first look (Galactic Center)'),
     ('tmiri', _AVM + 'jwst_gc_treasury_miri_hips/', 'Treasury MIRI (F770W)'),
     ('tnir', _AVM + 'jwst_gc_treasury_vminmax_satfill_hips/',
      'Treasury NIRCam (F212N/F480M)'),
