@@ -139,11 +139,14 @@ def scale_about_pivot_model(v2c, v3c, correction_ppm):
     return m
 
 
-def scaled_wcs(wcs, correction_ppm, xstart=1, ystart=1):
+def scaled_wcs(wcs, correction_ppm, xstart=1, ystart=1, pivot_pixel=None):
     """Copy of ``wcs`` with ``detector -> v2v3`` scaled by ``correction_ppm``
-    about the full-frame detector centre.  Returns ``(new_wcs, (v2c, v3c))``."""
+    about ``pivot_pixel`` (0-based; default: the centre of a full 2048-px
+    NIRCam detector).  Returns ``(new_wcs, (v2c, v3c))``."""
+    if pivot_pixel is None:
+        pivot_pixel = _pivot_pixel(xstart, ystart)
     t = wcs.get_transform('detector', 'v2v3')
-    v2c, v3c = (float(v) for v in t(*_pivot_pixel(xstart, ystart)))
+    v2c, v3c = (float(v) for v in t(*pivot_pixel))
     new = t | scale_about_pivot_model(v2c, v3c, correction_ppm)
     try:
         new.bounding_box = t.bounding_box

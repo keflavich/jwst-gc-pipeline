@@ -248,24 +248,46 @@ def test_visit_rotates_rigidly_about_the_shared_pivot(tmp_path):
     assert np.array_equal(_sky(frames[0]), s1)
 
 
-def test_filter_scale_shrinks_each_frame_about_its_own_reference_point(tmp_path):
-    """F1130W of 1266: the visit rotation, then 1 - 489 ppm about the frame's own center."""
-    frames = _visit(tmp_path, filt='F1130W')
-    for f in frames:
-        b = _sky(f)
+def test_array_center_pixel():
+    assert moc.array_center_pixel() == (515.5, 511.5)
+    assert moc.array_center_pixel(485, 481) == (31.5, 31.5)
+
+
+def test_filter_scale_shrinks_each_frame_about_the_array_center(tmp_path):
+    """F1130W of 1266: the visit rotation, then 1 - 489 ppm about the array center,
+    which the subarray origin puts at pixel (40, 24), off the reference pixel (32, 32)."""
+    from jwst.datamodels import ImageModel
+    yy, xx = np.mgrid[0:64:8, 0:64:8]
+    for f in _visit(tmp_path, filt='F1130W'):
+        with fits.open(f, mode='update') as hdul:
+            hdul[0].header['SUBSTRT1'] = 477
+            hdul[0].header['SUBSTRT2'] = 489
+        center = moc.array_center_pixel(477, 489)
+        assert center == (39.5, 23.5)
+        before, c0 = _sky(f), np.array(ImageModel(f).meta.wcs(*center))
         assert moc.ensure_miri_orientation_before_shift(f, verbose=False) == moc.ORNT_APPLY
-        after = _sky(f)
-        rot = np.array(rc.rotation_about_pivot(b[0], b[1], RA0, DEC0, 52.0))
-        c = rot[:, 36]                                  # reference pixel (32, 32)
+        after, c1 = _sky(f), np.array(ImageModel(f).meta.wcs(*center))
+        rot = np.array(rc.rotation_about_pivot(*before, RA0, DEC0, 52.0))
+        c = np.array(rc.rotation_about_pivot(*c0, RA0, DEC0, 52.0))
+        assert _dev_mas(c1, c) < 0.05                   # the array center only rotates
         cosd = np.cos(np.radians(c[1]))
-        off = (after - rot) * [[cosd], [1.0]]
-        pos = (rot - c[:, None]) * [[cosd], [1.0]]
-        assert _dev_mas(after[:, 36], c) < 0.05         # the reference point stays
+        off, pos = ((d * [[cosd], [1.0]]) for d in (after - rot, rot - c[:, None]))
         assert np.abs(off + 489e-6 * pos).max() * 3.6e6 < 0.05
-        assert np.hypot(*off).max() * 3.6e6 > 2.0       # 45 px = 5", so 2.4 mas
+        assert np.hypot(*off).max() * 3.6e6 > 2.0
         h = fits.getheader(f, ('SCI', 1))
         assert h['ORNTSCL'] == -489.0 and h['ORNTARC'] == 52.0 and h['SIPGWMAX'] < 0.05
         assert moc.ensure_miri_orientation_before_shift(f, verbose=False) == moc.ORNT_SKIP_CURRENT
+
+
+def test_a_wrong_scaling_is_not_written(tmp_path, monkeypatch):
+    from jwst_gc_pipeline.reduction import distortion_scale_correction as dsc
+    fn = _visit(tmp_path, filt='F1130W')[0]
+    before = _sky(fn)
+    monkeypatch.setattr(moc, 'scaled_wcs', lambda w, ppm, **kw: dsc.scaled_wcs(w, -ppm, **kw))
+    with pytest.raises(dsc.DistortionScaleError, match='NOT writing'):
+        moc.ensure_miri_orientation_before_shift(fn, verbose=False)
+    assert np.array_equal(_sky(fn), before)
+    assert moc.MARKER not in fits.getheader(fn, ('SCI', 1))
 
 
 def test_fix_alignment_shift_keeps_the_filter_scale(tmp_path, monkeypatch):

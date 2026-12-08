@@ -56,15 +56,17 @@ F1000W (3571) and -489 +- 11 ppm for F1130W (1266); F770W is +20 ppm.  At
 -558 ppm a star 56" from the center is 31 mas off.  A row's ``scale_ppm``
 (blank = none) multiplies the frame's scale by ``1 + scale_ppm * 1e-6``.
 
-The scale is a detector property, so it is applied about each frame's OWN
-reference point, in the same write as the rotation, and not about the visit
-pivot.  Two consequences for a filter that gains a scale:
+The scale is a detector property, so it is applied to ``detector -> v2v3``
+about the center of the full array, in the same write as the rotation, and not
+about the visit pivot.  The array center is also where the data put the fixed
+point: there F1000W sits within about 3 mas of F560W, as F770W does.  Scaling
+about ``(V2_REF, V3_REF)``, about 20" away, would leave a detector-fixed offset
+of about 10 mas.
 
-* the positions that two exposures give one star change by scale x dither
-  relative to each other, so per-exposure rows measured on that filter before
-  the change are no longer valid;
-* the reference point is about 20" from the detector center, so the visit's
-  mean position moves by about 11 mas.  Run m2 again for that filter.
+Offsets-table rows measured on a filter before it gains a scale have absorbed
+part of the error: the bulk by the scale times the distance of the matched
+stars from the center, the per-exposure rows by the scale times the dither.
+Run m2 again for that filter.
 
 WHERE THE VALUE COMES FROM
 --------------------------
@@ -78,8 +80,8 @@ row wins.  The matching row also scopes the value:
   their ``roll_corrections.csv`` roll and is the rotation left on top of it;
   ``no`` means unrolled frames.  A frame in the other state is refused.
 
-``MIRI_ORIENTATION_ARCSEC`` overrides the table with one value and no scope
-checks (tests, or a deliberate global run).  ``MIRI_ORIENTATION_CORRECTION=0``
+``MIRI_ORIENTATION_ARCSEC`` overrides the table with one value, no scope checks
+and no filter scale (tests, or a deliberate global run).  ``MIRI_ORIENTATION_CORRECTION=0``
 turns the correction off.
 
 ORDER AND STATE
@@ -108,14 +110,14 @@ import time
 import numpy as np
 from astropy.io import fits
 
+from jwst_gc_pipeline.reduction.distortion_scale_correction import scaled_wcs, verify_scale
 from jwst_gc_pipeline.reduction.fits_wcs_sync import sync_header_to_gwcs
 from jwst_gc_pipeline.reduction.roll_correction import (
-    MARKER as ROLL_MARKER, _reference_sky, _tangent, _untangent, roll_adjusted_wcs,
-    verify_rotation)
+    MARKER as ROLL_MARKER, roll_adjusted_wcs, verify_rotation)
 
 __all__ = ['TABLE', 'MARKER', 'PENDING', 'MiriOrientationError', 'correction_enabled',
            'load_table', 'resolve_orientation_row', 'visit_pivot_sky', 'orientation_apply_plan',
-           'scaled_wcs',
+           'array_center_pixel',
            'ensure_miri_orientation_before_shift',
            'ORNT_APPLY', 'ORNT_SKIP_CURRENT', 'ORNT_SKIP_NO_ROW']
 
@@ -290,29 +292,9 @@ def orientation_apply_plan(header0, header, row, fn=''):
                         f'({row.get("source", "")})')
 
 
-def scaled_wcs(wcs, scale_ppm, shape, tol_mas=0.5):
-    """``wcs`` scaled by ``1 + scale_ppm * 1e-6`` about the frame's own reference point.
-
-    Returns ``(new_wcs, worst_mas)``; raises if the change is not that scaling
-    to ``tol_mas`` on a pixel grid.
-    """
-    from jwst.tweakreg.utils import adjust_wcs
-    factor = 1.0 + scale_ppm * 1e-6
-    ww = adjust_wcs(wcs, scale_factor=factor)
-    ra0, dec0 = _reference_sky(wcs)
-    yy, xx = np.mgrid[0:shape[0]:max(shape[0] // 8, 1), 0:shape[1]:max(shape[1] // 8, 1)]
-    before, after = (np.array(w(xx.ravel(), yy.ravel())) for w in (wcs, ww))
-    good = np.isfinite(before).all(axis=0) & np.isfinite(after).all(axis=0)
-    xi, eta = _tangent(*before[:, good], ra0, dec0)
-    ra, dec = _untangent(xi * factor, eta * factor, ra0, dec0)
-    dev = np.hypot((after[0, good] - ra) * np.cos(np.radians(dec)), after[1, good] - dec) * 3.6e6
-    worst = float(np.max(dev)) if dev.size else np.inf
-    if not worst <= tol_mas:
-        raise MiriOrientationError(
-            f"scale verification failed: the applied change deviates from {scale_ppm:+.0f} ppm "
-            f"about the reference point by up to {worst:.3f} mas (tolerance {tol_mas} mas); "
-            f"NOT writing.")
-    return ww, worst
+def array_center_pixel(xstart=1, ystart=1):
+    """0-based pixel of the full 1032 x 1024 array's center in a (sub)array frame."""
+    return 515.5 - (xstart - 1), 511.5 - (ystart - 1)
 
 
 def _write_orientation(fn, angle, pivot, npivot, row):
@@ -326,8 +308,11 @@ def _write_orientation(fn, angle, pivot, npivot, row):
     worst = verify_rotation(wcsobj, ww, fa.data.shape, pivot, angle)
     scale = float(row.get('scale_ppm', 0.0))
     if scale:
-        ww, worst_scale = scaled_wcs(ww, scale, fa.data.shape)
-        worst = max(worst, worst_scale)
+        sub = fa.meta.subarray
+        rotated = ww
+        ww, center = scaled_wcs(rotated, scale, pivot_pixel=array_center_pixel(
+            sub.xstart or 1, sub.ystart or 1))
+        worst = max(worst, verify_scale(rotated, ww, center, scale, fa.data.shape))
     fa.meta.oldwcs = copy.copy(wcsobj)
     fa.meta.wcs = ww
     fa.save(fn, overwrite=True)
@@ -338,7 +323,7 @@ def _write_orientation(fn, angle, pivot, npivot, row):
         h['SIPGWMAX'] = (sip_max, '[mas] max FITS/SIP vs GWCS disagreement')
         h[MARKER] = (True, 'MIRI orientation correction applied (#1435)')
         h['ORNTARC'] = (float(angle), '[arcsec] orientation rotation applied, +N->E')
-        h['ORNTSCL'] = (scale, '[ppm] filter scale applied about the ref point')
+        h['ORNTSCL'] = (scale, '[ppm] filter scale applied about array center')
         h['ORNTPVRA'] = (pivot[0], '[deg] pivot RA (visit mean MIRI ref point)')
         h['ORNTPVDE'] = (pivot[1], '[deg] pivot Dec (visit mean MIRI ref point)')
         h['ORNTPVN'] = (int(npivot), '_cal frames averaged for the pivot')

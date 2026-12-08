@@ -7,7 +7,7 @@
 # carries_roll: 'yes' = measured on frames that carry their roll_corrections.csv roll (the
 #   value is the rotation left ON TOP of that roll); 'no' = measured on unrolled frames.
 #   A frame whose roll state differs is refused.
-# scale_ppm: filter scale to APPLY about each frame's own reference point (blank = none).
+# scale_ppm: filter scale to APPLY about the full-array center (blank = none).
 #   Measured against F560W of the same visit and dither, on the same distortion file.
 # Rows match exact values or '*'; the row with the fewest wildcards wins.  A program
 # without a row gets no correction.  There is deliberately no all-MIRI wildcard row yet.
