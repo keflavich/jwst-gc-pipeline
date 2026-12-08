@@ -876,17 +876,29 @@ ALIGNMENT_CONFIG = (
         # the precedent already in this file.
         consensus_jitter=True,
         visit_key='full', dec_ref_deg=-26.427, warn_on_missing=True,
+        # ONE bulk per visit: F150W2 and F322W2 are simultaneous SW/LW frames
+        # of the same pointing, so they need the same shift.  Each value is the
+        # 2026-07-11 per-filter constant + the consensus table's bulk row +
+        # the m2 tie measured on top of both (5-parameter Gaia refcat, frames
+        # re-reduced 2026-12-06), averaged over the two bands; the two bands'
+        # totals agree to <=1.7 mas in each visit (JWST-GC/data-qa#390, #857):
+        #   o002  F150W2 (-66.92, +12.28)   F322W2 (-65.86, +13.95)
+        #   o003  F150W2 (-2042.68, +425.91) F322W2 (-2041.02, +426.59)
+        # The 07-11 per-filter constants differed by (-547.6, +92.4) mas (o002)
+        # and pulled the bands apart by that much at the m7 cross-filter gate.
         recorded_bulk={
-            ('jw01979002001', 'F150W2'): BulkEntry(104.7, -180.3, onsky_mas=True),
-            ('jw01979002001', 'F322W2'): BulkEntry(-442.9, -87.9, onsky_mas=True),
-            ('jw01979003001', 'F150W2'): BulkEntry(-2189.0, 370.7, onsky_mas=True),
-            ('jw01979003001', 'F322W2'): BulkEntry(-1914.7, 546.9, onsky_mas=True),
+            ('jw01979002001', 'F150W2'): BulkEntry(-66.4, 13.1, onsky_mas=True),
+            ('jw01979002001', 'F322W2'): BulkEntry(-66.4, 13.1, onsky_mas=True),
+            ('jw01979003001', 'F150W2'): BulkEntry(-2041.9, 426.3, onsky_mas=True),
+            ('jw01979003001', 'F322W2'): BulkEntry(-2041.9, 426.3, onsky_mas=True),
         },
         notes=('M4 (o002 + o003="M-4-shift"): halo cluster outside VIRAC2/VVV. '
                'Audit 2026-07-11: fell through to the else and sat ~2" off Gaia. '
-               'Bulk tie = measure_offset histogram of the untied destreak crf vs '
-               'gaia_refcat, per (visit, filter) -- M4 differs SW(F150W2) vs '
-               'LW(F322W2) by ~300-500 mas so it is keyed per filter.'),
+               'Re-measured 2026-12-07 (data-qa#390): one Gaia bulk per visit, '
+               'the same for SW (F150W2) and LW (F322W2); o002 is 68 mas and '
+               'o003 2.09" from the raw frame.  ngc6397 (field 001) shares this '
+               'proposal and has no recorded entry: its bulk is the consensus '
+               'table row alone.'),
     ),
     # ngc6334 -- the Cat's Paw, imaged by TWO proposals over the SAME sky: 6778
     # (3 visits; F090W/F187N/F200W/F277W/F335M/F470N, 450 crf) and 7213 (2 visits;
