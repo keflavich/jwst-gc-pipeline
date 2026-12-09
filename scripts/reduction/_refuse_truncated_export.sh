@@ -34,10 +34,11 @@
 # So the intended value is recoverable and can be compared with what the job
 # actually received.
 #
-# Extraction rule: the text after `NAME=` up to the next `,<UPPER_NAME>=` or the
-# end of the string.  `NAME=` must start the string or follow a comma, so
+# Extraction rule: the text after `NAME=` up to the next `,<NAME>=` (any shell
+# variable name, upper- or lower-case: `,foo=1` and `,Debug=1` end the term too)
+# or the end of the string.  `NAME=` must start the string or follow a comma, so
 # `EACH_SUFFIX=` does not match inside `EACH_SUFFIX_OVERRIDES=`.  A value that
-# itself contains `,UPPER_NAME=` is ambiguous in this encoding and would be
+# itself contains `,<name>=` is ambiguous in this encoding and would be
 # mis-split; none of the guarded variables carries one.
 #
 # Which variables
@@ -52,8 +53,21 @@
 # scripts' `${MODULES:-default}` fills it by design, so intended '' vs actual
 # 'default' is not a truncation.
 #
-# There is no override.  A truncated export is never what was meant, and the fix
-# is a one-line change of the submit command.
+# Inherited SLURM_EXPORT_ENV (the false positive)
+# -----------------------------------------------
+# sbatch sets SLURM_EXPORT_ENV only when the submit passes its OWN --export list.
+# A child submitted from inside a job with no --export, or with a bare
+# --export=ALL, inherits the PARENT's value.  If the parent's list named
+# MODULES=nrca,nrcb,merged and the child was deliberately given MODULES=merged,
+# this helper would refuse a correct child.  Two defenses:
+#   * the repo's submit scripts that can themselves run inside a job
+#     (submit_cataloging_chain.sh, submit_cataloging_perframe.sh,
+#     submit_cataloging_m8.sh, run_field_retie_loop.sh) `unset SLURM_EXPORT_ENV`
+#     before they call sbatch, so their children see only their own list;
+#   * ALLOW_TRUNCATED_EXPORT=1 (exactly `1`) demotes the refusal to a warning for
+#     a case neither covers.  Put the justification in
+#     ALLOW_TRUNCATED_EXPORT_REASON; it is printed beside the warning, and its
+#     absence is printed as "NO REASON GIVEN".
 
 _refuse_truncated_export() {
     local _env="${SLURM_EXPORT_ENV:-}"
@@ -64,9 +78,10 @@ _refuse_truncated_export() {
         # `NAME=` at the start of the string or right after a comma.
         [[ "$_env" =~ (^|,)"$_name"= ]] || continue
         _rest="${_env#*"${BASH_REMATCH[0]}"}"
-        # Cut at the next `,<UPPER_NAME>=` -- the start of the following
-        # --export term.  The leftmost match is the first such boundary.
-        if [[ "$_rest" =~ ,[[:upper:]_][[:upper:][:digit:]_]*= ]]; then
+        # Cut at the next `,<NAME>=` -- the start of the following --export
+        # term, whatever the case of its name.  The leftmost match is the first
+        # such boundary.
+        if [[ "$_rest" =~ ,[[:alpha:]_][[:alnum:]_]*= ]]; then
             _rest="${_rest%%"${BASH_REMATCH[0]}"*}"
         fi
         _intended="$_rest"
@@ -91,8 +106,18 @@ _refuse_truncated_export() {
             printf '%s' "$_fix"
             echo "    sbatch --export=ALL ...    # with no ${_terms} term;"
             echo "                               # or omit the variable to take the script default"
-            echo "Resubmit; this job did no work."
         } >&2
+        if [ "${ALLOW_TRUNCATED_EXPORT:-}" = "1" ]; then
+            {
+                echo "WARNING: ALLOW_TRUNCATED_EXPORT=1 -- continuing anyway on the values above."
+                echo "    reason: ${ALLOW_TRUNCATED_EXPORT_REASON:-NO REASON GIVEN}"
+                echo "    (legitimate only when SLURM_EXPORT_ENV was inherited from a parent"
+                echo "    job rather than written for this one; see _refuse_truncated_export.sh)"
+            } >&2
+            return 0
+        fi
+        echo "Resubmit; this job did no work.  (If SLURM_EXPORT_ENV was inherited from a" >&2
+        echo "parent job, see ALLOW_TRUNCATED_EXPORT in _refuse_truncated_export.sh.)" >&2
         exit 2
     fi
 }

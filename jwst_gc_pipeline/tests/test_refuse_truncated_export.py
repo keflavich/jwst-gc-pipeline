@@ -265,3 +265,117 @@ def test_a_missing_helper_warns_loudly_and_does_not_stop_the_job(tmp_path):
     assert 'REACHED' in r.stdout
     assert '_refuse_truncated_export.sh not found' in r.stderr
     assert 'would NOT be caught' in r.stderr
+
+
+# --------------------------------------------------------------------------
+# review of #1448: lower-case next terms, inherited SLURM_EXPORT_ENV, and a
+# submit by absolute path from outside the repo
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize('next_term', ['foo=1', 'Debug=1', '_x=2'])
+def test_a_lower_or_mixed_case_next_term_ends_the_value(next_term):
+    """``,foo=1`` starts the next --export term exactly as ``,FIELD=004`` does, so
+    an intact MODULES followed by it is not a truncation."""
+    r = _source(_env(SLURM_EXPORT_ENV=f'ALL,PROPOSAL=1182,MODULES=nrca,{next_term}',
+                     MODULES='nrca'))
+    assert r.returncode == 0, r.stderr
+    assert 'PASSED' in r.stdout
+
+
+def test_a_real_truncation_before_a_lower_case_term_is_still_refused():
+    r = _source(_env(SLURM_EXPORT_ENV='ALL,MODULES=nrca,nrcb,merged,foo=1',
+                     MODULES='nrca'))
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert "'nrca,nrcb,merged'" in r.stderr
+
+
+def test_allow_truncated_export_demotes_the_refusal_and_prints_the_reason():
+    """The escape hatch for a SLURM_EXPORT_ENV inherited from a parent job."""
+    r = _source(_env(SLURM_EXPORT_ENV=EXPORT_1182, MODULES='merged',
+                     ALLOW_TRUNCATED_EXPORT='1',
+                     ALLOW_TRUNCATED_EXPORT_REASON='child of an m8 driver job'))
+    assert r.returncode == 0, r.stderr
+    assert 'PASSED' in r.stdout
+    assert 'REFUSING' in r.stderr          # the finding is still printed
+    assert 'ALLOW_TRUNCATED_EXPORT=1' in r.stderr
+    assert 'child of an m8 driver job' in r.stderr
+
+
+def test_allow_truncated_export_without_a_reason_says_so():
+    r = _source(_env(SLURM_EXPORT_ENV=EXPORT_1182, MODULES='nrca',
+                     ALLOW_TRUNCATED_EXPORT='1'))
+    assert r.returncode == 0, r.stderr
+    assert 'NO REASON GIVEN' in r.stderr
+
+
+@pytest.mark.parametrize('value', ['yes', 'true', '0', ''])
+def test_allow_truncated_export_must_be_exactly_one(value):
+    r = _source(_env(SLURM_EXPORT_ENV=EXPORT_1182, MODULES='nrca',
+                     ALLOW_TRUNCATED_EXPORT=value))
+    assert r.returncode == 2, (r.stdout, r.stderr)
+
+
+#: submit scripts that may themselves run inside a SLURM job and call sbatch
+IN_JOB_SUBMITTERS = [
+    'submit_cataloging_chain.sh',
+    'submit_cataloging_perframe.sh',
+    'submit_cataloging_m8.sh',
+    'run_field_retie_loop.sh',
+]
+
+
+@pytest.mark.parametrize('name', IN_JOB_SUBMITTERS)
+def test_an_in_job_submitter_clears_the_parent_export_before_any_sbatch(name):
+    """A child submitted with no --export (or a bare --export=ALL) inherits the
+    parent's SLURM_EXPORT_ENV; the helper would judge the child against it."""
+    lines = _text(name).split('\n')
+    unset_at = [i for i, ln in enumerate(lines) if ln.strip() == 'unset SLURM_EXPORT_ENV']
+    assert unset_at, f'{name} does not unset SLURM_EXPORT_ENV'
+    sbatch_at = [i for i, ln in enumerate(lines)
+                 if re.search(r'(^|[\s=(])sbatch\s', ln) and not ln.lstrip().startswith('#')]
+    assert sbatch_at, f'{name}: no sbatch call found (test premise)'
+    assert min(unset_at) < min(sbatch_at), (
+        f'{name}: SLURM_EXPORT_ENV is cleared only after the first sbatch call')
+
+
+def test_the_block_finds_the_helper_from_the_submitted_command_path(tmp_path):
+    """Submitted by absolute path from outside the repo, PIPE_ROOT and
+    GC_SCRIPTS_DIR unset: only scontrol's Command= names the real location."""
+    spool = tmp_path / 'spool'
+    spool.mkdir()
+    script = spool / 'slurm_script'
+    script.write_text('#!/bin/bash\n' + _locator_block('submit_reduction.sbatch')
+                      + '\necho REACHED\n')
+    fakebin = tmp_path / 'bin'
+    fakebin.mkdir()
+    (fakebin / 'scontrol').write_text(
+        '#!/bin/bash\n'
+        'echo "JobId=$3 JobName=x"\n'
+        f'echo "   Command={os.path.join(SCRIPTS, "submit_reduction.sbatch")}"\n'
+        'echo "   WorkDir=/orange/adamginsburg/jwst"\n')
+    (fakebin / 'scontrol').chmod(0o755)
+    env = _env(SLURM_JOB_ID='12345', SLURM_EXPORT_ENV=EXPORT_1182, MODULES='nrca')
+    env['PATH'] = f'{fakebin}:{env["PATH"]}'
+    r = subprocess.run(['bash', str(script)], capture_output=True, text=True,
+                       cwd=str(tmp_path), env=env, timeout=60)
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert 'REFUSING' in r.stderr
+    assert 'REACHED' not in r.stdout
+
+
+def test_a_failing_scontrol_does_not_stop_the_block_under_set_e(tmp_path):
+    spool = tmp_path / 'spool'
+    spool.mkdir()
+    script = spool / 'slurm_script'
+    script.write_text('#!/bin/bash\nset -euo pipefail\n'
+                      + _locator_block('submit_reduction.sbatch') + '\necho REACHED\n')
+    fakebin = tmp_path / 'bin'
+    fakebin.mkdir()
+    (fakebin / 'scontrol').write_text('#!/bin/bash\nexit 1\n')
+    (fakebin / 'scontrol').chmod(0o755)
+    env = _env(SLURM_JOB_ID='12345', MODULES='nrca')
+    env['PATH'] = f'{fakebin}:{env["PATH"]}'
+    r = subprocess.run(['bash', str(script)], capture_output=True, text=True,
+                       cwd=str(tmp_path), env=env, timeout=60)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert 'REACHED' in r.stdout
