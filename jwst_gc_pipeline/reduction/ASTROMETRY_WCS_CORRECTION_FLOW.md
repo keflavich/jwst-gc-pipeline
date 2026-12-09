@@ -664,13 +664,14 @@ the 10678 dithers by about 6 mas relative to each other.) Idempotent via
 
 **Filter scale (`scale_ppm`, card `ORNTSCL`).** One CRDS distortion file serves
 every MIRI filter, and F1000W and longer come out about 0.05% too large against
-F560W: -558 +- 7 ppm in F1000W (3571), -489 +- 11 in F1130W (1266), up to about
+F560W: -558 +- 7 ppm in F1000W (3571), -489 +- 11 in F1130W (1266),
+-554 +- 8 in F1280W and about -480 +- 10 in F1500W (both 3571), up to about
 30 mas at the detector edges. F770W is +20 ppm and gets nothing. The scale is
 applied in the same write, to `detector -> v2v3` about the center of the full
 array, where F1000W and F560W agree to about 3 mas. Table rows measured on that
 filter before have absorbed part of the error, so **run m2 again for a filter
-that gains a scale**. F1280W and F1500W have no
-value yet: too few stars.
+that gains a scale**. F1280W and F1500W also sit about 11 and 20 mas from F560W
+at the array center; the offsets table takes that up.
 
 **Policy.**
 - Rows are per program (no all-MIRI wildcard row yet). A program without a
