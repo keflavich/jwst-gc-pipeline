@@ -4645,7 +4645,7 @@ def _prepare_frame_for_photometry(options, filtername, module, field, basepath,
         # 15.7% of the mask on both NIRCam and MIRI.  See
         # scripts/analysis/truly_lost_saturation_census.py.
         dqarr = _L.correct_dq_first_group_saturation(dqarr, filename, instrument)
-        # MIRI_USABLE_SLOPE_DQ=1 (default off): SATURATED only where the ramp has
+        # MIRI_USABLE_SLOPE_DQ (default on): SATURATED only where the ramp has
         # no usable slope.  It reaches the fit mask and the near-sat veto too,
         # because both read `dqarr` below.
         dqarr = miri_saturation_dq.keep_usable_slopes(dqarr, filename, instrument)

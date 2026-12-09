@@ -7,8 +7,8 @@ more good groups and a valid rate.  Cataloging drops every ``SATURATED`` pixel,
 and the saturated-star fit masks them, so the stars on them are either missing
 or measured from their wings only.
 
-With ``MIRI_USABLE_SLOPE_DQ=1`` (default off, MIRI only) the sibling
-``_ramp.fits`` GROUPDQ decides, in memory, for every ``SATURATED`` pixel:
+For MIRI the sibling ``_ramp.fits`` GROUPDQ therefore decides, in memory, for
+every ``SATURATED`` pixel:
 
 * a usable slope: the ``SATURATED`` bit is cleared;
 * no usable slope: ``SATURATED`` stays and ``DO_NOT_USE`` is added.  This covers
@@ -21,13 +21,22 @@ for pixels with two or three pairs.
 An integration with good groups but no such pair spoils the pixel, because its
 single-group rate is averaged into the result.
 
+``MIRI_USABLE_SLOPE_DQ`` controls this:
+
+* ``auto`` (default): on.  A frame without a ``_ramp.fits``, or a cutout whose
+  shape differs from its ramp, keeps its DQ as is, with a warning.
+* ``1``: on, and such a frame is an error.
+* ``0``: off.
+
 ``MIRI_FIRSTGROUP_SAT_DQ`` is the older switch for the same problem.  It keeps
 ``SATURATED`` only where group 0 saturates.  Group 0 is ``DO_NOT_USE`` in most
 MIRI ramps (it stays usable where group 1 or 2 saturates), so that test also
 clears the bit on pixels with one usable group or none, and the saturated-star
-finder then misses those cores.  Setting both switches is an error.
+finder then misses those cores.  It replaces the default when it is set; setting
+both switches to 1 is an error.
 """
 import os
+import warnings
 import zlib
 
 import numpy as np
@@ -42,13 +51,38 @@ DO_NOT_USE = dqflags.pixel['DO_NOT_USE']
 JUMP_DET = dqflags.pixel['JUMP_DET']
 
 
+class MIRIUsableSlopeWarning(UserWarning):
+    """A MIRI frame kept its any-group SATURATED flags."""
+
+
+def mode():
+    """``'auto'`` (default), ``'1'`` or ``'0'``."""
+    raw = os.environ.get(ENV, '').strip().lower() or 'auto'
+    if raw not in ('auto', '0', '1'):
+        raise ValueError(f"{ENV}={raw!r}: expected 'auto' (default), '1' or '0'")
+    return raw
+
+
 def enabled(instrument):
-    """True when the switch is on and ``instrument`` is MIRI."""
-    if 'MIRI' not in str(instrument).upper() or not int(os.environ.get(ENV, 0)):
+    """True when ``instrument`` is MIRI and the switch is not off."""
+    if 'MIRI' not in str(instrument).upper() or mode() == '0':
         return False
     if int(os.environ.get(OLD_ENV, 0)):
-        raise ValueError(f"{ENV} and {OLD_ENV} are both set; unset {OLD_ENV}")
+        if mode() == '1':
+            raise ValueError(f"{ENV} and {OLD_ENV} are both set; unset {OLD_ENV}")
+        _say_once(f"{OLD_ENV}=1 replaces the default {ENV}=auto: SATURATED "
+                  f"is kept only where group 0 saturates")
+        return False
     return True
+
+
+_SAID = set()
+
+
+def _say_once(msg):
+    if msg not in _SAID:
+        _SAID.add(msg)
+        print(f"NOTE: {msg}", flush=True)
 
 
 def usable_slope_mask(groupdq):
@@ -61,12 +95,22 @@ def usable_slope_mask(groupdq):
 
 
 def _load_usable_slope_mask(filename):
+    """The frame's usable-slope mask, or None when it has no ``_ramp.fits``."""
     from jwst_gc_pipeline.reduction.saturated_star_finding import _find_ramp_for
     ramp = _find_ramp_for(filename)
     if ramp is None:
-        raise FileNotFoundError(
-            f"{ENV}=1 needs the _ramp.fits of {filename}, and there is none")
+        return None
     return usable_slope_mask(fits.getdata(ramp, extname='GROUPDQ'))
+
+
+def _cannot_apply(filename, why, error):
+    """Raise ``error`` when the switch is ``1``, warn when it is ``auto``."""
+    msg = f"{ENV}={mode()}: {os.path.basename(str(filename))}: {why}"
+    if mode() == '1':
+        raise error(msg)
+    msg += "; its SATURATED flags are used as they are"
+    print(f"WARNING: {msg}", flush=True)
+    warnings.warn(msg, MIRIUsableSlopeWarning, stacklevel=3)
 
 
 def keep_usable_slopes(dq, filename, instrument):
@@ -78,9 +122,13 @@ def keep_usable_slopes(dq, filename, instrument):
     if dq is None or not enabled(instrument):
         return dq
     usable = _load_usable_slope_mask(filename)
+    if usable is None:
+        _cannot_apply(filename, "no sibling _ramp.fits", FileNotFoundError)
+        return dq
     if usable.shape != dq.shape:
-        raise ValueError(f"{ENV}: DQ shape {dq.shape} of {filename} differs from "
-                         f"its ramp, {usable.shape}; cutouts are not supported")
+        _cannot_apply(filename, f"DQ shape {dq.shape} differs from its ramp, "
+                      f"{usable.shape}; cutouts are not supported", ValueError)
+        return dq
     sat = (dq & SATURATED) != 0
     out = dq.copy()
     out[sat & usable] &= ~np.array(SATURATED, dtype=dq.dtype)
@@ -97,9 +145,15 @@ def signature(filename):
     The checksum makes a Detector1 rerun that changes GROUPDQ refit the star
     catalogs cached for the frame.
     """
-    if not int(os.environ.get(ENV, 0)):
+    if mode() == '0':
         return ''
-    if not enabled(fits.getheader(filename).get('INSTRUME', '')):
+    try:
+        instrument = fits.getheader(filename).get('INSTRUME', '')
+    except OSError:
+        return ''
+    if not enabled(instrument):
         return ''
     mask = _load_usable_slope_mask(filename)
+    if mask is None:
+        return ''
     return f"us{zlib.crc32(np.packbits(mask).tobytes()):08x}"
