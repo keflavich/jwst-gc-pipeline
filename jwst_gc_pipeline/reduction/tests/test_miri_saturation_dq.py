@@ -82,15 +82,26 @@ def test_other_flags_survive(frame):
     assert out[0, 0] == DNU
 
 
-@pytest.mark.parametrize('env, instrument', [('0', 'MIRI'), (None, 'MIRI'),
-                                             ('1', 'NIRCAM')])
-def test_off_by_default_and_miri_only(frame, monkeypatch, env, instrument):
+def test_on_by_default(frame, monkeypatch):
     crf, dq, _ = frame
-    if env is None:
-        monkeypatch.delenv(msd.ENV)
-    else:
-        monkeypatch.setenv(msd.ENV, env)
+    explicit = msd.keep_usable_slopes(dq, crf, 'MIRI')
+    monkeypatch.delenv(msd.ENV)
+    assert (msd.keep_usable_slopes(dq, crf, 'MIRI') == explicit).all()
+    assert (explicit != dq).any()
+
+
+@pytest.mark.parametrize('env, instrument', [('0', 'MIRI'), ('1', 'NIRCAM'),
+                                             ('auto', 'NIRCAM')])
+def test_off_switch_and_miri_only(frame, monkeypatch, env, instrument):
+    crf, dq, _ = frame
+    monkeypatch.setenv(msd.ENV, env)
     assert msd.keep_usable_slopes(dq, crf, instrument) is dq
+
+
+def test_unknown_value_raises(monkeypatch):
+    monkeypatch.setenv(msd.ENV, 'yes')
+    with pytest.raises(ValueError, match='expected'):
+        msd.mode()
 
 
 def test_missing_ramp_both_switches_and_cutouts_raise(frame, monkeypatch):
@@ -106,6 +117,26 @@ def test_missing_ramp_both_switches_and_cutouts_raise(frame, monkeypatch):
         msd.keep_usable_slopes(dq, crf, 'MIRI')
 
 
+def test_default_warns_where_it_cannot_apply(frame, monkeypatch):
+    crf, dq, ramp = frame
+    monkeypatch.delenv(msd.ENV)
+    cut = dq[:, :3]
+    with pytest.warns(msd.MIRIUsableSlopeWarning, match='cutouts'):
+        assert msd.keep_usable_slopes(cut, crf, 'MIRI') is cut
+    ramp.unlink()
+    with pytest.warns(msd.MIRIUsableSlopeWarning, match='no sibling _ramp'):
+        assert msd.keep_usable_slopes(dq, crf, 'MIRI') is dq
+    assert msd.signature(crf) == ''
+
+
+def test_older_switch_replaces_the_default(frame, monkeypatch):
+    crf, dq, _ = frame
+    monkeypatch.delenv(msd.ENV)
+    monkeypatch.setenv(msd.OLD_ENV, '1')
+    assert msd.keep_usable_slopes(dq, crf, 'MIRI') is dq
+    assert msd.signature(crf) == ''
+
+
 def test_cache_key_follows_the_switch_and_the_ramp(frame, monkeypatch):
     crf, _, ramp = frame
     on = satstar_fit_switch_signature(crf)
@@ -113,7 +144,7 @@ def test_cache_key_follows_the_switch_and_the_ramp(frame, monkeypatch):
     with fits.open(ramp, mode='update') as h:
         h['GROUPDQ'].data[0, 2, 0, 0] |= SAT
     assert satstar_fit_switch_signature(crf) != on
-    monkeypatch.delenv(msd.ENV)
+    monkeypatch.setenv(msd.ENV, '0')
     assert msd.signature(crf) == ''
     assert 'us' not in satstar_fit_switch_signature(crf)
 

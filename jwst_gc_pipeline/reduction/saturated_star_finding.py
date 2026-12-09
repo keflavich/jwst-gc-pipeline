@@ -7205,7 +7205,7 @@ def remove_saturated_stars(filename, save_suffix='_unsatstar', overwrite=True,
         _instr = fh[0].header.get('INSTRUME', '')
         fh['DQ'].data = correct_dq_first_group_saturation(
             fh['DQ'].data, filename, _instr)
-        # MIRI_USABLE_SLOPE_DQ=1: SATURATED only where the ramp has no usable
+        # MIRI_USABLE_SLOPE_DQ (default on): SATURATED only where the ramp has no usable
         # slope, so recovered stars go to the normal fit.
         from jwst_gc_pipeline.reduction import miri_saturation_dq
         fh['DQ'].data = miri_saturation_dq.keep_usable_slopes(
