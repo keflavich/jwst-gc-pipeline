@@ -53,12 +53,14 @@ def test_shipped_table_parses_and_holds_the_measured_programs():
     assert got['1266']['correction_arcsec'] == 52.0 and got['1266']['carries_roll'] == 'no'
     assert got['3571']['correction_arcsec'] == 60.9 and got['3571']['carries_roll'] == 'no'
     assert all(r['scale_ppm'] == 0.0 for r in got.values())
-    # the two filters with a measured scale keep their program's rotation
-    for prog, filt, arcsec, ppm in (('3571', 'F1000W', 60.9, -558.0), ('1266', 'F1130W', 52.0, -489.0)):
+    # the filters with a measured scale keep their program's rotation
+    for prog, filt, arcsec, ppm in (('3571', 'F1000W', 60.9, -558.0), ('3571', 'F1280W', 60.9, -554.0),
+                                    ('3571', 'F1500W', 60.9, -480.0), ('1266', 'F1130W', 52.0, -489.0)):
         row = moc.resolve_orientation_row(prog, '005', '001', filt)
         assert (row['correction_arcsec'], row['scale_ppm']) == (arcsec, ppm)
         assert row['distortion_ref'] == DIST and row['carries_roll'] == 'no'
-    assert moc.resolve_orientation_row('3571', '005', '001', 'F1280W')['scale_ppm'] == 0.0
+    # a filter whose scale was not measured in that program gets none
+    assert moc.resolve_orientation_row('1266', '004', '001', 'F1280W')['scale_ppm'] == 0.0
     # no all-MIRI wildcard row: a program not measured gets nothing
     assert moc.resolve_orientation_row('2221', '002', '001', 'F2550W') is None
     assert moc.resolve_orientation_row(None, '002') is None
