@@ -129,12 +129,28 @@ def test_default_warns_where_it_cannot_apply(frame, monkeypatch):
     assert msd.signature(crf) == ''
 
 
-def test_older_switch_replaces_the_default(frame, monkeypatch):
+def test_older_switch_replaces_the_default(frame, monkeypatch, capsys):
     crf, dq, _ = frame
     monkeypatch.delenv(msd.ENV)
     monkeypatch.setenv(msd.OLD_ENV, '1')
+    monkeypatch.setattr(msd, '_SAID', set())
     assert msd.keep_usable_slopes(dq, crf, 'MIRI') is dq
     assert msd.signature(crf) == ''
+    assert capsys.readouterr().out.count(f'{msd.OLD_ENV}=1 replaces') == 1
+
+
+def test_ramp_found_when_the_activity_id_has_a_letter(tmp_path):
+    """w51/ngc6334 MIRI names like ..._0210d_... have their ramps found; a
+    NIRCam name keeps the digits-only pattern (its own issue)."""
+    from jwst_gc_pipeline.reduction.saturated_star_finding import _find_ramp_for
+    pipe = tmp_path / 'pipeline'
+    pipe.mkdir()
+    for stem in ('jw06151002001_0210d_00001_mirimage', 'jw01234001001_0210d_00001_nrca1'):
+        (pipe / f'{stem}_ramp.fits').touch()
+    miri = pipe / 'jw06151002001_0210d_00001_mirimage_o002_crf.fits'
+    assert _find_ramp_for(str(miri)) == str(pipe / 'jw06151002001_0210d_00001_mirimage_ramp.fits')
+    assert _find_ramp_for(str(tmp_path / 'jw06151002001_0210d_00001_mirimage_o002_crf.fits')) is not None
+    assert _find_ramp_for(str(pipe / 'jw01234001001_0210d_00001_nrca1_o001_crf.fits')) is None
 
 
 def test_cache_key_follows_the_switch_and_the_ramp(frame, monkeypatch):

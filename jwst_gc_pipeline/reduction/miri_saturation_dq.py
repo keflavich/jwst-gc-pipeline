@@ -70,8 +70,19 @@ def enabled(instrument):
     if int(os.environ.get(OLD_ENV, 0)):
         if mode() == '1':
             raise ValueError(f"{ENV} and {OLD_ENV} are both set; unset {OLD_ENV}")
+        _say_once(f"{OLD_ENV}=1 replaces the default {ENV}=auto: SATURATED "
+                  f"is kept only where group 0 saturates")
         return False
     return True
+
+
+_SAID = set()
+
+
+def _say_once(msg):
+    if msg not in _SAID:
+        _SAID.add(msg)
+        print(f"NOTE: {msg}", flush=True)
 
 
 def usable_slope_mask(groupdq):

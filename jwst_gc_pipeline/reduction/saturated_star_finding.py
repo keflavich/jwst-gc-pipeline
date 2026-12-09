@@ -6766,7 +6766,15 @@ def _find_ramp_for(filename):
     """Return the path to the sibling ``_ramp.fits`` for a cal/crf ``filename``,
     or None.  Shared by the ZEROFRAME loader and the first-group saturation map."""
     base = os.path.basename(filename)
-    m = re.match(r'(jw\d+_\d+_\d+_[a-z0-9]+)', base)
+    # The second field is the activity id, which can carry a letter
+    # ('jw06151002001_0210d_00001_mirimage'): w51 and ngc6334 have 115 such MIRI
+    # frames, and the digits-only pattern missed all their ramps.  NIRCam keeps
+    # the digits-only pattern for now: widening it changes the ZEROFRAME and
+    # first-group results of the NIRCam frames it currently misses.
+    if '_mirimage' in base:
+        m = re.match(r'(jw\d+_[0-9a-z]+_\d+_mirimage)', base)
+    else:
+        m = re.match(r'(jw\d+_\d+_\d+_[a-z0-9]+)', base)
     if not m:
         return None
     stem = m.group(1)
