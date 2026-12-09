@@ -2269,6 +2269,86 @@ def check_merged_mosaic_generation(items, max_lag_days=MERGED_GENERATION_LAG_DAY
     return complaints
 
 
+# ---- destreak-generation check (mixed sky conventions inside one mosaic) ----------
+# `destreak.destreak` has two sky conventions: frames written before PR #465 have the
+# sky subtracted to ~0 and carry no `DESTRKMD`; frames written after keep it
+# (`DESTRKMD` = 'insitu' / 'submap').  Both are named `*_destreak.fits`, and a mosaic
+# drizzled from a mix of them has a step at the boundary between the two sets.
+#
+# Brick 1182 o004 (merged mosaics written 2026-09-01): NRCA members `DESTRKMD='insitu'`,
+# NRCB members none, so the two halves of every mosaic differed by several MJy/sr --
+# median left vs right half F200W 5.97 vs 2.13, F444W 15.25 vs 4.15.  No astrometric
+# gate looks at that, and `check_generation_span` reads one number per MOSAIC (DATE,
+# CRDS_CTX), so a mosaic whose own inputs disagree passes it.  It was built outside the
+# pipeline (an ad-hoc redrizzle), so the in-pipeline guard
+# (`reduction.destreak_generation.assert_single_destreak_generation`) never saw it;
+# this reads the same keyword off the members the staged mosaic says it was built from.
+#
+# The mosaic's own `HDRTAB` is the record of what `resample` consumed (one row per
+# input, `FILENAME`); the members are resolved in the mosaic's own directory.
+def check_destreak_generation(items, verbose=True):
+    """Refuse staged NIRCam science mosaics built from mixed destreak generations.
+
+    Returns a list of complaint strings; empty means every checked mosaic's members
+    come from one generation.  A complaint is BLOCKING -- ``main`` refuses on any --
+    and there is deliberately no override here: the in-pipeline guard has one
+    (``ALLOW_MIXED_DESTREAK_GENERATIONS``) for a justified diagnostic run, and a
+    mosaic made that way is not a release product.
+
+    Not complaints, but printed when ``verbose``: a mosaic that is not NIRCam
+    (MIRI/NIRISS do not go through destreak) or carries no readable ``HDRTAB`` is
+    skipped with a note, and HDRTAB members that are not on disk beside the mosaic
+    (or not readable) are reported as UNVERIFIED with a count -- the check says
+    nothing about them, so it does not pass or fail them.
+    """
+    from jwst_gc_pipeline.reduction.destreak_generation import (
+        census_destreak_generations)
+
+    complaints = []
+    for it in items:
+        if it.get("category") != "image" or it.get("kind") != "science":
+            continue
+        tag = (f"{it.get('filter') or '?'}"
+               f"{('/' + it['observation']) if it.get('observation') else ''}")
+        instrument = str(it.get("instrument") or _instrument_of(it)).lower()
+        if instrument != "nircam":
+            if verbose:
+                print(f"  {tag}: destreak generation NOT CHECKED "
+                      f"({instrument or 'unknown'}, not NIRCam)")
+            continue
+        mosaic = Path(it["src"])
+        names = exposure_bundle.hdrtab_inputs(mosaic)
+        if not names:
+            if verbose:
+                print(f"  {tag}: destreak generation NOT CHECKED (no readable HDRTAB "
+                      f"in {mosaic.name})")
+            continue
+        members = [mosaic.parent / Path(name).name for name in names]
+        on_disk = [m for m in members if m.is_file()]
+        census = census_destreak_generations(on_disk)
+        # on disk but unreadable counts as unverified too
+        n_unverified = (len(members) - len(on_disk)) + len(census.unreadable)
+        if verbose:
+            gens = census.summary() or "no readable member"
+            print(f"  {tag}: {census.n_read} of {len(members)} HDRTAB member(s) read; "
+                  f"{gens}")
+            if n_unverified:
+                missing = [m for m in members if not m.is_file()]
+                first = (missing[0] if missing else Path(census.unreadable[0][0])).name
+                print(f"  WARNING {tag}: could NOT verify {n_unverified} of "
+                      f"{len(members)} HDRTAB member(s) (missing or unreadable "
+                      f"beside {mosaic.name}, e.g. {first}); the check says nothing "
+                      f"about them")
+        if census.is_mixed:
+            examples = "; ".join(
+                f"{gen} e.g. {', '.join(names_)}"
+                for gen, names_ in census.examples().items())
+            complaints.append(
+                f"{tag} ({mosaic.name}) mixes destreak generations -- "
+                f"{census.summary()} [{examples}]")
+    return complaints
+
+
 def sha256sum(path, chunk=1 << 20):
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
@@ -4499,6 +4579,25 @@ def main(argv=None):
                   f"anyway.", file=sys.stderr)
             return 2
         print("  (report only; pass --refuse-mixed-generations to make this a refusal)")
+
+    # ---- DESTREAK-GENERATION GATE (BLOCKING) -------------------------------------------
+    # A NIRCam mosaic whose members mix destreak generations has a sky-level step at
+    # the boundary between them (brick 1182 o004: several MJy/sr between the module
+    # halves).  Unlike the two reports above this is not gated behind
+    # --refuse-mixed-generations: the mosaic is wrong, not merely stale.
+    print("DESTREAK GENERATION CHECK (members each staged NIRCam mosaic was drizzled from):")
+    destreak_complaints = check_destreak_generation(items)
+    if destreak_complaints:
+        for complaint in destreak_complaints:
+            print(f"  MIXED DESTREAK GENERATIONS: {complaint}")
+        print(f"\nREFUSING TO STAGE '{args.field}': {len(destreak_complaints)} staged "
+              f"NIRCam mosaic(s) were drizzled from detector frames of more than one "
+              f"destreak generation (see above), so the mosaic has a sky-level step "
+              f"between them. Regenerate every module of the band from _cal "
+              f"(destreak overwrites) and re-drizzle; check the regen job was not "
+              f"submitted with a comma list inside --export (MODULES=nrca,nrcb "
+              f"arrives as MODULES=nrca).", file=sys.stderr)
+        return 2
 
     if not args.stage:
         print("Dry run. Re-run with --stage to build the release tree.")

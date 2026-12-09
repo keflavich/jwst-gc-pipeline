@@ -50,6 +50,7 @@ from jwst.tweakreg.utils import adjust_wcs
 from jwst.datamodels import ImageModel
 
 from jwst_gc_pipeline.reduction.destreak import destreak
+from jwst_gc_pipeline.reduction.destreak_generation import assert_single_destreak_generation
 from jwst_gc_pipeline.reduction import g1only_dq
 from jwst_gc_pipeline.reduction.mast_obs_scope import observation_scope_mask
 
@@ -1323,6 +1324,14 @@ def main(filtername, module, Observations=None, regionname='brick', do_destreak=
         # a skymatch run leaves photometry unchanged and makes the mosaic and the
         # frames carry different backgrounds.  See the warning at the crf-naming
         # block below.
+        # Refuse members from two destreak generations (pre-#465 'legacy' frames
+        # have the sky subtracted to ~0, insitu/submap keep it).  Checked on the
+        # files Image3 will read -- the post-destreak names now in asn_data,
+        # the same dict just dumped to asn_file_each -- so it cannot disagree
+        # with the pass about which frames those are.
+        assert_single_destreak_generation(
+            _member_paths(asn_data, output_dir), label=module)
+
         # The outlier_detection policy (#161) and the reasoning behind it live
         # in image3_steps_for(); the merged pass below calls the same helper,
         # so the two passes cannot drift apart again.  auto (None) resolves
@@ -1462,6 +1471,13 @@ def main(filtername, module, Observations=None, regionname='brick', do_destreak=
         # tweakreg_parameters carries skip=True on every NIRCam path.
         print("Running Image3Pipeline on the merged association "
               "(tweakreg configured but skipped; the tie is already baked in)")
+        # Both modules' frames meet here, which is where a module left a
+        # generation behind (a truncated MODULES=nrca,nrcb list; brick 1182 o004,
+        # 2026-09-01) becomes a step across the mosaic.  Same check as the
+        # module passes, on the members asn_file_merged names.
+        assert_single_destreak_generation(
+            _member_paths(asn_data, output_dir), label='merged')
+
         # Same outlier_detection policy as the nrca/nrcb passes (#161).  Until
         # 2026-09 this call hand-rolled steps={'tweakreg': ...}, so the merged
         # mosaic ran outlier_detection at pipeline defaults on every field while

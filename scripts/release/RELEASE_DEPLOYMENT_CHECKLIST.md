@@ -238,6 +238,15 @@ a plain dry run (no `--stage` needed).
   separately (they are reduced in separate batches). v1.1's sickle set trips both
   legs: F210M 2026-04-19 / `jwst_1535.pmap` against four bands 2026-06-27 /
   `jwst_1537.pmap`.
+- **One destreak generation per mosaic (BLOCKING).** `check_destreak_generation` reads
+  each staged NIRCam science mosaic's `HDRTAB` `FILENAME` column, resolves those
+  members beside the mosaic, and classifies each by its primary-header `DESTRKMD`
+  (`submap` / `insitu` / absent = `legacy`, pre-#465). More than one generation in one
+  mosaic REFUSES (rc 2) and is **not** gated behind `--refuse-mixed-generations`; no
+  override. Members missing on disk are reported as unverified (count), not refused;
+  MIRI/NIRISS mosaics and mosaics with no `HDRTAB` are skipped with a note. Brick 1182
+  o004 (2026-09-01): NRCA `insitu`, NRCB `legacy`, left/right half median F200W 5.97 vs
+  2.13 MJy/sr, F444W 15.25 vs 4.15.
 
 ## 4. Catalog provenance
 - Release uses the current complete vetted products
