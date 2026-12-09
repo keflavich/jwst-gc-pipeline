@@ -338,20 +338,21 @@ def test_an_in_job_submitter_clears_the_parent_export_before_any_sbatch(name):
         f'{name}: SLURM_EXPORT_ENV is cleared only after the first sbatch call')
 
 
-def test_the_block_finds_the_helper_from_the_submitted_command_path(tmp_path):
+@pytest.mark.parametrize('name', GUARDED_SUBMITTERS)
+def test_the_block_finds_the_helper_from_the_submitted_command_path(tmp_path, name):
     """Submitted by absolute path from outside the repo, PIPE_ROOT and
     GC_SCRIPTS_DIR unset: only scontrol's Command= names the real location."""
     spool = tmp_path / 'spool'
     spool.mkdir()
     script = spool / 'slurm_script'
-    script.write_text('#!/bin/bash\n' + _locator_block('submit_reduction.sbatch')
+    script.write_text('#!/bin/bash\n' + _locator_block(name)
                       + '\necho REACHED\n')
     fakebin = tmp_path / 'bin'
     fakebin.mkdir()
     (fakebin / 'scontrol').write_text(
         '#!/bin/bash\n'
         'echo "JobId=$3 JobName=x"\n'
-        f'echo "   Command={os.path.join(SCRIPTS, "submit_reduction.sbatch")}"\n'
+        f'echo "   Command={os.path.join(SCRIPTS, name)}"\n'
         'echo "   WorkDir=/orange/adamginsburg/jwst"\n')
     (fakebin / 'scontrol').chmod(0o755)
     env = _env(SLURM_JOB_ID='12345', SLURM_EXPORT_ENV=EXPORT_1182, MODULES='nrca')
@@ -363,12 +364,13 @@ def test_the_block_finds_the_helper_from_the_submitted_command_path(tmp_path):
     assert 'REACHED' not in r.stdout
 
 
-def test_a_failing_scontrol_does_not_stop_the_block_under_set_e(tmp_path):
+@pytest.mark.parametrize('name', GUARDED_SUBMITTERS)
+def test_a_failing_scontrol_does_not_stop_the_block_under_set_e(tmp_path, name):
     spool = tmp_path / 'spool'
     spool.mkdir()
     script = spool / 'slurm_script'
     script.write_text('#!/bin/bash\nset -euo pipefail\n'
-                      + _locator_block('submit_reduction.sbatch') + '\necho REACHED\n')
+                      + _locator_block(name) + '\necho REACHED\n')
     fakebin = tmp_path / 'bin'
     fakebin.mkdir()
     (fakebin / 'scontrol').write_text('#!/bin/bash\nexit 1\n')
@@ -379,3 +381,12 @@ def test_a_failing_scontrol_does_not_stop_the_block_under_set_e(tmp_path):
                        cwd=str(tmp_path), env=env, timeout=60)
     assert r.returncode == 0, (r.stdout, r.stderr)
     assert 'REACHED' in r.stdout
+
+
+def test_the_seven_locator_blocks_are_identical():
+    """The behavioural tests above run each block, but a block edited in one
+    submitter only would drift silently; keep them byte-identical."""
+    blocks = {name: _locator_block(name) for name in GUARDED_SUBMITTERS}
+    ref = blocks['submit_reduction.sbatch']
+    differ = [name for name, b in blocks.items() if b != ref]
+    assert not differ, f'locator block differs from submit_reduction.sbatch in: {differ}'
