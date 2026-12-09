@@ -52,6 +52,7 @@ from jwst.tweakreg.utils import adjust_wcs
 from jwst.datamodels import ImageModel
 
 from jwst_gc_pipeline.reduction.align_to_catalogs import merge_a_plus_b
+from jwst_gc_pipeline.reduction.miri_false_jump import JUMP_POST_HOOK
 
 import crds
 import jwst
@@ -543,7 +544,10 @@ def main(filtername, Observations=None, regionname='brick',
                 print(f"DETECTOR PIPELINE on {cal_name}")
                 print("Detector1Pipeline step")
                 # from Hosek: expand_large_events -> false; turn off "snowball" detection
+                # The post-hook undoes JUMP flags that leave a bright star's center
+                # with one usable group; see miri_false_jump.py.
                 detector1_steps = {'ramp_fit': {'suppress_one_group': False},
+                                   'jump': {'post_hooks': [JUMP_POST_HOOK]},
                                    'refpix': {'use_side_ref_pixels': True}}
                 if marshall_tuning:
                     detector1_steps.update({'saturation': {'skip': True, 'n_pix_grow_sat': 0},
