@@ -351,6 +351,170 @@ def test_a_joint_token_crossfilter_record_uses_either_observations_m2(
     assert gate.main(['--field', 'fld']) == 3
 
 
+def _crossfilter(tmp_path, name, passed, date, anchor, filters, failures=()):
+    """An m7 cross-filter record that names the filters it compared, the way
+    ``cataloging._run_crossfilter_astrom_checkpoint`` writes it."""
+    p = _dated(tmp_path, name, passed, date, failures=failures)
+    rec = json.loads(p.read_text())
+    rec['anchor_filter'] = anchor
+    rec['filters'] = [{'filtername': f} for f in filters]
+    p.write_text(json.dumps(rec))
+    return p
+
+
+def test_another_INSTRUMENTS_m2_does_not_supersede_a_crossfilter_failure(
+        gate, tmp_path, capsys):
+    """gc-treasury, 2026-12-10: the MIRI F770W m2 of 12-07 was the newest m2 of
+    o046/o063/o073/o079/o080/o112, so seven NIRCam F212N-vs-F480M failures
+    read SUPERSEDED although no NIRCam frame had been re-reduced.  A record
+    that names its filters is dated against those filters' m2 only."""
+    _dated(tmp_path, 'checkpoint_m2_F212N_o046_latest.json', True,
+           '2026-11-06T00:00:00Z')
+    _dated(tmp_path, 'checkpoint_m2_F480M_o046_latest.json', True,
+           '2026-11-06T00:00:00Z')
+    _crossfilter(tmp_path, 'checkpoint_m7_crossfilter_nrca_o046_latest.json',
+                 False, '2026-11-09T00:17:38Z', 'F212N', ['F480M'],
+                 failures=['F480M vs anchor F212N: bulk offset 5.06 mas > 5.0 mas'])
+    _dated(tmp_path, 'checkpoint_m2_F770W_o046_latest.json', True,
+           '2026-12-07T14:13:21Z')
+    assert gate.main(['--field', 'fld']) == 1
+    out = capsys.readouterr().out
+    assert 'FAILED m7_crossfilter/nrca/o046' in out, out
+    assert 'SUPERSEDED m7_crossfilter' not in out, out
+
+
+def test_a_newer_m2_of_one_of_its_OWN_filters_still_supersedes_it(gate,
+                                                                 tmp_path):
+    _dated(tmp_path, 'checkpoint_m2_F212N_o046_latest.json', True,
+           '2026-11-06T00:00:00Z')
+    _crossfilter(tmp_path, 'checkpoint_m7_crossfilter_nrca_o046_latest.json',
+                 False, '2026-11-09T00:17:38Z', 'F212N', ['F480M'],
+                 failures=['stale'])
+    _dated(tmp_path, 'checkpoint_m2_F480M_o046_latest.json', True,
+           '2026-12-07T00:00:00Z')
+    assert gate.main(['--field', 'fld']) == 3
+
+
+def test_a_mixed_filter_m2_counts_as_one_of_its_own(gate, tmp_path):
+    """``checkpoint_m2_all_...`` measures every filter at once."""
+    _crossfilter(tmp_path, 'checkpoint_m7_crossfilter_o001_latest.json', False,
+                 '2026-08-02T00:00:00Z', 'F212N', ['F405N'], failures=['stale'])
+    _dated(tmp_path, 'checkpoint_m2_all_o001_latest.json', True,
+           '2026-08-16T00:00:00Z')
+    assert gate.main(['--field', 'fld']) == 3
+
+
+def test_another_instruments_unapplied_m2_is_not_pinned_on_a_crossfilter_record(
+        gate, tmp_path, capsys):
+    """The m2 a cross-filter record stands on is that of its own filters, so a
+    MIRI m2 with outstanding corrections is not reported as having been run
+    past by a NIRCam cross-filter record written after it."""
+    _dated(tmp_path, 'checkpoint_m2_F212N_o046_latest.json', True,
+           '2026-11-06T00:00:00Z')
+    _dated(tmp_path, 'checkpoint_m2_F480M_o046_latest.json', True,
+           '2026-11-06T00:00:00Z')
+    _m2(tmp_path, 'checkpoint_m2_F770W_o046_latest.json', '2026-11-07T00:00:00Z',
+        [_corr(12.0, -9.0, filtername='F770W', module='mirimage')])
+    _crossfilter(tmp_path, 'checkpoint_m7_crossfilter_nrca_o046_latest.json',
+                 True, '2026-11-09T00:17:38Z', 'F212N', ['F480M'])
+    gate.main(['--field', 'fld'])
+    out = capsys.readouterr().out
+    assert 'CORRECTIONS NEVER APPLIED m2/F770W/o046' not in out, out
+
+
+def test_a_newer_m2_of_its_ANCHOR_filter_supersedes_it(gate, tmp_path):
+    """The anchor is one of the filters it compared, though it is not in
+    ``filters``."""
+    _dated(tmp_path, 'checkpoint_m2_F480M_o046_latest.json', True,
+           '2026-11-06T00:00:00Z')
+    _crossfilter(tmp_path, 'checkpoint_m7_crossfilter_nrca_o046_latest.json',
+                 False, '2026-11-09T00:17:38Z', 'F212N', ['F480M'],
+                 failures=['stale'])
+    _dated(tmp_path, 'checkpoint_m2_F212N_o046_latest.json', True,
+           '2026-12-07T00:00:00Z')
+    assert gate.main(['--field', 'fld']) == 3
+
+
+def test_an_own_filter_m2_of_ANOTHER_observation_does_not_supersede_it(
+        gate, tmp_path):
+    """Restricting to its own filters must not drop the per-observation rule
+    of #1237."""
+    _dated(tmp_path, 'checkpoint_m2_F212N_o046_latest.json', True,
+           '2026-11-06T00:00:00Z')
+    _crossfilter(tmp_path, 'checkpoint_m7_crossfilter_nrca_o046_latest.json',
+                 False, '2026-11-09T00:17:38Z', 'F212N', ['F480M'],
+                 failures=['F480M vs anchor F212N: bulk offset 5.06 mas'])
+    _dated(tmp_path, 'checkpoint_m2_F212N_o047_latest.json', True,
+           '2026-12-07T00:00:00Z')
+    assert gate.main(['--field', 'fld']) == 1
+
+
+def test_a_joint_token_m2_of_an_own_filter_supersedes_it(gate, tmp_path):
+    """``checkpoint_m2_F212N_o046-998`` re-reduced o046's F212N frames."""
+    _dated(tmp_path, 'checkpoint_m2_F480M_o046_latest.json', True,
+           '2026-11-06T00:00:00Z')
+    _crossfilter(tmp_path, 'checkpoint_m7_crossfilter_nrca_o046_latest.json',
+                 False, '2026-11-09T00:17:38Z', 'F212N', ['F480M'],
+                 failures=['stale'])
+    _dated(tmp_path, 'checkpoint_m2_F212N_o046-998_latest.json', True,
+           '2026-12-07T00:00:00Z')
+    assert gate.main(['--field', 'fld']) == 3
+
+
+def test_a_joint_token_m2_governs_a_joint_token_crossfilter_record(
+        gate, tmp_path, capsys):
+    """sickle: ``m7_crossfilter_o001-002`` stands on the joint
+    ``m2_F770W_o001-002``, not on an older single-observation m2 that still
+    lists corrections."""
+    _m2(tmp_path, 'checkpoint_m2_F770W_o002_latest.json', '2026-09-03T00:00:00Z',
+        [_corr(12.0, -9.0, filtername='F770W', module='mirimage')])
+    _m2(tmp_path, 'checkpoint_m2_F770W_o001-002_latest.json',
+        '2026-09-04T00:00:00Z', [])
+    _crossfilter(tmp_path, 'checkpoint_m7_crossfilter_o001-002_latest.json',
+                 True, '2026-09-05T00:00:00Z', 'F1500W', ['F1130W', 'F770W'])
+    gate.main(['--field', 'fld'])
+    out = capsys.readouterr().out
+    assert 'CORRECTIONS NEVER APPLIED m2/F770W/o002' not in out, out
+
+
+def test_with_no_m2_of_its_own_filters_nothing_governs_it(gate, tmp_path,
+                                                         capsys):
+    """Not the field's newest m2 either: that is another instrument's here."""
+    _m2(tmp_path, 'checkpoint_m2_F770W_o046_latest.json', '2026-11-07T00:00:00Z',
+        [_corr(12.0, -9.0, filtername='F770W', module='mirimage')])
+    _crossfilter(tmp_path, 'checkpoint_m7_crossfilter_nrca_o046_latest.json',
+                 True, '2026-11-09T00:17:38Z', 'F212N', ['F480M'])
+    gate.main(['--field', 'fld'])
+    out = capsys.readouterr().out
+    assert 'CORRECTIONS NEVER APPLIED m2/F770W/o046' not in out, out
+
+
+def test_the_NEWEST_own_filter_m2_governs_it(gate, tmp_path, capsys):
+    """An older own-filter m2 whose corrections a later m2 answered is not
+    the one the record stands on."""
+    _m2(tmp_path, 'checkpoint_m2_F212N_o046_latest.json', '2026-11-05T00:00:00Z',
+        [_corr(12.0, -9.0, filtername='F212N', module='nrca1')])
+    _m2(tmp_path, 'checkpoint_m2_F480M_o046_latest.json', '2026-11-06T00:00:00Z',
+        [])
+    _crossfilter(tmp_path, 'checkpoint_m7_crossfilter_nrca_o046_latest.json',
+                 True, '2026-11-09T00:17:38Z', 'F212N', ['F480M'])
+    gate.main(['--field', 'fld'])
+    out = capsys.readouterr().out
+    assert 'CORRECTIONS NEVER APPLIED m2/F212N/o046' not in out, out
+
+
+def test_a_malformed_filters_field_falls_back_instead_of_raising(gate,
+                                                                tmp_path):
+    p = _dated(tmp_path, 'checkpoint_m7_crossfilter_o001_latest.json', False,
+               '2026-08-02T00:00:00Z', failures=['stale'])
+    rec = json.loads(p.read_text())
+    rec['filters'] = 5
+    p.write_text(json.dumps(rec))
+    _dated(tmp_path, 'checkpoint_m2_F410M_o001_latest.json', True,
+           '2026-08-16T00:00:00Z')
+    assert gate.main(['--field', 'fld']) == 3
+
+
 def test_an_obsless_crossfilter_record_falls_back_to_the_fields_newest_m2(
         gate, tmp_path):
     _dated(tmp_path, 'checkpoint_m2_F212N_o004_latest.json', True,

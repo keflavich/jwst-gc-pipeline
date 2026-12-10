@@ -191,13 +191,65 @@ def _newest_correcting(found):
             str(overall[2].get("date") or "") if overall is not None else "")
 
 
-def _governing_correcting(info, by_key, overall):
+def _crossfilter_filters(rec):
+    """The filters an m7 cross-filter record compared, upper-cased.
+
+    Its anchor plus every ``filters[].filtername``.  Empty when the record does
+    not say (an older schema, or a hand-written test record), and the caller
+    then falls back to the observation's m2 from any filter.
+    """
+    if not isinstance(rec, dict):
+        return set()
+    names = set()
+    anchor = rec.get("anchor_filter")
+    if isinstance(anchor, str) and anchor:
+        names.add(anchor.upper())
+    filters = rec.get("filters")
+    for entry in (filters if isinstance(filters, (list, tuple)) else ()):
+        if isinstance(entry, dict) and isinstance(entry.get("filtername"), str):
+            names.add(entry["filtername"].upper())
+    return names
+
+
+def _crossfilter_baseline_keys(info, rec, by_key):
+    """The ``by_key`` keys whose m2 can supersede or govern an m7 cross-filter
+    record of observation ``info["obs"]`` (``_o002-998`` names both parts).
+
+    Only an m2 of one of the filters the record compared re-reduces the
+    products it measured.  On gc-treasury the MIRI F770W m2 (2026-12-07) is the
+    newest m2 of most observations; read as "any filter", it marked seven
+    NIRCam F212N/F480M cross-filter failures SUPERSEDED although no NIRCam
+    frame was re-reduced, and the gate refused the field on one record instead
+    of eight.  A mixed-filter m2 (``filt == 'all'``) describes every filter and
+    still counts, and so does a joint-token m2 (``_o001-002``) that shares an
+    observation with the record.  A record that names no filters keeps the
+    any-filter baseline (issue #1237).
+    """
+    parts = set(info["obs"].split("-"))
+    own = _crossfilter_filters(rec)
+    if not own:
+        return [(None, part) for part in sorted(parts)]
+    return [k for k in by_key
+            if k[0] is not None and k[1] is not None
+            and set(str(k[1]).split("-")) & parts
+            and (str(k[0]).upper() in own or k[0] == "all")]
+
+
+def _governing_correcting(info, by_key, overall, rec=None):
     """The correcting-stage record whose date makes THIS frozen record current.
 
     The same baseline ladder as ``_stale_against``, and deliberately so: a
     frozen record is graded current precisely because it is newer than this m2,
-    so this m2 is the one whose verdict it is standing on.
+    so this m2 is the one whose verdict it is standing on.  For an m7
+    cross-filter record that names its filters, that is the newest m2 of those
+    filters in its own observation, or none.
     """
+    if (info["filt"] is None and info["obs"]
+            and _crossfilter_filters(rec)):
+        own = [by_key[k] for k in _crossfilter_baseline_keys(info, rec, by_key)]
+        if not own:
+            return None
+        return max(own, key=lambda e: str(e[2].get("date") or ""))
     for key in ((info["filt"], info["obs"]), (info["filt"], None)):
         if key in by_key:
             return by_key[key]
@@ -303,7 +355,7 @@ def _unapplied_correcting(current, by_key, overall):
     """
     witnesses, governing = {}, {}
     for entry in current:
-        gov = _governing_correcting(entry[1], by_key, overall)
+        gov = _governing_correcting(entry[1], by_key, overall, entry[2])
         if gov is None or not _actionable_corrections(gov[2]):
             continue
         governing[gov[0]] = gov
@@ -420,18 +472,20 @@ def _stale_against(info, rec, by_key, overall):
     filter in any observation.
 
     An m7 cross-filter record has no filter of its own.  It is dated against
-    the newest m2 of ITS OWN observation from any filter (issue #1237); for a
-    joint ``_o002-998`` token, the newest m2 of either observation.  Another
-    observation's m2 re-reduces other exposures and says nothing about this
-    record's products, so it never supersedes it.  Only a record with no
-    observation falls back to the field's newest m2.  A record whose
-    observation has no m2 of its own at all has nothing to be older than and is
-    graded.
+    the newest m2 of ITS OWN observation (issue #1237) and of the filters it
+    compared (its anchor and ``filters[].filtername``); for a joint
+    ``_o002-998`` token, of either observation.  Another observation's m2, or
+    another instrument's, re-reduces other exposures and says nothing about
+    this record's products, so it never supersedes it.  A record that names no
+    filters is dated against its observation's m2 from any filter.  Only a
+    record with no observation falls back to the field's newest m2.  A record
+    whose observation has no m2 of its own at all has nothing to be older than
+    and is graded.
     """
     date = str(rec.get("date") or "")
     if info["filt"] is None and info["obs"]:
-        own = [by_key[(None, part)] for part in info["obs"].split("-")
-               if (None, part) in by_key]
+        own = [by_key[k] for k in _crossfilter_baseline_keys(info, rec, by_key)
+               if k in by_key]
         if not own:
             return ""
         newest = max(own)
