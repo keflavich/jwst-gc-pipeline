@@ -166,6 +166,36 @@ def test_merged_fallback_does_not_cross_observations(sr):
     assert unpaired == [('F200W', 'o046', 'nrca')]
 
 
+def test_brick_style_untagged_image_pairs_with_its_o001_catalog_and_keeps_a_none_key(sr):
+    """brick: image `observation=None`, filename `jw02045-o001_...`, catalog `o001`.
+
+    The image side never carries the tag (`discover_images` tags only a field
+    that lays images out per observation), so the exact lookup finds nothing and
+    the image used to be refused as "no catalog partner".  The filename's
+    observation finds the partner; the REPORTED key keeps the item's own tag
+    (None), which is the shape every consumer and test of the key already
+    expects.
+    """
+    items = [_img('F212N', 'nrca'), _img('F212N', 'nrcb'),
+             _cat('F212N', 'nrca', obs='o001'), _cat('F212N', 'nrcb', obs='o001')]
+    pairs, unpaired = sr.same_run_pairs(items)
+    assert unpaired == []
+    assert _by_key(pairs) == {
+        ('F212N', None, 'nrca'): '/d/catalogs/f212n_nrca_vetted.fits',
+        ('F212N', None, 'nrcb'): '/d/catalogs/f212n_nrcb_vetted.fits',
+    }
+    assert all(key[1] is None for key, _, _ in pairs)
+
+
+def test_brick_style_unpaired_key_keeps_none_when_the_observation_has_no_catalog(sr):
+    """The filename says o001, only o004 ships: unpaired, and reported as None."""
+    items = [_img('F212N', 'merged'), _cat('F212N', 'merged', obs='o004')]
+    pairs, unpaired = sr.same_run_pairs(items)
+    assert pairs == []
+    assert unpaired == [('F212N', None, 'merged')]
+    assert sr.check_image_catalog_match(items) == [(('F212N', None, 'merged'), None)]
+
+
 def _miri_img(filt):
     return {'category': 'image', 'kind': 'science', 'filter': filt,
             'observation': None,

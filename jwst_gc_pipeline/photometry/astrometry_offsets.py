@@ -1683,10 +1683,11 @@ def _connected_cells(entries):
     return comps
 
 
-def _region_coverage_scan(keys, n_src, got_by_cell, rate, min_stars,
-                          coverage_fraction, by, n_ref_by_cell=None,
-                          rate_ref=None):
-    """Split source cells into UNCOVERED / STARVED / TESTABLE for one pair count.
+def _region_coverage_buckets(keys, n_src, got_by_cell, rate, min_stars,
+                             coverage_fraction, by, n_ref_by_cell=None,
+                             rate_ref=None, measured=None):
+    """Split source cells into UNCOVERED / STARVED / TESTABLE / DROPPED for one
+    pair count.
 
     ``rate`` is the field's OWN pairs-per-source for the statistic named by
     ``by``, so the test is always relative to what this field/reference pair
@@ -1706,9 +1707,36 @@ def _region_coverage_scan(keys, n_src, got_by_cell, rate, min_stars,
     judged on its own; it is returned as STARVED when it also lost the pairs it
     did predict, so the caller can test a contiguous GROUP of such cells against
     the same bar (a 20" displacement never fills a 45" cell -- #667 review).
+
+    ``measured`` (issue #965, round-3 review): the ``(ix, iy)`` keys of the
+    cells ``local_residual_map`` actually turned into a residual measurement.
+    It adds the fourth bucket, DROPPED: a cell whose prediction clears
+    ``min_stars`` (``expected >= min_stars``) and that is not "lost"
+    (``got > coverage_fraction * expected``, so most of the predicted pairs are
+    there) but that is NOT in ``measured``.  The pairs behind ``got_by_cell``
+    must be the ones ``local_residual_map`` counted when it chose its cells
+    (the kept, post-sigma-cut ALL-pairs set), because a cell is measured
+    exactly when it holds ``>= min_stars`` of them: such a cell then has
+    ``got < min_stars``.  Before this bucket it fell through every list here --
+    not uncovered (not lost), not starved/untestable (its prediction was never
+    below ``min_stars``) -- and, being unmeasured, it was in no verdict at all,
+    so a map holding it could read ``clean=True`` with the cell simply absent.
+    The ``sigma_b_mas`` cut makes it easy to reach: removing a third of a
+    cell's pairs moves it from "comfortably above ``min_stars``" to "just
+    below" while ``coverage_fraction * expected`` stays easily cleared.  With
+    ``measured=None`` (default) the bucket is empty, so a caller that does not
+    know which cells were measured gets exactly the pre-round-3 classification.
+    The TIGHT-pairs count must not be used here: it is always a subset of the
+    all-pairs count, so ``got_tight < min_stars`` does not mean the cell was
+    unmeasured.
+
+    Returns ``(uncovered, starved, untestable, dropped)``;
+    :func:`_region_coverage_scan` is the three-list view of the same call.
     """
     bounded = n_ref_by_cell is not None and rate_ref is not None
-    uncovered, starved, untestable = [], [], []
+    track_dropped = measured is not None
+    measured = frozenset((int(kx), int(ky)) for kx, ky in (measured or ()))
+    uncovered, starved, untestable, dropped = [], [], [], []
     for (kx, ky), n_a in zip(keys, n_src):
         expected_src = float(n_a) * rate
         expected = expected_src
@@ -1728,6 +1756,22 @@ def _region_coverage_scan(keys, n_src, got_by_cell, rate, min_stars,
             (starved if lost else untestable).append(entry)
         elif lost:
             uncovered.append(entry)
+        elif track_dropped and (int(kx), int(ky)) not in measured:
+            dropped.append(entry)
+    return uncovered, starved, untestable, dropped
+
+
+def _region_coverage_scan(keys, n_src, got_by_cell, rate, min_stars,
+                          coverage_fraction, by, n_ref_by_cell=None,
+                          rate_ref=None):
+    """``(uncovered, starved, untestable)`` view of
+    :func:`_region_coverage_buckets` (no ``measured`` set, so no DROPPED
+    bucket) -- the shape every caller written before the round-3 review
+    unpacks.  See that function for what each list means.
+    """
+    uncovered, starved, untestable, _dropped = _region_coverage_buckets(
+        keys, n_src, got_by_cell, rate, min_stars, coverage_fraction, by,
+        n_ref_by_cell=n_ref_by_cell, rate_ref=rate_ref)
     return uncovered, starved, untestable
 
 
@@ -1860,6 +1904,19 @@ def same_star_region_map(a, b, global_result, cell_arcsec=DEFAULT_REGION_CELL_AR
       Whole-field displacement never reaches this map at all: ``global_result``
       must already be a verified small tie.
 
+      ``n_skipped`` also counts a cell the pair count predicted PLENTY of
+      pairs for (``expected >= min_stars``) and that is not "lost" by the
+      ``coverage_fraction`` bar, but that still holds fewer than ``min_stars``
+      matched pairs and so was never measured -- most often because
+      ``sigma_b_mas`` cut enough of them.  Such a cell is in no other list
+      (not ``cells``, not ``uncovered_cells``); before it was counted it
+      vanished from the verdict, so a map that had silently lost it read
+      ``clean=True`` exactly like one that had checked it.  It is counted in
+      ``n_dropped_by_cut`` as well (a subset of ``n_skipped``) and named in
+      ``dropped_by_cut_cells``.  It is an UNVERIFIED cell, not a displaced one,
+      so like every other skipped cell it does not by itself make the map
+      ``clean=False``; the reader of the record sees it in the counts.
+
     ``global_result`` is a ``measure_offset`` result and carries the same
     preconditions as :func:`local_residual_map` (ok, not swept, offset well
     inside the match radius) -- ``GlobalTieNotVerifiedError`` propagates, and a
@@ -1888,7 +1945,8 @@ def same_star_region_map(a, b, global_result, cell_arcsec=DEFAULT_REGION_CELL_AR
     -------
     dict
         ``dict(cells, n_cells, n_measured, n_flagged, n_uncovered,
-        uncovered_cells, n_skipped, skipped_expected_pairs, n_pairs,
+        uncovered_cells, n_skipped, n_dropped_by_cut, dropped_by_cut_cells,
+        skipped_expected_pairs, n_pairs,
         n_tight_pairs, coverage_rate_all, coverage_rate_tight,
         tight_pair_mas, worst_off_mas, worst_sig_off_mas, bulk_dra_mas,
         bulk_ddec_mas, measurable, clean, reason, tol_mas, tol_source, tol_k,
@@ -1989,7 +2047,8 @@ def same_star_region_map(a, b, global_result, cell_arcsec=DEFAULT_REGION_CELL_AR
     if len(cells) < min_cells:
         return dict(cells=cells, n_cells=len(cells), n_measured=len(cells),
                     n_flagged=0, n_uncovered=0, uncovered_cells=[],
-                    n_skipped=0, skipped_expected_pairs=0.0,
+                    n_skipped=0, n_dropped_by_cut=0, dropped_by_cut_cells=[],
+                    skipped_expected_pairs=0.0,
                     worst_off_mas=float("nan"), worst_sig_off_mas=float("nan"),
                     measurable=False, clean=False,
                     reason=(lrm.get("reason") or
@@ -2138,9 +2197,17 @@ def same_star_region_map(a, b, global_result, cell_arcsec=DEFAULT_REGION_CELL_AR
     unc_tight, starved_tight, untestable_tight = _region_coverage_scan(
         keys, n_src, got_tight, rate_tight, min_stars, coverage_fraction,
         "tight-pairs", n_ref_by_cell=n_ref_by_cell, rate_ref=rate_ref_tight)
-    unc_all, starved_all, untestable_all = _region_coverage_scan(
+    # Only the ALL-pairs arm looks for DROPPED cells: a cell is measured exactly
+    # when it holds `min_stars` ALL-pairs, so that is the count whose shortfall
+    # means "never measured" (a tight count below `min_stars` says nothing of
+    # the kind).  And any cell the tight arm could call dropped has an
+    # all-pairs prediction at least as large, so it is uncovered or dropped
+    # here -- nothing is lost by leaving the tight arm out.
+    measured_keys = {(c["ix"], c["iy"]) for c in cells}
+    unc_all, starved_all, untestable_all, dropped_all = _region_coverage_buckets(
         keys, n_src, got_all, rate_all, min_stars, coverage_fraction,
-        "all-pairs", n_ref_by_cell=n_ref_by_cell, rate_ref=rate_ref_all)
+        "all-pairs", n_ref_by_cell=n_ref_by_cell, rate_ref=rate_ref_all,
+        measured=measured_keys)
     # Cells the reference bound rescued from "uncovered" by making them too
     # thin to test: the source-only prediction called them uncovered, and the
     # reference-bounded prediction cannot judge them at all.  They are the
@@ -2211,6 +2278,18 @@ def same_star_region_map(a, b, global_result, cell_arcsec=DEFAULT_REGION_CELL_AR
     judged = {(c["ix"], c["iy"]) for c in unc_tight + unc_all}
     judged |= {(c["ix"], c["iy"]) for c in starved_tight + starved_all}
     skipped = [c for c in untestable_all if (c["ix"], c["iy"]) not in judged]
+    # DROPPED cells (see `_region_coverage_buckets`): enough sources to predict
+    # `min_stars` pairs, most of those pairs present, yet fewer than
+    # `min_stars` survived, so no residual was measured.  The ALL-pairs arm
+    # never lists such a cell as uncovered (it is not lost there), but the
+    # tight arm, or a flagged starved group, can have: that cell is already
+    # reported in `uncovered`, so it is not counted as skipped as well.  A
+    # starved cell whose group was NOT flagged is not "already reported", and
+    # a dropped cell must not hide behind it.
+    already_reported = {(c["ix"], c["iy"]) for c in unc_tight + unc_all} | grouped
+    dropped_by_cut = [dict(c, reason="dropped_by_cut") for c in dropped_all
+                      if (c["ix"], c["iy"]) not in already_reported]
+    skipped = skipped + dropped_by_cut
 
     flagged = [c for c in cells if c["flagged"]]
     sig = [c for c in cells if c["significant"]]
@@ -2255,6 +2334,8 @@ def same_star_region_map(a, b, global_result, cell_arcsec=DEFAULT_REGION_CELL_AR
                 n_flagged=len(flagged), n_uncovered=len(uncovered),
                 uncovered_cells=uncovered, worst_off_mas=worst,
                 n_skipped=len(skipped),
+                n_dropped_by_cut=len(dropped_by_cut),
+                dropped_by_cut_cells=dropped_by_cut,
                 skipped_expected_pairs=float(sum(c["expected_pairs"]
                                                  for c in skipped)),
                 worst_sig_off_mas=max((c["resid_off_mas"] for c in sig),

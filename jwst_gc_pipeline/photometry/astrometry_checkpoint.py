@@ -83,7 +83,8 @@ from .visit_consensus import (
     # found the same way the restriction that created it was.
     _mutual_match_mask,
 )
-from .astrometry_offsets import measure_offset, local_residual_map
+from .astrometry_offsets import (measure_offset, local_residual_map,
+                                 DEFAULT_SIGMA_CAP_MAS)
 from .consensus_catalog import (pool_visit_consensi,
                                  write_filter_consensus)
 from ..atomic_io import atomic_write, keep_a_copy, locked
@@ -521,13 +522,17 @@ MAX_CORRECTION_ARCSEC = 0.5
 MAX_BULK_CORRECTION_ARCSEC = 60.0
 
 
-def _positive_env_float(name, default):
+def _positive_env_float(name, default, unit="arcsec"):
     """Read a positive float from the environment, else ``default``.
 
     A blank/whitespace value means "unset" (mirrors ``_env_flag`` above, which
     strips).  A non-positive or unparseable value is a configuration error, not
     a licence to refuse every correction: ``ASTROM_MAX_CORRECTION_ARCSEC=0``
     would otherwise make a 1 mas correction raise.
+
+    ``unit`` is only the word the error messages use ("arcsec" for the
+    correction limits; "mas" for ``REF_SIGMA_CAP_MAS``), so a bad value is not
+    reported in the wrong unit.
     """
     raw = os.environ.get(name, "").strip()
     if not raw:
@@ -536,10 +541,10 @@ def _positive_env_float(name, default):
         val = float(raw)
     except ValueError:
         raise OffsetsTableUpdateError(
-            f"{name}={raw!r} is not a number (expected arcsec, e.g. 30)")
+            f"{name}={raw!r} is not a number (expected {unit}, e.g. 30)")
     if not (val > 0) or not np.isfinite(val):
         raise OffsetsTableUpdateError(
-            f"{name}={raw!r} must be a positive, finite number of arcsec")
+            f"{name}={raw!r} must be a positive, finite number of {unit}")
     return val
 
 
@@ -577,7 +582,12 @@ def _sigma_cut_kwargs(refcat):
     if not ref_sigma_cut_enabled() or refcat is None:
         return dict(ref_sigma_pred_mas=None, ref_sigma_cap_mas=None)
     cap_raw = os.environ.get(REF_SIGMA_CAP_ENV, "").strip()
-    cap = float(cap_raw) if cap_raw else None
+    # `_positive_env_float` validates (positive, finite, a real number) the
+    # same way every other operator-facing knob in this module does; the
+    # `DEFAULT_SIGMA_CAP_MAS` passed as its `default` is never returned here,
+    # since this branch only runs when `cap_raw` is non-empty.
+    cap = (_positive_env_float(REF_SIGMA_CAP_ENV, DEFAULT_SIGMA_CAP_MAS, unit="mas")
+           if cap_raw else None)
     return dict(ref_sigma_pred_mas=refcat.get("sigma_pred_mas"),
                ref_sigma_cap_mas=cap)
 
@@ -588,7 +598,19 @@ def _is_bulk_correction(corr):
     return corr.get("exposure") is None and corr.get("module") is None
 
 
-def _assert_correction_magnitudes(corrections, offsets_path):
+def _declared_large_shift(visit, filtername, exposure, module, vgroup,
+                          dra_onsky_arcsec, ddec_onsky_arcsec, dec_deg):
+    """The reviewed shift (``reduction/declared_shifts.py``) that this
+    per-exposure value agrees with, else ``None``."""
+    from ..reduction.declared_shifts import within_declared_shift
+    if exposure is None or module is None:
+        return None
+    return within_declared_shift(visit, filtername, exposure, module, vgroup,
+                                 dra_onsky_arcsec, ddec_onsky_arcsec, dec_deg)
+
+
+def _assert_correction_magnitudes(corrections, offsets_path,
+                                  allow_declared=False):
     """Bound each correction by its KIND.
 
     Per-exposure jitter is mas-scale by construction, so it is held to
@@ -602,6 +624,11 @@ def _assert_correction_magnitudes(corrections, offsets_path):
     Both limits can be overridden with ``ASTROM_MAX_CORRECTION_ARCSEC`` /
     ``ASTROM_MAX_BULK_CORRECTION_ARCSEC`` when a deliberate re-authoring needs
     to go further.
+
+    ``allow_declared`` additionally accepts a per-exposure correction that
+    agrees with a reviewed shift in ``reduction/declared_exposure_shifts.csv``.
+    Only a caller that also bounds the ACCUMULATED row may set it, or applying
+    the declared shift twice would pass.
     """
     limit = _positive_env_float("ASTROM_MAX_CORRECTION_ARCSEC",
                                 MAX_CORRECTION_ARCSEC)
@@ -625,6 +652,16 @@ def _assert_correction_magnitudes(corrections, offsets_path):
             continue
         lim = bulk_limit if is_bulk else limit
         if abs(dra_as) > lim or abs(ddec_as) > lim:
+            shift = (_declared_large_shift(
+                corr.get("visit"), corr.get("filtername"),
+                corr.get("exposure"), corr.get("module"), corr.get("vgroup"),
+                dra_as, ddec_as, corr.get("dec_deg"))
+                if allow_declared and not is_bulk else None)
+            if shift is not None:
+                print(f"[declared-shift] {shift.identity}: ({dra_as:+.4f}, "
+                      f"{ddec_as:+.4f})\" on-sky accepted past the {lim}\" "
+                      f"per-exposure ceiling -- {shift.reason}", flush=True)
+                continue
             big.append(ident + (round(dra_as, 4), round(ddec_as, 4),
                                 f"limit={lim}\""))
     if nonfinite:
@@ -2770,7 +2807,8 @@ def seed_offsets_table_from_consensus(basepath, proposal_id, field, corrections,
     # The resulting-row check below bounds the ACCUMULATED value; this bounds
     # each individual correction, so a large shift cannot slip through by
     # partially cancelling an existing row.
-    _assert_correction_magnitudes(corrections, out_path or "consensus table")
+    _assert_correction_magnitudes(corrections, out_path or "consensus table",
+                                  allow_declared=True)
     out_path = out_path or os.path.join(
         basepath, "offsets",
         f"Offsets_JWST_Brick{proposal_id}_consensus.csv")
@@ -3102,6 +3140,10 @@ def seed_offsets_table_from_consensus(basepath, proposal_id, field, corrections,
             cosd = float(np.cos(np.radians(dec))) if np.isfinite(dec) else 1.0
             onsky_ra = abs(a) * cosd
             if onsky_ra > cap or abs(d) > cap:
+                if (not is_bulk and _declared_large_shift(
+                        k[0], k[1], k[2], k[3], k[4], a * cosd, d, dec)
+                        is not None):
+                    continue
                 big.append((k, "bulk" if is_bulk else "per-exposure",
                             round(onsky_ra, 6), round(abs(d), 6), cap))
         if big:
@@ -3986,7 +4028,9 @@ def resolve_tie_reference(refcat, basepath, proposal_id, field, filtername,
     from jwst_gc_pipeline.reduction import alignment_config as _alignment_config
     if refcat is None:
         return None
-    cfg = _alignment_config.resolve(proposal_id, field)
+    cfg = _alignment_config.resolve(
+        proposal_id, field,
+        instrument='miri' if _is_miri_filtername(filtername) else None)
     if cfg is None or not cfg.tie_through_reference_filter or not cfg.reference_filter:
         return refcat
     if _is_miri_filtername(filtername):
@@ -4061,7 +4105,9 @@ def attach_bulk_prior(refcat, proposal_id, field, filtername):
     from jwst_gc_pipeline.reduction import alignment_config as _alignment_config
     if refcat is None:
         return None
-    cfg = _alignment_config.resolve(proposal_id, field)
+    cfg = _alignment_config.resolve(
+        proposal_id, field,
+        instrument='miri' if _is_miri_filtername(filtername) else None)
     priors = {str(k).upper(): v for k, v in (cfg.bulk_prior_mas.items()
                                              if cfg is not None else ())}
     if str(filtername).upper() not in priors:

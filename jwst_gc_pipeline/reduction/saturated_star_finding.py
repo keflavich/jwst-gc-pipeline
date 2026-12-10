@@ -1863,6 +1863,11 @@ def satstar_fit_switch_signature(filename, *, deblend_with_zeroframe=False,
     g1 = g1only_dq.signature(filename)
     if g1:
         parts.append(g1)
+    # MIRI_USABLE_SLOPE_DQ changes the seeds and the fit mask.
+    from jwst_gc_pipeline.reduction import miri_saturation_dq
+    us = miri_saturation_dq.signature(filename)
+    if us:
+        parts.append(us)
     if satstar_uncapped_flux_filters(env):
         # NIRCAM_SATSTAR_UNCAPPED_FLUX_FILTERS changes the per-frame catalog
         # flux_fit/flux_err (not the model) of the listed bandpasses (#1186),
@@ -7011,7 +7016,15 @@ def _find_ramp_for(filename):
     """Return the path to the sibling ``_ramp.fits`` for a cal/crf ``filename``,
     or None.  Shared by the ZEROFRAME loader and the first-group saturation map."""
     base = os.path.basename(filename)
-    m = re.match(r'(jw\d+_\d+_\d+_[a-z0-9]+)', base)
+    # The second field is the activity id, which can carry a letter
+    # ('jw06151002001_0210d_00001_mirimage'): w51 and ngc6334 have 115 such MIRI
+    # frames, and the digits-only pattern missed all their ramps.  NIRCam keeps
+    # the digits-only pattern for now: widening it changes the ZEROFRAME and
+    # first-group results of the NIRCam frames it currently misses.
+    if '_mirimage' in base:
+        m = re.match(r'(jw\d+_[0-9a-z]+_\d+_mirimage)', base)
+    else:
+        m = re.match(r'(jw\d+_\d+_\d+_[a-z0-9]+)', base)
     if not m:
         return None
     stem = m.group(1)
@@ -7449,6 +7462,11 @@ def remove_saturated_stars(filename, save_suffix='_unsatstar', overwrite=True,
     if 'DQ' in fh:
         _instr = fh[0].header.get('INSTRUME', '')
         fh['DQ'].data = correct_dq_first_group_saturation(
+            fh['DQ'].data, filename, _instr)
+        # MIRI_USABLE_SLOPE_DQ (default on): SATURATED only where the ramp has no usable
+        # slope, so recovered stars go to the normal fit.
+        from jwst_gc_pipeline.reduction import miri_saturation_dq
+        fh['DQ'].data = miri_saturation_dq.keep_usable_slopes(
             fh['DQ'].data, filename, _instr)
 
     # there are examples, especially in F405, where the variance is NaN but the value

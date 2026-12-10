@@ -5,11 +5,13 @@ extension) and a fitted ``RA---TAN-SIP`` approximation of it (SCI header).
 Building an ``astropy.wcs.WCS`` from a per-exposure SCI header therefore silently
 substitutes the approximation for the truth:
 
-* the fit residual -- 5-8 mas, position-dependent and different per detector
-  *and* per filter, on every frame written before the tight-fit change.  (In
+* the fit residual -- 5-8 mas, position-dependent and a different surface per
+  DETECTOR, on every frame written before the tight-fit change.  (The 2026-07-30
+  measurement made for the astrometry paper: max 4.38 mas between two detectors
+  at fixed filter; max 0.70 mas between two filters on the same detector.)  In
   pixels that same residual is up to ~165 millipixels; SIP's own forward->inverse
   round trip closes to 0.000 mpix, so it is one error seen in two units, not
-  two.)
+  two.
 * off-footprint, the iterative SIP inverse either **raises ``NoConvergence``**
   (the failure that aborted the whole W51 m8 forced fill) or, with
   ``quiet=True``, returns **finite garbage with no warning** -- which propagates

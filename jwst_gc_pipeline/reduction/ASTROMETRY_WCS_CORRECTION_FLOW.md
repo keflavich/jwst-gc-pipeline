@@ -8,7 +8,8 @@ L2 products (`*_cal.fits`) to the final mosaics and catalogs, and to prevent
 Implemented in:
 - `PipelineRerunNIRCAM-LONG.py` — `fix_alignment()` (per-exposure), Image3 call.
 - `alignment_config.py` — the per-field registry: which reference frame and which
-  shift source each `(proposal, observation)` uses (**NIRCam only**).
+  shift source each `(proposal, observation)` uses (NIRCam, and MIRI since
+  #832; NIRISS not yet — see SCOPE below).
 - `unified_alignment.py` — `resolve_shift()` resolves that declaration for one
   exposure; the single code path all NIRCam fields take.
 - `photometry/merge_catalogs.py` — `shift_individual_catalog()` (catalog side).
@@ -201,10 +202,12 @@ therefore *replaced the delivered fit with one an order of magnitude worse*:
 | sickle F770W `_align`/`_crf` (MIRI) | 3 | 1.22 mas | **8.4 mas** |
 | same GWCS refit at `max_pix_error=0.01` | 4–5 | 0.000 mas | 0.000 mas |
 
-That 5–8 mas is *position-dependent* and differs per detector **and per filter**,
-so a bulk tie leaves it in place: it injects spurious structure exactly where
-the astrometric gates look (2 mas m2 per-exposure consensus, 5 mas m7
-cross-filter, 30 mas inter-frame overlap).
+That 5–8 mas is *position-dependent* and differs per **detector** (in the
+2026-07-30 measurement for the astrometry paper: max 4.38 mas between two
+detectors at fixed filter, max 0.70 mas between two filters on the same
+detector), so a bulk tie leaves it in place: it injects spurious structure
+exactly where the astrometric gates look (2 mas m2 per-exposure consensus, 5 mas
+m7 cross-filter, 30 mas inter-frame overlap).
 
 Two further defects of the bare update, both now fixed:
 
@@ -266,12 +269,28 @@ A field with **no entry** is now loud: `resolve_shift` prints
 `NO CONFIGURED ALIGNMENT for proposal=… field=…` and returns
 `AlignmentShift(configured=False)`; the frame stays at `(0, 0)` and says so.
 
-⚠ **SCOPE: NIRCam only.** `PipelineMIRI.fix_alignment` carries its own dispatch
-and its own inline policy constants (a `_PER_VISIT_SHIFT` map and a w51 rule);
-`PipelineRerunNIRISS.fix_alignment` hardcodes
-`rashift = decshift = 0 arcsec`. Both skip the component keywords and the
-staleness guard. Folding them
-in is follow-up work — read `alignment_config.py` as NIRCam-only.
+⚠ **SCOPE: NIRCam and MIRI, not NIRISS.** Since #832 (2026-09-10)
+`PipelineMIRI.fix_alignment` resolves its shift through
+`unified_alignment.resolve_shift` (module `mirimage`), so a MIRI frame reads
+`alignment_config.py` like a NIRCam one; it still keeps an inline w51 rule and
+the (now empty) `_PER_VISIT_SHIFT` map, summed on top.
+`PipelineRerunNIRISS.fix_alignment` still hardcodes
+`rashift = decshift = 0 arcsec` and skips the component keywords and the
+staleness guard; folding it in is follow-up work, so do not read
+`alignment_config.py` as covering NIRISS (`TABLE_DRIVEN_INSTRUMENTS`).
+
+Since 2026-12-03 the `_PER_VISIT_SHIFT` map is empty: its one brick entry
+(2221 o002 visit 001, `(-1.01, 4.12)"`) corrected only the inter-visit term and
+left both visits 3.85" off VIRAC2. The full per-visit tie is now an
+**instrument-scoped** `alignment_config` entry (`FieldAlignment.instruments =
+('miri',)`, `RECORDED_BULK` + `consensus_jitter`). A scoped entry is returned
+only by `resolve(proposal, field, instrument=...)` naming that instrument, so
+the cloudc NIRCam prime of the same observation number keeps its module-locked
+table, and a caller that names no instrument gets the historical answer.
+
+*The next paragraphs predate #832 and still describe MIRI as having no
+channel; since #832 only NIRISS does (`offsets_channel(..., instrument='miri')`
+answers from the entry — see the 3958 row in the field table).*
 
 That scope is now answerable in code, because m2 has to act on it:
 `offsets_channel(proposal, field, instrument='miri')` (and `'niriss'`) returns
@@ -330,6 +349,7 @@ around the visit consensus, re-measured every re-tie iteration.
 |---|---|---|---|---|---|
 | 1182 | 004 | VIRAC2 | `TABLE_LOCKED` | — | brick, top-half visit-001 fix |
 | 2221 | 001, 002 | VIRAC2 | `TABLE_LOCKED` | — | brick / cloudc |
+| 2221 | 002 | VIRAC2 | `RECORDED_BULK` + jitter | F2550W | brick MIRI F2550W, the parallel of the cloudc NIRCam prime. `instruments=('miri',)`: only a caller naming MIRI resolves it (#1415). Per-visit totals from `_cal`; m2 refines them in `Offsets_JWST_Brick2221_consensus.csv` |
 | 4147 | all | VIRAC2 | `TABLE_LOCKED` | F212N | sgrc |
 | 6151 | all | **Gaia** | `TABLE_CONSENSUS` | F210M | w51 (outside the VVV footprint); was F200W, which 6151 does not observe |
 | 1905 | all | **Gaia** | `TABLE_CONSENSUS` | F212N | wd1 (Westerlund 1), outside the VVV footprint, so the reference is the field's own `gaia_refcat.fits`; unregistered until 2026-08-25, so every frame stayed on the raw `assign_wcs` frame ~40 mas off Gaia across all 11 filters; the bulk entry leaves a ~±10 mas residual because a ~20 mas east-west gradient sits under it, tracked separately. `all` covers both nircam obsids, but `resolve` prefers the field-specific 1905/001 row below, so in practice this row applies to obs 003 |
@@ -617,6 +637,51 @@ issue #296; measurement of the term it removes: PR #297.
 
 Shareable technical report on this issue (for STScI / upstream):
 `docs/reports/DVA_INTERDETECTOR_REPORT.md`.
+
+---
+
+## MIRI in-frame orientation (`miri_orientation_correction.py`, default ON)
+
+**What it corrects.** Every MIRI imager frame measured so far is rotated
+against VIRAC2/Gaia by +50 to +68" (+N->E, the `roll_corrections.csv` sense),
+independent of position angle, all with `jwst_miri_distortion_0142` (#1435):
+10678 F770W +50.0 +- 0.6" on frames that already carry the NIRCam field roll
+(+68.5" unrolled), gc1266 +52.0 +- 2.7", gc3571 +60.9 +- 1.3". The offsets
+table carries shifts only, so it cannot absorb this: a 50" rotation moves
+stars by about 16 mas at the frame corners and 15-25 mas at the edges of a
+dithered 10678 tile (it contributes to the o042 m3 failure).
+
+**The correction.** `PipelineMIRI.fix_alignment` rotates each frame's GWCS
+by the row in `reduction/miri_orientation_corrections.csv`, after the field
+roll and before the reference shift, about ONE pivot per visit and filter:
+the mean `RA_REF`/`DEC_REF` of the visit's `_cal` frames on disk. A rigid
+rotation of the whole visit keeps the exposures registered to each other and
+the visit center in place, so **neither the m2 per-exposure rows nor the bulk
+tie are invalidated**. (Rotating each frame about its own center would move
+the 10678 dithers by about 6 mas relative to each other.) Idempotent via
+`ORNTCORR`/`ORNTARC`, `ORNTPEND` as the crash flag, pivot in
+`ORNTPVRA`/`ORNTPVDE`.
+
+**Filter scale (`scale_ppm`, card `ORNTSCL`).** One CRDS distortion file serves
+every MIRI filter, and F1000W and longer come out about 0.05% too large against
+F560W: -558 +- 7 ppm in F1000W (3571), -489 +- 11 in F1130W (1266),
+-554 +- 8 in F1280W and about -480 +- 10 in F1500W (both 3571), up to about
+30 mas at the detector edges. F770W is +20 ppm and gets nothing. The scale is
+applied in the same write, to `detector -> v2v3` about the center of the full
+array, where F1000W and F560W agree to about 3 mas. Table rows measured on that
+filter before have absorbed part of the error, so **run m2 again for a filter
+that gains a scale**. F1280W and F1500W also sit about 11 and 20 mas from F560W
+at the array center; the offsets table takes that up.
+
+**Policy.**
+- Rows are per program (no all-MIRI wildcard row yet). A program without a
+  row is unchanged.
+- A row is scoped to its `distortion_ref` and `carries_roll` state; a frame
+  that differs in either is refused rather than corrected with the wrong value.
+- `MIRI_ORIENTATION_CORRECTION=0` turns it off; `MIRI_ORIENTATION_ARCSEC`
+  overrides the table without scope checks.
+- Frames reduced before this lack `ORNTCORR`. Regenerate from `_cal`, run m2
+  to confirm the per-exposure rows still hold, then re-catalog from m3.
 
 ---
 

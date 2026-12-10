@@ -76,6 +76,47 @@ def test_hats_skipped_when_not_requested(tmp_path, capsys):
     assert 'not requested' in capsys.readouterr().out
 
 
+def _capture_to_hats(monkeypatch):
+    """Stub hats_export.to_hats (+ the hats-import guard) and record its call."""
+    from jwst_gc_pipeline.cmz import hats_export as HE
+    calls = []
+    monkeypatch.setattr(HE, '_require_hats_import', lambda: None)
+    monkeypatch.setattr(
+        HE, 'to_hats', lambda *args, **kw: calls.append((args, kw)))
+    return calls
+
+
+def test_hats_step_uses_assembled_catalog_coord_and_deep_order(tmp_path, monkeypatch):
+    """The assembled parquet has skycoord_ref_ra/dec, not ra/dec, and the CMZ is
+    too crowded for to_hats' order-7 default (PR #131 measured >600k sources in
+    one order-7 pixel), so the HATS step must pass its own defaults."""
+    calls = _capture_to_hats(monkeypatch)
+    bcp = _build_cmz()
+    stem = str(tmp_path / 'cmz_catalog')
+    open(stem + '.parquet', 'w').close()
+    out = bcp.build_hats({'hats': True}, str(tmp_path), stem)
+    assert out == str(tmp_path / 'hats')
+    (args, kw), = calls
+    assert args == (stem + '.parquet', str(tmp_path / 'hats'), 'cmz_jwst')
+    assert kw == {'ra_col': 'skycoord_ref_ra', 'dec_col': 'skycoord_ref_dec',
+                  'highest_order': 12, 'pixel_threshold': 1_000_000,
+                  'threaded': True}
+
+
+def test_hats_step_spec_overrides(tmp_path, monkeypatch):
+    calls = _capture_to_hats(monkeypatch)
+    bcp = _build_cmz()
+    stem = str(tmp_path / 'cmz_catalog')
+    open(stem + '.parquet', 'w').close()
+    spec = {'hats': True, 'hats_ra_col': 'ra', 'hats_dec_col': 'dec',
+            'hats_highest_order': 9, 'hats_pixel_threshold': 500,
+            'hats_threaded': False}
+    bcp.build_hats(spec, str(tmp_path), stem)
+    (_, kw), = calls
+    assert kw == {'ra_col': 'ra', 'dec_col': 'dec', 'highest_order': 9,
+                  'pixel_threshold': 500, 'threaded': False}
+
+
 # ---- webpage Aladin pane ----
 def test_cmz_explorer_html():
     mw = _make_webpage()

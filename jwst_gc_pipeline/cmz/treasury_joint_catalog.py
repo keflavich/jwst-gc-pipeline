@@ -53,14 +53,14 @@ Schema (from inspecting a real tile,
   DN-like columns).  Bands are discovered at runtime from the column names
   (``discover_bands``), not hardcoded, so a schema change is visible rather than
   silently mismatched.
-* roll correction: detected via the ``ROLLCCAT`` FITS header card (PR #1006,
-  not yet merged at the time this module was written, so no on-disk tile
-  carries it yet -- every tile here reads ``roll_corrected=False``, which is
-  recorded in the provenance so a later re-run against the rolled copies is
-  distinguishable).  As of 2026-10-02, 50 of the 66 ``basic_merged`` pointings
-  have a roll-corrected copy; the maintainer is holding the PRODUCTION run
-  until all 66 do (do not run it before then -- see ``--obsids`` for a smoke
-  test on a handful of real pointings instead).
+* roll correction (data-qa#346): a tile can carry the field roll two ways.
+  Catalog-level: ``catalog_roll_correction`` rotated the tile table and stamped
+  ``ROLLCCAT`` (PR #1006).  Frame-level: the exposure frames' image WCS was
+  rotated before the catalogs were fit, which
+  ``frame_roll_lineage.tile_frame_roll_state`` verifies from the tile table's
+  per-exposure input list.  Each tile records ``roll_source`` (``catalog``,
+  ``frame``, or ``None`` with ``roll_reason``) in the provenance.  A build whose
+  tiles mix rolled and raw is refused, as is a tile that carries both.
 
 Astrometric gate (REQUIRED, before any dedup decision): every pair of tiles
 whose footprints overlap is checked reference-free, pairwise, with
@@ -100,6 +100,14 @@ starts with ``cmd_default`` and ``n_filt_independent``, because after the forced
 fill nearly every row has finite flux in both bands and the band count above
 no longer separates a measured row from a forced-only one.
 
+Saturated-neighbour flag (``m8_dedup`` only): ``satnbr_sep_<band>`` (arcsec to
+the nearest other saturated source of the same tile, NaN beyond 5") and
+``forced_satnbr_<band>`` (forced-filled rows within 1" of one).  After the #1284
+neighbour-subtracted fill, a localised tail of forced rows within ~1" of a
+saturated star is raised rather than lowered (wing/spike residual that
+``near_saturated_*`` does not mark).  It is a flag, not a demotion: fluxes are
+untouched.
+
 Output: ``<out-dir>/<version-tag>/gctreasury10678_joint_nircam.{fits,parquet}``
 plus a ``.prov.json`` sidecar recording input sha1s, the pipeline tag, the
 per-tile ``roll_corrected`` flag, the overlap-gate results, the dedup
@@ -138,8 +146,10 @@ from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy.table import Table, vstack
+from scipy.spatial import cKDTree
 
 from jwst_gc_pipeline.cmz import catalog_assembly as CA
+from jwst_gc_pipeline.cmz.frame_roll_lineage import tile_frame_roll_state
 from jwst_gc_pipeline.photometry.interframe_overlap import (
     DEFAULT_OVERLAP_TOL_MAS, pairwise_overlap_offsets)
 from jwst_gc_pipeline.versioning.tags import get_pipeline_tag
@@ -193,6 +203,102 @@ TILE_KINDS = (TILE_KIND_M7_OKSEP, TILE_KIND_M8_DEDUP)
 CMD_DEFAULT_COL = 'cmd_default'
 N_INDEP_COL = 'n_filt_independent'
 
+#: Forced rows near a saturated source (``m8_dedup`` only).  After the #1284
+#: neighbour-subtracted m8 fill, forced-band flux falls to ~0.5x on average, but
+#: a localised tail within ~1" of a saturated star is raised instead: 70-162
+#: firm (S/N >= 5) forced F480M rows per tile got >1.5x BRIGHTER on o063, o041,
+#: o107, o118 and o139, none of them marked by ``near_saturated_*``.  They are
+#: saturated-star wing/spike residual, already bright in the pre-#1284 table, not
+#: new stars.  ``satnbr_sep_<band>`` is the distance (arcsec) to the nearest OTHER
+#: saturated source of the same tile (NaN beyond ``SATNBR_MAX_SEP_ARCSEC``) and
+#: ``forced_satnbr_<band>`` flags forced-filled rows within
+#: ``SATNBR_RADIUS_ARCSEC`` of one.  A flag, not a demotion: fluxes are untouched.
+SATNBR_RADIUS_ARCSEC = 1.0
+SATNBR_MAX_SEP_ARCSEC = 5.0
+
+
+def saturated_neighbour_sep_arcsec(ra_deg, dec_deg, saturated,
+                                   max_sep_arcsec=SATNBR_MAX_SEP_ARCSEC):
+    """Distance (arcsec) from every source to the nearest OTHER saturated source.
+
+    A saturated source never counts as its own neighbour (it is excluded by
+    index, not by distance, so a coincident duplicate row still counts).  NaN
+    where no other saturated source lies within ``max_sep_arcsec`` or the tile
+    has none.  Local tangent plane about the tile centroid; the cos(dec) error
+    is relative to the SEPARATION (~1e-3), not the offset from the centroid.
+
+    Only the sources passed in are searched.  The joint builder passes ONE
+    tile's rows, so a saturated star just across a tile boundary is not seen:
+    rows within ``max_sep_arcsec`` of a tile edge can under-report (the flag is
+    a lower bound there).
+    """
+    ra = np.asarray(ra_deg, dtype=float)
+    dec = np.asarray(dec_deg, dtype=float)
+    saturated = np.asarray(saturated, dtype=bool)
+    out = np.full(len(ra), np.nan)
+    sat_idx = np.flatnonzero(saturated & np.isfinite(ra) & np.isfinite(dec))
+    if sat_idx.size == 0:
+        return out
+    ok = np.isfinite(ra) & np.isfinite(dec)
+    # centre on a point of the tile (not the median RA, which is wrong across
+    # RA = 0/360) and wrap the offset into (-180, 180] so a tile straddling
+    # RA = 0 does not push every separation past the cap.
+    ra_ref, dec0 = float(ra[ok][0]), float(np.nanmedian(dec[ok]))
+    dra = (ra - ra_ref + 180.0) % 360.0 - 180.0
+    cosd = np.cos(np.deg2rad(dec0))
+    xy = np.column_stack([dra * cosd * 3600.0, (dec - dec0) * 3600.0])
+    tree = cKDTree(xy[sat_idx])
+    k = min(2, sat_idx.size)
+    dd, jj = tree.query(xy[ok], k=k, distance_upper_bound=max_sep_arcsec)
+    dd = dd.reshape(-1, k)
+    jj = jj.reshape(-1, k)
+    rows = np.flatnonzero(ok)
+    first_is_self = np.zeros(len(rows), dtype=bool)
+    has_first = jj[:, 0] < sat_idx.size
+    first_is_self[has_first] = sat_idx[jj[has_first, 0]] == rows[has_first]
+    sep = dd[:, 0].copy()
+    if k == 2:
+        sep = np.where(first_is_self, dd[:, 1], sep)
+    else:
+        sep = np.where(first_is_self, np.inf, sep)
+    out[rows] = np.where(np.isfinite(sep), sep, np.nan)
+    return out
+
+
+def forced_satnbr_columns(full, bands, radius_arcsec=SATNBR_RADIUS_ARCSEC,
+                          max_sep_arcsec=SATNBR_MAX_SEP_ARCSEC):
+    """``{column name: array}`` for one tile's FULL table (every row of the tile).
+
+    Only bands with a ``forced_filled_<band>`` column get columns.  Such a band
+    must also carry ``is_saturated_<band>`` and ``replaced_saturated_<band>``;
+    their absence is an incomplete table, so it raises rather than flagging
+    nothing.  Saturated = ``is_saturated | replaced_saturated``, the definition
+    the #1284 fleet check used.
+    """
+    ra = np.asarray(full['skycoord_ref'].ra.deg, dtype=float)
+    dec = np.asarray(full['skycoord_ref'].dec.deg, dtype=float)
+    cols = {}
+    for band in bands:
+        if f'forced_filled_{band}' not in full.colnames:
+            continue
+        missing = [c for c in (f'is_saturated_{band}', f'replaced_saturated_{band}')
+                   if c not in full.colnames]
+        if missing:
+            raise KeyError(
+                f'forced_filled_{band} is present but {missing} is not; the '
+                f'saturated-neighbour flag cannot be computed from this table')
+        sat = np.zeros(len(full), dtype=bool)
+        for c in (f'is_saturated_{band}', f'replaced_saturated_{band}'):
+            sat |= np.asarray(np.ma.filled(full[c], False), dtype=bool)
+        forced = np.asarray(np.ma.filled(full[f'forced_filled_{band}'], False),
+                            dtype=bool)
+        sep = saturated_neighbour_sep_arcsec(ra, dec, sat, max_sep_arcsec)
+        with np.errstate(invalid='ignore'):
+            near = forced & (sep < radius_arcsec)
+        cols[f'satnbr_sep_{band}'] = sep.astype(np.float32)
+        cols[f'forced_satnbr_{band}'] = near
+    return cols
+
 
 def _check_tile_kind(tile_kind):
     if tile_kind not in TILE_KINDS:
@@ -217,6 +323,10 @@ REF_DEC_COL = 'skycoord_ref.dec'
 
 class MixedRollCorrectionError(ValueError):
     """Raised when the input tiles mix roll-corrected and raw catalogs."""
+
+
+class DoubleRollCorrectionError(ValueError):
+    """A tile carries the roll twice: catalog-level and frame-level."""
 
 
 class OverlapGateError(RuntimeError):
@@ -335,6 +445,33 @@ def _header_roll_upstream_provenance(path):
     return (None, None)
 
 
+def tile_roll(path, obsid):
+    """How the tile at ``path`` carries the field roll.
+
+    Returns ``dict(roll_corrected, roll_source, frame_roll, roll_reason)``.
+    ``roll_source`` is ``'catalog'`` (``ROLLCCAT``), ``'frame'`` (verified
+    chain to rolled exposure frames; ``frame_roll`` is that record) or ``None``
+    (not verified rolled; ``roll_reason`` says why).  Raises
+    ``DoubleRollCorrectionError`` for a tile with ``ROLLCCAT`` whose merged
+    per-exposure catalogs carry a roll too (whether or not the frames still
+    verify), and ``InconsistentFrameRollError`` for one whose inputs
+    disagree."""
+    by_catalog = _header_roll_corrected(path)
+    frame = tile_frame_roll_state(path, obsid)
+    if by_catalog and frame.inputs_arcsec is not None:
+        raise DoubleRollCorrectionError(
+            f'tile {obsid} ({path}) carries ROLLCCAT and was also fit on rolled '
+            f'frames ({frame.inputs_arcsec} arcsec): the roll is applied twice')
+    if by_catalog:
+        return dict(roll_corrected=True, roll_source='catalog',
+                    frame_roll=None, roll_reason=None)
+    if frame.rolled:
+        return dict(roll_corrected=True, roll_source='frame',
+                    frame_roll=frame.record, roll_reason=None)
+    return dict(roll_corrected=False, roll_source=None, frame_roll=None,
+                roll_reason=frame.reason)
+
+
 def discover_bands(colnames):
     """Bands present in a tile's schema, discovered from ``flux_jy_<band>``
     column names (NOT hardcoded -- a schema change becomes visible instead of
@@ -347,21 +484,24 @@ def discover_bands(colnames):
     return bands
 
 
-def assert_no_mixed_roll_correction(tile_roll_flags):
+def assert_no_mixed_roll_correction(tile_roll_flags, reasons=None):
     """``tile_roll_flags``: ``{obsid: bool}``. Raise if the set mixes True/False
     -- either every tile in this run comes from the roll-corrected directory,
     or none does; a silent mix would merge a corrected tile against a raw one
-    as though they shared a frame."""
+    as though they shared a frame.  ``reasons`` (``{obsid: str}``) says why a
+    tile was not verified as rolled."""
     values = set(tile_roll_flags.values())
     if len(values) > 1:
         corrected = sorted(o for o, v in tile_roll_flags.items() if v)
         raw = sorted(o for o, v in tile_roll_flags.items() if not v)
+        why = ''.join(f'\n  tile {o}: {reasons[o]}' for o in raw[:10]
+                      if reasons and reasons.get(o))
         raise MixedRollCorrectionError(
             f'mixed roll-corrected input: {len(corrected)} tile(s) '
             f'roll-corrected ({corrected[:10]}{"..." if len(corrected) > 10 else ""}), '
             f'{len(raw)} tile(s) raw ({raw[:10]}{"..." if len(raw) > 10 else ""}). '
             f'Point --input-dir at either an all-corrected or an all-raw '
-            f'directory, never a mix.')
+            f'directory, never a mix.{why}')
 
 
 # ---------------------------------------------------------------------------
@@ -556,12 +696,18 @@ def dedup_match_table(match_table, dedup_radius_arcsec=DEFAULT_DEDUP_RADIUS_ARCS
 # ---------------------------------------------------------------------------
 # Gather phase: pull the FULL rows of the survivors, tile by tile
 # ---------------------------------------------------------------------------
-def gather_survivor_rows(tile_paths, match_table, keep, also_in_tiles):
+def gather_survivor_rows(tile_paths, match_table, keep, also_in_tiles,
+                         satnbr_bands=None):
     """Re-read each tile's FULL table once, select only its surviving rows
     (by the ``tile_row`` indices recorded in ``match_table``), stamp
     ``also_in_tiles`` / ``joint_tile``, and vstack. Each tile's full table is
     read once and then dropped, so peak RAM never holds more than one tile's
     full columns plus the accumulating output.
+
+    ``satnbr_bands`` (bands, ``m8_dedup`` only) adds ``satnbr_sep_<band>`` and
+    ``forced_satnbr_<band>`` (see ``forced_satnbr_columns``), computed from each
+    tile's FULL table so a saturated source whose own row lost the cross-tile
+    dedup still counts as a neighbour.
     """
     obsid_arr = np.asarray(match_table['obsid'])
     tile_row_arr = np.asarray(match_table['tile_row'])
@@ -579,6 +725,9 @@ def gather_survivor_rows(tile_paths, match_table, keep, also_in_tiles):
         order = np.argsort(rows)
         full = Table.read(path)
         sel = full[rows[order]]
+        if satnbr_bands:
+            for name, arr in forced_satnbr_columns(full, satnbr_bands).items():
+                sel[name] = arr[rows[order]]
         sel['joint_tile'] = obsid
         sel['also_in_tiles'] = np.asarray(also_in_tiles)[m_keep][order].astype(str)
         out_chunks.append(sel)
@@ -610,9 +759,15 @@ def build_joint_catalog(input_dir, obsids=None,
     _check_tile_kind(tile_kind)
     tile_paths = discover_tile_paths(input_dir, obsids=obsids,
                                      tile_kind=tile_kind)
-    roll_flags = {o: _header_roll_corrected(p) for o, p in tile_paths.items()}
-    assert_no_mixed_roll_correction(roll_flags)
+    rolls = {o: tile_roll(p, o) for o, p in tile_paths.items()}
+    roll_flags = {o: r['roll_corrected'] for o, r in rolls.items()}
+    assert_no_mixed_roll_correction(
+        roll_flags, reasons={o: r['roll_reason'] for o, r in rolls.items()})
     roll_corrected = next(iter(roll_flags.values())) if roll_flags else False
+    for o, r in rolls.items():
+        how = (f"{r['roll_source']}-level" if r['roll_corrected']
+               else f"not verified ({r['roll_reason']})")
+        print(f'roll: tile {o}: {how}', flush=True)
     roll_table_prov = {o: _header_roll_table_provenance(p)
                        for o, p in tile_paths.items()}
     roll_upstream_prov = {o: _header_roll_upstream_provenance(p)
@@ -631,8 +786,9 @@ def build_joint_catalog(input_dir, obsids=None,
         match_table, dedup_radius_arcsec=dedup_radius_arcsec)
     n_clusters = int(np.sum(np.asarray(also_in_tiles) != ''))
 
+    satnbr_bands = bands if tile_kind == TILE_KIND_M8_DEDUP else None
     combined, rows_in_out = gather_survivor_rows(
-        tile_paths, match_table, keep, also_in_tiles)
+        tile_paths, match_table, keep, also_in_tiles, satnbr_bands=satnbr_bands)
 
     prov = dict(
         pipeline_tag=get_pipeline_tag(),
@@ -662,7 +818,7 @@ def build_joint_catalog(input_dir, obsids=None,
             o: dict(
                 path=p,
                 sha1=_sha1_file(p),
-                roll_corrected=roll_flags[o],
+                **rolls[o],
                 tile_pipeline_tag=_tile_pipeline_tag(p),
                 rollctab=roll_table_prov[o][0],
                 rollcver=roll_table_prov[o][1],
@@ -673,6 +829,7 @@ def build_joint_catalog(input_dir, obsids=None,
             for o, p in tile_paths.items()
         },
         miri_crossmatch='OUT OF SCOPE -- see issue #956 and _miri_crossmatch_todo()',
+        forced_satnbr=_satnbr_provenance(combined, satnbr_bands),
     )
     combined.meta['CMZNFLD'] = len(tile_paths)
     combined.meta['CMZDEDR'] = float(dedup_radius_arcsec)
@@ -680,7 +837,30 @@ def build_joint_catalog(input_dir, obsids=None,
     combined.meta['GCTAG'] = prov['pipeline_tag']
     if tile_kind == TILE_KIND_M8_DEDUP:
         combined.meta['CMZTKIND'] = tile_kind
+        # absent (not 0.0) when the flag was not computed, so a FITS-only
+        # reader cannot mistake "not computed" for a zero radius
+        if prov['forced_satnbr']['bands']:
+            combined.meta['CMZSATNR'] = SATNBR_RADIUS_ARCSEC
     return combined, prov
+
+
+def _satnbr_provenance(combined, satnbr_bands):
+    """Provenance block for the saturated-neighbour columns: the radius, the
+    definition, and how many forced rows each band flagged.  ``bands`` is empty
+    (not an error) for ``m7_oksep`` or for tiles with no ``forced_filled_*``."""
+    bands = {b: int(np.sum(combined[f'forced_satnbr_{b}']))
+             for b in (satnbr_bands or ())
+             if f'forced_satnbr_{b}' in combined.colnames}
+    return dict(
+        radius_arcsec=SATNBR_RADIUS_ARCSEC,
+        max_sep_arcsec=SATNBR_MAX_SEP_ARCSEC,
+        saturated_definition='is_saturated_<band> | replaced_saturated_<band>, same tile',
+        scope_note=('saturated sources of the row\'s own tile only; a saturated star '
+                    'across a tile boundary is not seen, so the flag is a lower bound '
+                    'within max_sep_arcsec of a tile edge'),
+        n_flagged=bands,
+        bands=sorted(bands),
+    )
 
 
 def _miri_crossmatch_todo():

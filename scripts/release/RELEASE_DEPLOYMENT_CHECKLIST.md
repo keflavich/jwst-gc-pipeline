@@ -238,6 +238,15 @@ a plain dry run (no `--stage` needed).
   separately (they are reduced in separate batches). v1.1's sickle set trips both
   legs: F210M 2026-04-19 / `jwst_1535.pmap` against four bands 2026-06-27 /
   `jwst_1537.pmap`.
+- **One destreak generation per mosaic (BLOCKING).** `check_destreak_generation` reads
+  each staged NIRCam science mosaic's `HDRTAB` `FILENAME` column, resolves those
+  members beside the mosaic, and classifies each by its primary-header `DESTRKMD`
+  (`submap` / `insitu` / absent = `legacy`, pre-#465). More than one generation in one
+  mosaic REFUSES (rc 2) and is **not** gated behind `--refuse-mixed-generations`; no
+  override. Members missing on disk are reported as unverified (count), not refused;
+  MIRI/NIRISS mosaics and mosaics with no `HDRTAB` are skipped with a note. Brick 1182
+  o004 (2026-09-01): NRCA `insitu`, NRCB `legacy`, left/right half median F200W 5.97 vs
+  2.13 MJy/sr, F444W 15.25 vs 4.15.
 
 ## 4. Catalog provenance
 - Release uses the current complete vetted products
@@ -273,19 +282,30 @@ Two consequences for a release:
 10678 has a cross-band merge per tile but none field-wide, so its catalogs are the
 single all-tile table built by `jwst_gc_pipeline.cmz.treasury_joint_catalog` plus
 the per-tile m8 table of every tile that build read (taken from the same
-roll-corrected snapshot directory, hardlinked when on the same filesystem). The
-m8 tables are unfiltered; the joint build reads each tile's quality-cut m7 table. Both are
-staged together with
+directory, hardlinked when on the same filesystem). With `--tile-kind m7_oksep`
+(the default) the joint build reads each tile's quality-cut m7 table and the m8
+tables are unfiltered; with `--tile-kind m8_dedup` it reads, and the release
+ships, the same de-duplicated m8 tables. Both are staged together with
 `stage_release.py --field gc-treasury --joint-catalog` (on its own, before or after
 `--exposures-only`; gc-treasury ships no mosaic). `stage_joint_catalog` picks the
 newest build under `joint_catalog_root` unless `--joint-catalog-dir` names one, and
 refuses (exit 2) — writing nothing — when the build's own provenance
 (`*.prov.json`) shows an unresolved overlap-gate failure, a build that is not (or
 only partly) roll-corrected, or an empty table, and when any tile lacks an m8
-table or its m8 table's `ROLLCTAB` or `GCTAG` differs from the tile the build read. A recorded `gate_override` reason
-in the provenance is the only way an overlap failure may still ship; check for
-it, and for `MANIFEST.json`'s `joint_catalog.gate_override`, before trusting a
-"staged cleanly" run.
+table or its m8 table's roll correction or `GCTAG` differs from the tile the build
+read. A recorded `gate_override` reason in the provenance is the only way an
+overlap failure may still ship; check for it, and for `MANIFEST.json`'s
+`joint_catalog.gate_override`, before trusting a "staged cleanly" run.
+
+Each tile records how it carries the field roll (`roll_source` in the provenance):
+
+- `catalog` — positions rotated after fitting (`ROLLCCAT`/`ROLLCTAB`). The gate
+  compares the table version's angle with the current `roll_corrections.csv`.
+- `frame` — the catalogs were fit on frames whose image WCS already carried the
+  roll. The build verifies this from files (tile header's per-exposure inputs →
+  each per-exposure catalog's `ROLLCORR`/`ROLLARC` → its frame;
+  `cmz/frame_roll_lineage.py`), and the gate compares the recorded angle with the
+  current table. Such a tile must not also carry `ROLLCTAB`.
 
 ## 5. Versioning & provenance
 - MANIFEST per-file version bumped; webpage version column updated.

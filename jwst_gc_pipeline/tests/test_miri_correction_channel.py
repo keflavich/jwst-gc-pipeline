@@ -69,15 +69,21 @@ def test_an_already_aligned_miri_frame_does_not_skip_silently():
 
 
 def test_the_miri_reducer_sums_the_table_onto_its_constants():
-    """SUM, not replace.  w51 carries a 0.2" MIRI constant and brick 002/001 a
-    (-1.01, 4.12)" per-visit one; a table lookup that REPLACED them would drop
-    both the moment their tables gained any MIRI row."""
+    """SUM, not replace.  w51 carries a 0.2" MIRI constant; a table lookup that
+    REPLACED it would drop it the moment its table gained any MIRI row.
+
+    The brick 002/001 (-1.01, 4.12)" per-visit constant that used to sit
+    beside it moved into alignment_config on 2026-12-03 (the MIRI-scoped 2221
+    o002 entry), and it must NOT come back here: the recorded bulk already
+    includes it, so keeping both would apply visit 001's term twice."""
     src = (REDUCTION / "PipelineMIRI.py").read_text()
     assert "rashift = rashift + _shift.total_ra * u.arcsec" in src
     assert "decshift = decshift + _shift.total_dec * u.arcsec" in src
-    # and the constants themselves are still there
+    # the w51 constant is still there
     assert "if regionname == 'w51':" in src
-    assert "('brick', '002', '001'): (-1.01, 4.12)," in src
+    # the brick constant is not
+    assert "('brick', '002', '001')" not in src
+    assert "_PER_VISIT_SHIFT = {}" in src
 
 
 # ---------------------------------------------------------------------------

@@ -237,6 +237,9 @@ STAGE_CODE_FILES = {
     'imaging': [
         'jwst_gc_pipeline/reduction/PipelineRerunNIRCAM-LONG.py',
         'jwst_gc_pipeline/reduction/PipelineMIRI.py',
+        'jwst_gc_pipeline/reduction/miri_false_jump.py',
+        'jwst_gc_pipeline/reduction/miri_orientation_correction.py',
+        'jwst_gc_pipeline/reduction/miri_orientation_corrections.csv',
         'jwst_gc_pipeline/reduction/dva_correction.py',
         'jwst_gc_pipeline/reduction/align_to_catalogs.py',
         'jwst_gc_pipeline/reduction/fetch_refs.py',

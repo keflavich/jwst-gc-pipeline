@@ -6,6 +6,7 @@ frames on disk.  Every assertion below is about a step in that chain being read
 rather than guessed -- the failure this guards against is a release offering
 frames that are not the ones behind its own mosaic.
 """
+import hashlib
 import importlib.util
 import json
 import os
@@ -2750,6 +2751,170 @@ def test_stage_joint_catalog_refuses_an_m8_table_from_another_run(
                         lambda path, key: 'run-B' if 'o101' in str(path) else 'run-A')
     with pytest.raises(sr.JointCatalogGateError, match="tile o101: m8 table GCTAG 'run-B'"):
         sr.stage_joint_catalog('zz_joint', 'v9-test', tmp_path / 'releases')
+
+
+# ---------------------------------------------------------------------------
+# Tiles fit on roll-corrected frames (roll_source == 'frame')
+# ---------------------------------------------------------------------------
+
+def _make_frame_rolled(sr, build_dir, arc=1.0, dedup=False):
+    """Rewrite a `_joint_build` as a build from frame-rolled tiles: no
+    ROLLCTAB anywhere, each tile with its `frame_roll` record.  With
+    ``dedup``, the table the build read is the shipped m8_dedup one."""
+    prov_path = next(build_dir.glob('*.prov.json'))
+    prov = json.loads(prov_path.read_text())
+    if dedup:
+        prov['tile_kind'] = 'm8_dedup'
+    for obs, tile in prov['tiles'].items():
+        bare = obs.lstrip('o')
+        iteration = 'm8_dedup' if dedup else 'm8'
+        m8 = sr.Path(tile['path']).parent / (
+            'basic_merged_indivexp_photometry_tables_merged_'
+            f'resbgsub_{iteration}_o{bare}.fits')
+        _tile_m8_fits(m8, None)
+        if dedup:
+            tile['path'] = str(m8)
+        tile.update(
+            rollctab=None, roll_source='frame',
+            sha1=hashlib.sha1(sr.Path(tile['path']).read_bytes()).hexdigest(),
+            frame_roll={'program': '10678', 'observation': bare,
+                        'roll_arcsec': arc, 'n_catalogs': 60, 'n_frames': 60,
+                        'rolltab': [f'sha1:{DEFAULT_ROLL_SHA}']})
+    prov_path.write_text(json.dumps(prov))
+    return prov_path
+
+
+def _edit_tile(prov_path, obs, record=None, **changes):
+    prov = json.loads(prov_path.read_text())
+    prov['tiles'][obs].update(changes)
+    if record:
+        prov['tiles'][obs]['frame_roll'].update(record)
+    prov_path.write_text(json.dumps(prov))
+
+
+def test_check_joint_catalog_accepts_frame_rolled_tiles(sr, tmp_path,
+                                                        monkeypatch):
+    root = _joint_field(sr, monkeypatch, tmp_path)
+    build_dir = _joint_build(root)
+    _make_frame_rolled(sr, build_dir)
+    summary = sr.check_joint_catalog(build_dir)
+    assert summary['roll_corrected'] is True
+    assert summary['roll_sources'] == {'frame': 2}
+    assert summary['roll_tables'] == {f'sha1:{DEFAULT_ROLL_SHA}': 2}
+
+
+def test_check_joint_catalog_reads_a_missing_roll_source_as_catalog(
+        sr, tmp_path, monkeypatch):
+    root = _joint_field(sr, monkeypatch, tmp_path)
+    summary = sr.check_joint_catalog(_joint_build(root))
+    assert summary['roll_sources'] == {'catalog': 2}
+
+
+@pytest.mark.parametrize('changes, record, match', [
+    ({}, {'roll_arcsec': 1.5}, 'disagrees with the CURRENT'),
+    ({}, {'roll_arcsec': None}, 'disagrees with the CURRENT'),
+    ({}, {'roll_arcsec': float('nan')}, 'disagrees with the CURRENT'),
+    ({}, {'observation': '100'}, "'frame_roll' record is for"),
+    ({}, {'program': '2221'}, "'frame_roll' record is for"),
+    ({}, {'n_frames': 0}, 'n_frames=0'),
+    ({}, {'n_catalogs': None}, 'n_catalogs=None'),
+    ({'frame_roll': None}, None, "no 'frame_roll' record"),
+    ({'rollctab': f'sha1:{DEFAULT_ROLL_SHA}'}, None, 'applied twice'),
+    ({'roll_source': None}, None, 'roll_source=None'),
+    ({'roll_source': 'header'}, None, "roll_source='header'"),
+    ({'roll_source': 'catalog'}, None, 'carries no ROLLCTAB'),
+])
+def test_check_joint_catalog_refuses_a_bad_frame_rolled_tile(
+        sr, tmp_path, monkeypatch, changes, record, match):
+    root = _joint_field(sr, monkeypatch, tmp_path)
+    build_dir = _joint_build(root)
+    prov_path = _make_frame_rolled(sr, build_dir)
+    _edit_tile(prov_path, 'o101', record=record, **changes)
+    with pytest.raises(sr.JointCatalogGateError, match=match):
+        sr.check_joint_catalog(build_dir)
+
+
+def test_check_joint_catalog_reads_rollctab_from_a_frame_tile_header(
+        sr, tmp_path, monkeypatch):
+    root = _joint_field(sr, monkeypatch, tmp_path)
+    build_dir = _joint_build(root)
+    prov_path = _make_frame_rolled(sr, build_dir)
+    tile = json.loads(prov_path.read_text())['tiles']['o101']['path']
+    _tile_m8_fits(tile, f'sha1:{DEFAULT_ROLL_SHA}')
+    with pytest.raises(sr.JointCatalogGateError, match='applied twice'):
+        sr.check_joint_catalog(build_dir)
+
+
+def test_stage_joint_catalog_stages_a_frame_rolled_dedup_build(sr, tmp_path,
+                                                               monkeypatch):
+    root = _joint_field(sr, monkeypatch, tmp_path)
+    _make_frame_rolled(sr, _joint_build(root), dedup=True)
+    field_dir, _ = sr.stage_joint_catalog('zz_joint', 'v9-test',
+                                          tmp_path / 'releases')
+    manifest = json.loads((field_dir / 'MANIFEST.json').read_text())
+    assert manifest['joint_catalog']['roll_sources'] == {'frame': 2}
+    tiles = [f for f in manifest['files'] if f['kind'] == 'catalog_tile']
+    assert len(tiles) == 2 and all('m8_dedup' in f['dest'] for f in tiles)
+    readme = (field_dir / 'README.md').read_text()
+    assert 'image WCS already carried the roll' in readme
+    assert 'rotated at catalog level' not in readme
+
+
+def test_frame_rolled_dedup_table_must_be_the_one_the_build_read(
+        sr, tmp_path, monkeypatch):
+    root = _joint_field(sr, monkeypatch, tmp_path)
+    build_dir = _joint_build(root)
+    prov_path = _make_frame_rolled(sr, build_dir, dedup=True)
+    tile = sr.Path(json.loads(prov_path.read_text())['tiles']['o101']['path'])
+    tile.write_bytes(tile.read_bytes() + b' ' * 2880)
+    with pytest.raises(sr.JointCatalogGateError,
+                       match='tile o101: m8 table changed since the joint build'):
+        sr.discover_tile_catalogs(build_dir)
+
+
+def test_frame_rolled_tile_table_must_not_carry_rollctab(sr, tmp_path,
+                                                         monkeypatch):
+    root = _joint_field(sr, monkeypatch, tmp_path)
+    build_dir = _joint_build(root)
+    prov_path = _make_frame_rolled(sr, build_dir, dedup=True)
+    tile = json.loads(prov_path.read_text())['tiles']['o101']['path']
+    _tile_m8_fits(tile, f'sha1:{DEFAULT_ROLL_SHA}')
+    with pytest.raises(sr.JointCatalogGateError,
+                       match='tile o101: m8 table carries ROLLCTAB'):
+        sr.discover_tile_catalogs(build_dir)
+
+
+@pytest.mark.parametrize('outcome, match', [
+    ('rolled', None),
+    ('raw', 'not verified as fit on rolled frames: inputs are raw'),
+    ('other_angle', 'rolled by 2.0 arcsec'),
+    ('inconsistent', 'inputs disagree'),
+])
+def test_unfiltered_m8_table_of_a_frame_rolled_tile_is_checked_itself(
+        sr, tmp_path, monkeypatch, outcome, match):
+    """An m7 build ships an m8 table the build never read: it needs its own
+    lineage."""
+    from jwst_gc_pipeline.cmz import frame_roll_lineage as frl
+    root = _joint_field(sr, monkeypatch, tmp_path)
+    build_dir = _joint_build(root)
+    _make_frame_rolled(sr, build_dir)
+
+    def fake_state(path, obsid):
+        if 'o101' not in path or outcome == 'rolled':
+            return frl.FrameRollState(True, record={'roll_arcsec': 1.0})
+        if outcome == 'raw':
+            return frl.FrameRollState(False, reason='inputs are raw')
+        if outcome == 'other_angle':
+            return frl.FrameRollState(True, record={'roll_arcsec': 2.0})
+        raise frl.InconsistentFrameRollError('inputs disagree')
+
+    monkeypatch.setattr(frl, 'tile_frame_roll_state', fake_state)
+    if match is None:
+        assert [obs for obs, _ in sr.discover_tile_catalogs(build_dir)] == [
+            'o100', 'o101']
+        return
+    with pytest.raises(sr.JointCatalogGateError, match=match):
+        sr.discover_tile_catalogs(build_dir)
 
 
 # --- #1104: --exposures-only honours the dry-run default --------------------

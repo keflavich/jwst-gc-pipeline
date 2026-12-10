@@ -52,7 +52,14 @@ def test_every_entry_can_route_a_nircam_correction(entry):
     change to that default cannot quietly move this invariant.
     """
     field = _first_field(entry)
-    for instrument in (None, 'nircam'):
+    # An instrument-scoped entry is only ever resolved for its own
+    # instruments; asking it as NIRCam / unscoped would test its unscoped
+    # neighbour instead (2221 o002: the MIRI entry vs the NIRCam locked one).
+    instruments = entry.instruments if entry.instruments else (None, 'nircam')
+    for instrument in instruments:
+        if entry.instruments:
+            assert AC.resolve(entry.proposal, field,
+                              instrument=instrument) is entry
         channel = AC.offsets_channel(entry.proposal, field,
                                      instrument=instrument)
         assert channel != AC.CHANNEL_NONE, (
@@ -86,8 +93,9 @@ def test_cloudef_precedent_unchanged():
 @pytest.mark.parametrize("proposal,field,visit,filt,expect", [
     ("1334", "001", "jw01334001001", "F090W", (-1832.1, -708.2)),
     ("1334", "001", "jw01334001001", "F444W", (-1852.7, -710.7)),
-    ("1979", "002", "jw01979002001", "F150W2", (104.7, -180.3)),
-    ("1979", "003", "jw01979003001", "F322W2", (-1914.7, 546.9)),
+    # m4: one bulk per visit since 2026-12-07 (JWST-GC/data-qa#390)
+    ("1979", "002", "jw01979002001", "F150W2", (-66.4, 13.1)),
+    ("1979", "003", "jw01979003001", "F322W2", (-2041.9, 426.3)),
 ])
 def test_recorded_bulk_values_are_untouched(proposal, field, visit, filt, expect):
     """Routing the jitter must not disturb the hand-measured bulk.

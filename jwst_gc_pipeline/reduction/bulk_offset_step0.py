@@ -443,7 +443,7 @@ BULK_VISITS_MIXED = 'visits_mixed'          # some visits tied, others not
 BULK_VISITS_DISAGREE = 'visits_disagree'    # all tied, but to different values
 
 
-def bulk_tie_state(proposal_id, field):
+def bulk_tie_state(proposal_id, field, instrument=None):
     """Return one of ``BULK_RECORDED`` / ``BULK_IN_TABLE`` / ``BULK_NONE``.
 
     Most fields the pipeline spends its time on (brick, cloudc, sgrc, W51) carry
@@ -451,11 +451,14 @@ def bulk_tie_state(proposal_id, field):
     "tied, but by a table" into "nothing on record" would send those fields into
     MEASURE mode and print a recommendation to record a tie they already have --
     the same undeterminable-vs-negative conflation this module exists to avoid.
+
+    ``instrument`` selects an instrument-scoped ``alignment_config`` entry
+    (2221 o002 MIRI); omitted, the unscoped answer.
     """
     from jwst_gc_pipeline.reduction.alignment_config import (
         RECORDED_BULK, TABLE_CONSENSUS, TABLE_LOCKED, resolve,
     )
-    cfg = resolve(proposal_id, field)
+    cfg = resolve(proposal_id, field, instrument=instrument)
     if cfg is None:
         return BULK_NONE
     if cfg.source == RECORDED_BULK:
@@ -466,8 +469,13 @@ def bulk_tie_state(proposal_id, field):
 
 
 def recorded_bulk_mas(basepath, proposal_id, field, filtername, visit,
-                      dec_deg, frame_name=None):
+                      dec_deg, frame_name=None, instrument=None):
     """The bulk tie on record for this (visit, filter), as ``(value, status)``.
+
+    ``instrument`` selects an instrument-scoped ``alignment_config`` entry; when
+    omitted it is read from ``frame_name``'s module token (``mirimage`` ->
+    MIRI), so a MIRI frame of 2221 o002 gets the MIRI entry and not the NIRCam
+    prime's locked table, which has no MIRI rows.
 
     ``value`` is ON-SKY mas, or ``None`` when there is nothing to compare
     against.  ``status`` says WHY, and the distinction is the point:
@@ -484,7 +492,9 @@ def recorded_bulk_mas(basepath, proposal_id, field, filtername, visit,
     """
     from jwst_gc_pipeline.reduction import alignment_config as ac
 
-    cfg = ac.resolve(proposal_id, field)
+    if instrument is None and frame_name:
+        instrument = ac.instrument_from_frame_name(frame_name)
+    cfg = ac.resolve(proposal_id, field, instrument=instrument)
     if cfg is None:
         return None, BULK_NOT_CONFIGURED
     cosd = np.cos(np.radians(float(dec_deg)))

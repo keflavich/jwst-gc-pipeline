@@ -39,13 +39,13 @@ def test_other_fields_keep_tweakreg(proposal, field):
 
 def test_flag_needs_a_consensus_table(monkeypatch):
     cfg = replace(AC.resolve('3571', '001'), source=AC.TABLE_LOCKED)
-    monkeypatch.setattr(AC, 'resolve', lambda proposal_id, field: cfg)
+    monkeypatch.setattr(AC, 'resolve', lambda proposal_id, field, instrument=None: cfg)
     assert not AC.table_only_tie('3571', '001')
 
 
 def test_the_miri_reducer_skips_tweakreg_on_a_table_only_field():
     src = (Path(AC.__file__).resolve().parent / 'PipelineMIRI.py').read_text()
-    branch = src.split('elif table_only_tie(proposal_id, field):')[1]
+    branch = src.split("elif table_only_tie(proposal_id, field, instrument='miri'):")[1]
     branch = branch.split('if abs_refcat is not None:')[0]
     # the whole TweakRegStep: the relative fit runs after the table shift too
     assert "tweakreg_parameters['skip'] = True" in branch

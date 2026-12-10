@@ -85,15 +85,17 @@ def _entry(proposal):
     return cfg
 
 
-def test_m4_o002_differential_matches_the_measured_gate_residual():
-    """m4 o002 F322W2 minus F150W2 in the vetted catalogs is (-547.5, +92.7)
-    mas; the recorded bulks differ by (-547.6, +92.4) mas.  The m7 gate reports
-    anchor minus filter, (+548.3, -92.5) mas.  Re-keying the 1979 bulks to one
-    per visit changes this pin."""
-    row = bulk_spread_by_visit(_entry('1979'))['jw01979002001']
+@pytest.mark.parametrize('visit', ['jw01979002001', 'jw01979003001'])
+def test_m4_bulks_are_one_per_visit(visit):
+    """m4 recorded one bulk per (visit, filter) until 2026-12-07, and the o002
+    pair differed by (-547.6, +92.4) mas -- the same (-547.5, +92.7) mas the
+    vetted F322W2-minus-F150W2 catalogs showed and the m7 gate reported as
+    (+548.3, -92.5).  Simultaneous SW/LW frames need one shift, and the
+    re-measured per-band totals agree to <=1.7 mas (JWST-GC/data-qa#390), so
+    each visit now carries a single value and no cross-filter differential."""
+    row = bulk_spread_by_visit(_entry('1979'))[visit]
     assert row['anchor'] == 'F150W2'
-    assert row['differential_mas']['F322W2'] == pytest.approx(
-        (-547.6, 92.4), abs=0.05)
+    assert row['max_differential_mas'] == pytest.approx(0.0, abs=1e-9)
 
 
 def test_m92_f090w_differential_matches_the_recorded_bulks():

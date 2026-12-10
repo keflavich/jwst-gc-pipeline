@@ -727,7 +727,15 @@ than five independent checks would be.
     statistic and is NOT caught (a 2% corner of a footprint predicts ~24 pairs
     and reads clean).  `n_skipped` / `skipped_expected_pairs` record how much of
     the field got no coverage verdict, so a `clean=True` over silently unchecked
-    cells is distinguishable from one over a field that was checked.  The
+    cells is distinguishable from one over a field that was checked.  A cell
+    whose prediction clears `min_stars` and that is not lost by the coverage
+    bar, but that holds fewer than `min_stars` matched pairs and so was never
+    measured (typically because the opt-in `REF_SIGMA_CUT_ENABLE` sigma cut
+    removed some of them), is counted in `n_skipped` as well as in
+    `n_dropped_by_cut` and named in `dropped_by_cut_cells`
+    (`reason="dropped_by_cut"`).  Before this it appeared in no list and the
+    map read clean as if it had been checked.  It is an unverified cell, not a
+    flagged one: like any skipped cell it does not by itself change `clean`.  The
     reference bound adds to this limit: where a cell's reference count predicts
     fewer than `min_stars` pairs (the thin-reference nuclear-cluster core), a
     displaced region is NOT caught either.  At nuclear-cluster density (sgra F212N
@@ -1068,6 +1076,20 @@ and the rule in CLAUDE.md is unchanged until then.
   | per-exposure jitter (has an `exposure` or a `module`) | `MAX_CORRECTION_ARCSEC` | **0.5″** | `ASTROM_MAX_CORRECTION_ARCSEC` |
   | per-visit BULK tie (`exposure is None` **and** `module is None`) | `MAX_BULK_CORRECTION_ARCSEC` | **60″** | `ASTROM_MAX_BULK_CORRECTION_ARCSEC` |
 
+  **Declared large shifts.** An exposure that really is arcseconds from the
+  rest of its visit (gc-treasury o113 F770W exposures 4-6) is listed in
+  `reduction/declared_exposure_shifts.csv`, one row per exposure, with a reason.
+  The consensus-table writer (`seed_offsets_table_from_consensus`) then accepts a
+  value past the ceiling for exactly that (visit, filter, exposure, module,
+  vgroup) when each axis is within 50 mas of the declared shift and its
+  declination within 0.1 deg of the declared one, both for the incoming
+  correction and for the resulting row. The 50 mas does not follow
+  `ASTROM_MAX_CORRECTION_ARCSEC`. A doubled, sign-flipped or undeclared shift is
+  refused as before, and `update_offsets_table` ignores the list.
+  Without a declaration, one such row makes every later write to the table fail,
+  because the resulting-row check covers all rows. Write declared rows with
+  `scripts/reduction/apply_declared_shifts.py`.
+
   Jitter is mas-scale by construction, so 0.5″ is already generous — that is the
   gate cloudef needed (its +102″ runaway was written to a per-EXPOSURE row). The
   bulk tie is deliberately loose because a wrong-guide-star visit really is
@@ -1296,6 +1318,19 @@ Two consequences follow, and both are enforced in code:
 Set an override to record a decision you have already justified by other
 means. A red gate stays red: the override is the record, not the justification (same policy as
 `ALLOW_REGISTRATION_FAIL`).
+
+### Inherited bulk terms at the release gate
+
+A band that inherits its bulk (`alignment_config.InheritedBulk`; 10678 MIRI
+F770W from F212N) is still measured against the reference catalog at m2. The
+checkpoint writes that bulk term into the record and then drops it
+(`cataloging._drop_inherited_bulk_corrections`), so no later run clears it.
+`check_astrometry_checkpoints.py` lists such a MIRI `consensus->reference`
+term and does not refuse while it is under `INHERITED_BULK_CAP_MAS` = 20 mas. At
+20 mas or more, or with an unreadable size, it refuses like any other unapplied
+correction; the remedy is to check the inheritance, not to write a table row
+(`apply_m2_checkpoint_corrections.py` does not drop these terms). Per-exposure
+corrections are not affected.
 
 ## Merge-time registration onto the m2 consensus (m3+ merges)
 

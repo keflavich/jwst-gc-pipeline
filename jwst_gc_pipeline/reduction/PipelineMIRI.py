@@ -52,6 +52,7 @@ from jwst.tweakreg.utils import adjust_wcs
 from jwst.datamodels import ImageModel
 
 from jwst_gc_pipeline.reduction.align_to_catalogs import merge_a_plus_b
+from jwst_gc_pipeline.reduction.miri_false_jump import JUMP_POST_HOOK
 
 import crds
 import jwst
@@ -271,6 +272,18 @@ def relocate_manifest_products(manifest, output_dir):
                 )
         except shutil.Error as ex:
             print(f"Failed to move file with error {ex}")
+
+
+def cal_member_name(expname):
+    """The ``_cal.fits`` name of an association member.
+
+    The alignment loop in ``main`` rewrites the association with ``_align.fits``
+    members, so on a re-run the members no longer name the ``_cal.fits`` files.
+    """
+    cal_name = expname.replace('_align.fits', '_cal.fits')
+    if not cal_name.endswith('_cal.fits'):
+        raise ValueError(f"association member {expname} is neither _cal nor _align")
+    return cal_name
 
 
 def main(filtername, Observations=None, regionname='brick',
@@ -513,24 +526,28 @@ def main(filtername, Observations=None, regionname='brick',
         print(f"In cwd={os.getcwd()}")
         members = asn_data['products'][0]['members']
         if skip_step1and2:
-            missing_cal = [member['expname'] for member in members if not os.path.exists(member['expname'])]
+            missing_cal = [member['expname'] for member in members
+                           if not os.path.exists(cal_member_name(member['expname']))]
             if len(missing_cal) == 0:
                 print("Skipped step 1 and step2")
             else:
                 print(f"skip_step1and2 requested, but {len(missing_cal)} _cal files are missing; running detector/image2 for missing files")
 
-        if (not skip_step1and2) or (skip_step1and2 and len([member['expname'] for member in members if not os.path.exists(member['expname'])]) > 0):
+        if (not skip_step1and2) or missing_cal:
             # re-calibrate uncal files -> cal files *without* suppressing first group
             for member in members:
                 assert f'{jw_prefix(proposal_id)}{field}' in member['expname']
-                cal_name = member['expname']
+                cal_name = cal_member_name(member['expname'])
                 if skip_step1and2 and os.path.exists(cal_name):
                     continue
 
                 print(f"DETECTOR PIPELINE on {cal_name}")
                 print("Detector1Pipeline step")
                 # from Hosek: expand_large_events -> false; turn off "snowball" detection
+                # The post-hook undoes JUMP flags that leave a bright star's center
+                # with one usable group; see miri_false_jump.py.
                 detector1_steps = {'ramp_fit': {'suppress_one_group': False},
+                                   'jump': {'post_hooks': [JUMP_POST_HOOK]},
                                    'refpix': {'use_side_ref_pixels': True}}
                 if marshall_tuning:
                     detector1_steps.update({'saturation': {'skip': True, 'n_pix_grow_sat': 0},
@@ -559,13 +576,8 @@ def main(filtername, Observations=None, regionname='brick',
         for member in asn_data['products'][0]['members']:
             print(f"Running  maybe alignment on {member}")
             fname = member['expname']
-            # Idempotent re-run: this loop rewrites the asn with _align.fits
-            # members at the end (json.dump below), so on a RE-RUN the members
-            # are already _align.fits and the old `assert _cal.fits` failed.
-            # Normalize back to the _cal.fits source, then re-copy + re-align
-            # fresh from cal each run.
-            cal_name = fname.replace("_align.fits", "_cal.fits")
-            assert cal_name.endswith('_cal.fits'), cal_name
+            # Re-copy + re-align fresh from cal each run.
+            cal_name = cal_member_name(fname)
             align_name = cal_name.replace("_cal.fits", "_align.fits")
             member['expname'] = align_name
             # copyFILE (data only), NOT copy: shutil.copy also copymode()s the
@@ -642,7 +654,7 @@ def main(filtername, Observations=None, regionname='brick',
                   f"only per-frame correction")
             tweakreg_parameters['skip'] = True
             abs_refcat = None
-        elif table_only_tie(proposal_id, field):
+        elif table_only_tie(proposal_id, field, instrument='miri'):
             print(f"TweakRegStep SKIPPED: {proposal_id} o{field} is "
                   f"table_only_tie (alignment_config); the consensus offsets "
                   f"table is the only per-frame correction")
@@ -854,14 +866,17 @@ def fix_alignment(fn, proposal_id=None, regionname='brick', field=None, basepath
     # that standard tweakreg/refcat alignment CANNOT recover (too few F2550W
     # refcat counterparts at 25um; frame-vs-mosaic cross-correlation follows each
     # visit locally and is circular).  Left uncorrected it makes a DOUBLED star
-    # and a tile-boundary SEAM where the two visits' tiles abut.  Values measured
-    # from per-visit sub-mosaics vs NIRCam-confirmed stars (brick F2550W obs002
-    # visit001 = the v14 fix that achieved the seamless mosaic; the standard
-    # pipeline applying NO per-visit shift is the seam regression).
+    # and a tile-boundary SEAM where the two visits' tiles abut.
     # (regionname, field/obs, visit) -> (dRA arcsec, dDec arcsec).
-    _PER_VISIT_SHIFT = {
-        ('brick', '002', '001'): (-1.01, 4.12),
-    }
+    #
+    # EMPTY since 2026-12-03.  Its one entry, brick 2221 o002 visit 001
+    # (-1.01, 4.12)", corrected only the inter-visit term: both visits kept a
+    # shared 3.85" pointing error.  The full per-visit tie now lives in
+    # alignment_config (the MIRI-scoped 2221 o002 RECORDED_BULK entry), where
+    # resolve_shift below applies it and m2 can refine it.  Keeping the
+    # constant here as well would apply visit 001's inter-visit term twice.
+    # Put a new per-visit tie in alignment_config, not here.
+    _PER_VISIT_SHIFT = {}
     _pvs = _PER_VISIT_SHIFT.get((regionname, str(field), str(visit)))
     if _pvs is not None:
         rashift = _pvs[0] * u.arcsec
@@ -886,8 +901,30 @@ def fix_alignment(fn, proposal_id=None, regionname='brick', field=None, basepath
     # codebase already uses (`unified_alignment._shift_from_recorded_bulk`): the
     # hand-measured constant is the STARTING bulk and the checkpoint's tie is
     # the residual measured ON TOP of an already-shifted frame.  Replacing it
-    # would silently drop w51's 0.2" and brick 002/001's (-1.01, 4.12)" the
-    # moment their tables gained any MIRI row.
+    # would silently drop w51's 0.2" the moment its table gained any MIRI
+    # row.  (Brick 002/001's (-1.01, 4.12)" is no longer a constant here: since
+    # 2026-12-03 it is inside the 2221 o002 MIRI entry's recorded bulk, so
+    # restoring it in _PER_VISIT_SHIFT would apply it twice.)
+    # An inherited bulk is resolved against the roll the frame carries
+    # (resolve_shift subtracts that translation, #1402), so roll BEFORE the
+    # shift, as the NIRCam reducer does.  Rolling afterwards would move the
+    # frame by the translation again.
+    from jwst_gc_pipeline.reduction.alignment_config import inherited_bulk
+    if inherited_bulk(proposal_id, field, 'mirimage') is not None:
+        from jwst_gc_pipeline.reduction.roll_correction import (
+            ensure_roll_before_shift)
+        ensure_roll_before_shift(fn)
+
+    # MIRI in-frame orientation (#1435): every MIRI frame measured sits rotated
+    # +50..+68" against VIRAC2/Gaia, which no shift removes.  Rotate the whole
+    # visit rigidly about its mean reference point, AFTER the roll (the 10678
+    # value is measured on top of it) and BEFORE the shift.  The visit pivot
+    # keeps the exposures registered to each other and the bulk in place, so
+    # the offsets table stays valid.  MIRI_ORIENTATION_CORRECTION=0 turns it off.
+    from jwst_gc_pipeline.reduction.miri_orientation_correction import (
+        ensure_miri_orientation_before_shift)
+    ensure_miri_orientation_before_shift(fn)
+
     from jwst_gc_pipeline.reduction.unified_alignment import (
         resolve_shift, warn_or_raise_if_stale)
     _shift = resolve_shift(fn, proposal_id, field, filtername, 'mirimage',

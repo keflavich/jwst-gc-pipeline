@@ -23,11 +23,23 @@ direction you look: SIP's own forward->inverse round trip closes to 0.000
 millipixels, so the ``AP_*``/``BP_*`` inverse fit and its solver add nothing
 measurable.
 
-It is position-dependent and a different surface per detector *and* per filter,
-so no bulk tie removes it; that is exactly the shape of error the astrometric
-gates look for (2 mas m2 consensus, 5 mas m7 cross-filter, 30 mas overlap).
-With the tight fit this package now writes, the residual is ~0.00 mas; on every
-frame written before that fix it is 5-8 mas.
+It is position-dependent, corner-dominated (below ~0.5 mas inside r ~ 600 px on
+a 2048^2 SW detector, >5 mas only in the outer ~100 px), and almost entirely
+NON-AFFINE: removing the best-fit six-parameter affine -- the most general
+correction a frame-level registration can apply -- absorbs only 0.5-5.3% of its
+RMS.  No bulk tie removes it.
+
+It is a **detector** property, not a filter one.  From the 2026-07-30
+measurement made for the astrometry paper: two detectors at fixed filter
+(nrca1 vs nrcb1, F182M) differ by max 4.38 mas (median 0.65); two filters on the
+same detector (F182M vs F212N, nrca1) differ by max 0.70 mas (median 0.15).  So
+it biases inter-detector and inter-module comparisons at the full few-mas level,
+and cross-filter comparisons on the same detector only at the sub-mas level (a
+cross-filter pair on different detectors, e.g. SW vs LW, carries the detector
+term; that case was not measured separately).  With the tight fit this
+package now writes the residual is ~0.00 mas; on every frame written before that
+fix it is 5-8 mas.  The full characterisation is in the astrometry paper draft
+(Overleaf project, not in this repository).
 
 **2. Off-footprint behaviour -- a second, independent defect, and worse than a
 crash.**  SIP's inverse is solved iteratively and diverges outside the frame.

@@ -279,7 +279,7 @@ FIELDS = {
     # `stage_joint_catalog` copies the newest gated build from
     # `joint_catalog_root` into this release's `catalogs/`, and beside it the
     # per-tile m8 table of every tile that build read, taken from the same
-    # roll-corrected snapshot.
+    # directory.
     #
     # Every observation the registry knows is listed rather than globbed, and
     # the list must never be emptied.  `enumerate_field_exposures` skips its
@@ -313,11 +313,10 @@ FIELDS = {
         # `--joint-catalog-dir` names one explicitly.
         "joint_catalog_root": Path("/orange/adamginsburg/jwst/gc-treasury/catalogs_joint"),
         # Instruments whose detector frames `--exposures-from-disk` stages.
-        # NIRCam only: the per-visit image-WCS roll (`image_roll_wcs.py`)
-        # rotates NIRCam frames, and the MIRI F770W parallels still carry
-        # neither that roll nor their bulk correction (#956).  The joint
-        # catalog's roll gate refuses a release that holds an unrotated frame,
-        # so the MIRI frames stay in v1.8 until both corrections exist.
+        # NIRCam only: the MIRI F770W frames stay in v1.8 until they have
+        # been regenerated from `_cal` with the field roll and the inherited
+        # bulk shift (#956, #1402) and checked.  The joint catalog's roll gate
+        # refuses a release that holds an unrotated frame.
         "exposure_instruments": ["NIRCam"],
     },
     "gc2211": {
@@ -1171,6 +1170,12 @@ def same_run_pairs(items):
     nothing, which is the failure mode this gate was written to prevent.  So the
     pairing widens, and ``unpaired`` lets the caller turn a still-empty
     comparison into a refusal rather than a silent pass.
+
+    The OBSERVATION is spelled differently on the two sides for some fields
+    (brick: images untagged, catalogs ``o001``/``o004``).  An untagged image
+    that finds no catalog by its own key is looked up once more by the
+    observation token in its filename -- a lookup only: the returned key keeps
+    the item's own tag, and an image that already paired never changes partner.
     """
     imgs = {(it["filter"], it.get("observation"), _img_module_of(it["src"])): it
             for it in items
@@ -1193,6 +1198,24 @@ def same_run_pairs(items):
     pairs, unpaired = [], []
     for key in sorted(imgs, key=lambda k: (k[0], k[1] or "", k[2] or "")):
         cat = cats.get(key) or cats.get((key[0], key[1], "merged"))
+        if cat is None and key[1] is None:
+            # LOOKUP ONLY -- `key` is not touched, so an untagged image still
+            # reports as (filter, None, module).  The two sides name the
+            # observation independently: `discover_images` tags an image only
+            # for a field that lays its images out per observation, so brick's
+            # mosaics arrive with `observation: None` while its catalogs carry
+            # o001/o004 and the lookup above finds nothing.  The observation is
+            # still in the image's own filename, so ask for the catalog of THAT
+            # observation.  This runs only after the exact lookup has failed,
+            # so a pairing that already worked (arches, sgra: untokened
+            # catalogs, `jw02045-o001_...` mosaics) is never changed, and an
+            # image is never paired across observations -- a name that carries
+            # no token, or a token with no catalog, stays unpaired.  An
+            # explicit tag is never second-guessed from the filename.
+            tok = _obs_token_from_name(os.path.basename(str(imgs[key]["src"])))
+            if tok is not None:
+                cat = (cats.get((key[0], tok, key[2]))
+                       or cats.get((key[0], tok, "merged")))
         if cat is None:
             # Only a release shipping catalogs FOR THIS INSTRUMENT owes this
             # image a partner; an images-only release ships none by design.
@@ -1525,6 +1548,24 @@ def _obs_keys_from_name(name):
     if m.group("obs2"):
         keys.add(f"{m.group('prop')}-{m.group('obs2')}")
     return keys
+
+
+def _obs_token_from_name(name):
+    """The observation token of a product basename ``jwPPPPP-oNNN...``, spelled
+    the way a vetted catalog spells it (``"o004"``, or ``"o001-002"`` for a
+    jointly registered pair), else None.
+
+    A science mosaic carries its observation in its own filename
+    (``jw01182-o004_t001_nircam_clear-f115w-merged_i2d.fits``) but
+    `discover_images` only TAGS an item with one for a field that declares
+    `observations` and lays its images out per observation.  brick declares
+    them and does not lay them out that way, so its images reach the same-run
+    pairing with ``observation: None`` while its catalogs carry ``o001``/
+    ``o004``.  `same_run_pairs` uses this token to FIND the partner catalog; it
+    never writes it back onto the image or into the pairing key.
+    """
+    m = re.match(r"^jw\d{5}-(o\d+(?:-\d+)*)", str(name))
+    return m.group(1) if m else None
 
 
 def _instrument_of(item):
@@ -2225,6 +2266,86 @@ def check_merged_mosaic_generation(items, max_lag_days=MERGED_GENERATION_LAG_DAY
                 f"({os.path.basename(it['src'])})")
     if verbose and not checked and not skipped:
         print("  (no staged merged mosaic has a per-module sibling on disk)")
+    return complaints
+
+
+# ---- destreak-generation check (mixed sky conventions inside one mosaic) ----------
+# `destreak.destreak` has two sky conventions: frames written before PR #465 have the
+# sky subtracted to ~0 and carry no `DESTRKMD`; frames written after keep it
+# (`DESTRKMD` = 'insitu' / 'submap').  Both are named `*_destreak.fits`, and a mosaic
+# drizzled from a mix of them has a step at the boundary between the two sets.
+#
+# Brick 1182 o004 (merged mosaics written 2026-09-01): NRCA members `DESTRKMD='insitu'`,
+# NRCB members none, so the two halves of every mosaic differed by several MJy/sr --
+# median left vs right half F200W 5.97 vs 2.13, F444W 15.25 vs 4.15.  No astrometric
+# gate looks at that, and `check_generation_span` reads one number per MOSAIC (DATE,
+# CRDS_CTX), so a mosaic whose own inputs disagree passes it.  It was built outside the
+# pipeline (an ad-hoc redrizzle), so the in-pipeline guard
+# (`reduction.destreak_generation.assert_single_destreak_generation`) never saw it;
+# this reads the same keyword off the members the staged mosaic says it was built from.
+#
+# The mosaic's own `HDRTAB` is the record of what `resample` consumed (one row per
+# input, `FILENAME`); the members are resolved in the mosaic's own directory.
+def check_destreak_generation(items, verbose=True):
+    """Refuse staged NIRCam science mosaics built from mixed destreak generations.
+
+    Returns a list of complaint strings; empty means every checked mosaic's members
+    come from one generation.  A complaint is BLOCKING -- ``main`` refuses on any --
+    and there is deliberately no override here: the in-pipeline guard has one
+    (``ALLOW_MIXED_DESTREAK_GENERATIONS``) for a justified diagnostic run, and a
+    mosaic made that way is not a release product.
+
+    Not complaints, but printed when ``verbose``: a mosaic that is not NIRCam
+    (MIRI/NIRISS do not go through destreak) or carries no readable ``HDRTAB`` is
+    skipped with a note, and HDRTAB members that are not on disk beside the mosaic
+    (or not readable) are reported as UNVERIFIED with a count -- the check says
+    nothing about them, so it does not pass or fail them.
+    """
+    from jwst_gc_pipeline.reduction.destreak_generation import (
+        census_destreak_generations)
+
+    complaints = []
+    for it in items:
+        if it.get("category") != "image" or it.get("kind") != "science":
+            continue
+        tag = (f"{it.get('filter') or '?'}"
+               f"{('/' + it['observation']) if it.get('observation') else ''}")
+        instrument = str(it.get("instrument") or _instrument_of(it)).lower()
+        if instrument != "nircam":
+            if verbose:
+                print(f"  {tag}: destreak generation NOT CHECKED "
+                      f"({instrument or 'unknown'}, not NIRCam)")
+            continue
+        mosaic = Path(it["src"])
+        names = exposure_bundle.hdrtab_inputs(mosaic)
+        if not names:
+            if verbose:
+                print(f"  {tag}: destreak generation NOT CHECKED (no readable HDRTAB "
+                      f"in {mosaic.name})")
+            continue
+        members = [mosaic.parent / Path(name).name for name in names]
+        on_disk = [m for m in members if m.is_file()]
+        census = census_destreak_generations(on_disk)
+        # on disk but unreadable counts as unverified too
+        n_unverified = (len(members) - len(on_disk)) + len(census.unreadable)
+        if verbose:
+            gens = census.summary() or "no readable member"
+            print(f"  {tag}: {census.n_read} of {len(members)} HDRTAB member(s) read; "
+                  f"{gens}")
+            if n_unverified:
+                missing = [m for m in members if not m.is_file()]
+                first = (missing[0] if missing else Path(census.unreadable[0][0])).name
+                print(f"  WARNING {tag}: could NOT verify {n_unverified} of "
+                      f"{len(members)} HDRTAB member(s) (missing or unreadable "
+                      f"beside {mosaic.name}, e.g. {first}); the check says nothing "
+                      f"about them")
+        if census.is_mixed:
+            examples = "; ".join(
+                f"{gen} e.g. {', '.join(names_)}"
+                for gen, names_ in census.examples().items())
+            complaints.append(
+                f"{tag} ({mosaic.name}) mixes destreak generations -- "
+                f"{census.summary()} [{examples}]")
     return complaints
 
 
@@ -3056,6 +3177,81 @@ def _gate_override_reason(gate_override):
     return None
 
 
+#: ``tiles[obsid]['roll_source']`` values written by
+#: ``treasury_joint_catalog``: how the tile carries the field roll.
+ROLL_SOURCE_CATALOG = "catalog"
+ROLL_SOURCE_FRAME = "frame"
+#: Largest difference between a frame-header roll angle and the table value
+#: (the tolerance ``check_frames_roll_corrected`` applies to ``ROLLARC``).
+FRAME_ROLL_TOL_ARCSEC = 1e-6
+
+
+def _tile_roll_source(prov_path, obsid, tile):
+    """How the build says tile ``obsid`` carries the roll.
+
+    A provenance written before ``roll_source`` was recorded only ever
+    verified the catalog-level stamp (``ROLLCCAT``), so a missing key means
+    ``catalog``."""
+    source = tile.get("roll_source", ROLL_SOURCE_CATALOG)
+    if source not in (ROLL_SOURCE_CATALOG, ROLL_SOURCE_FRAME):
+        raise JointCatalogGateError(
+            f"{prov_path}: tile {obsid} has roll_source={source!r} -- "
+            f"expected {ROLL_SOURCE_CATALOG!r} or {ROLL_SOURCE_FRAME!r}. "
+            f"REFUSING to stage.")
+    return source
+
+
+def _check_frame_rolled_tile(prov_path, obsid, tile, program, current_rows):
+    """The gate for a tile that was fit on roll-corrected exposure frames
+    (``roll_source == 'frame'``; see
+    ``jwst_gc_pipeline.cmz.frame_roll_lineage``).
+
+    The build's ``frame_roll`` record must belong to this tile, count the
+    catalogs and frames it was verified from, and carry the CURRENT table's
+    roll angle.  The tile must not also carry ``ROLLCTAB``, which marks a
+    catalog-level rotation on top.  Returns the record.
+    """
+    record = tile.get("frame_roll")
+    if not isinstance(record, dict):
+        raise JointCatalogGateError(
+            f"{prov_path}: tile {obsid} has roll_source='frame' but no "
+            f"'frame_roll' record.")
+    rollctab = tile.get("rollctab")
+    tile_path = tile.get("path")
+    if not rollctab and tile_path and os.path.isfile(tile_path):
+        rollctab = _read_header_rollctab(tile_path)
+    if rollctab:
+        raise JointCatalogGateError(
+            f"{prov_path}: tile {obsid} was fit on rolled frames and also "
+            f"carries ROLLCTAB={rollctab!r} (catalog-level correction) -- "
+            f"the roll is applied twice.")
+    if (str(record.get("program")) != program
+            or str(record.get("observation")) != str(obsid).lstrip("o")):
+        raise JointCatalogGateError(
+            f"{prov_path}: tile {obsid} 'frame_roll' record is for (program="
+            f"{record.get('program')}, observation={record.get('observation')}).")
+    for key in ("n_catalogs", "n_frames"):
+        if not isinstance(record.get(key), int) or record[key] <= 0:
+            raise JointCatalogGateError(
+                f"{prov_path}: tile {obsid} 'frame_roll' record has "
+                f"{key}={record.get(key)!r} -- nothing was verified.")
+    current_value = current_rows.get((program, obsid))
+    if current_value is None:
+        raise JointCatalogGateError(
+            f"{prov_path}: tile {obsid} -- no delta_roll_arcsec row for "
+            f"(program={program}, observation={obsid}) in the CURRENT roll "
+            f"table version.")
+    arcsec = record.get("roll_arcsec")
+    if (not isinstance(arcsec, (int, float))
+            or not abs(arcsec - current_value) <= FRAME_ROLL_TOL_ARCSEC):
+        raise JointCatalogGateError(
+            f"{prov_path}: tile {obsid} was fit on frames rolled by "
+            f"{arcsec!r} arcsec, which disagrees with the CURRENT table's "
+            f"value for (program={program}, observation={obsid}) "
+            f"(delta_roll_arcsec={current_value}) -- REFUSING to stage.")
+    return record
+
+
 def check_joint_catalog(build_dir):
     """The release GATE for a joint-catalog build directory.
 
@@ -3071,15 +3267,22 @@ def check_joint_catalog(build_dir):
     * ``roll_corrected`` is ``True`` at the top level AND for every tile in
       ``tiles`` (a raw or MIXED build never ships);
     * ``n_rows_total`` is a positive count;
-    * every tile's ``ROLLCTAB`` (the ``roll_corrections.csv`` version sha it
-      was corrected with -- read from ``tiles[obsid]['rollctab']``, falling
-      back to the tile's own FITS header for a build written before PR #1091)
-      resolves to a KNOWN table version (``roll_table_versions()``), and that
-      version's ``delta_roll_arcsec`` for the tile's own (10678, observation)
-      agrees with the CURRENT table's value for the same row to <1e-9" --
-      PR #1091 review, Blocking 2.  The 68 real tiles were corrected with six
-      different table versions; this checks the VALUE each tile was actually
-      corrected with, never a single shared sha.
+    * every tile with ``roll_source == 'frame'`` (fit on exposure frames whose
+      image WCS already carried the roll) passes
+      ``_check_frame_rolled_tile``: its recorded angle equals the CURRENT
+      table's value for its own (10678, observation) to within 1e-6 arcsec,
+      and it carries no catalog-level ``ROLLCTAB``;
+    * every other tile (``roll_source == 'catalog'``, or a provenance with no
+      ``roll_source``) has a ``ROLLCTAB`` (the ``roll_corrections.csv``
+      version sha it was corrected with -- read from
+      ``tiles[obsid]['rollctab']``, falling back to the tile's own FITS header
+      for a build written before PR #1091) that resolves to a KNOWN table
+      version (``roll_table_versions()``), and that version's
+      ``delta_roll_arcsec`` for the tile's own (10678, observation) agrees
+      with the CURRENT table's value for the same row to <1e-9" -- PR #1091
+      review, Blocking 2.  The 68 tiles of the 2026-10-04 build were corrected
+      with six different table versions; this checks the VALUE each tile was
+      actually corrected with, never a single shared sha.
 
     Returns a summary dict for MANIFEST.json / the README on success.
     """
@@ -3161,8 +3364,19 @@ def check_joint_catalog(build_dir):
             f"the CURRENT roll_corrections.csv (sha1:{current_sha}) could not "
             f"be resolved among this repo's known roll-table versions -- "
             f"cannot verify any tile's roll correction.")
-    roll_tables = {}
+    roll_tables, roll_sources = {}, {}
     for obsid, t in sorted(tiles.items()):
+        source = _tile_roll_source(prov_path, obsid, t)
+        roll_sources[source] = roll_sources.get(source, 0) + 1
+        if source == ROLL_SOURCE_FRAME:
+            record = _check_frame_rolled_tile(prov_path, obsid, t, program,
+                                              current_rows)
+            for entry in record.get("rolltab") or []:
+                sha = _rollctab_sha(entry)
+                if sha:
+                    key = f"sha1:{sha}"
+                    roll_tables[key] = roll_tables.get(key, 0) + 1
+            continue
         rollctab = t.get("rollctab")
         if not rollctab:
             tile_path = t.get("path")
@@ -3227,6 +3441,7 @@ def check_joint_catalog(build_dir):
         "dedup_radius_arcsec": prov.get("dedup_radius_arcsec"),
         "tile_kind": prov.get("tile_kind"),
         "roll_tables": roll_tables,
+        "roll_sources": roll_sources,
         "roll_value_check": "per-observation values match current table",
     }
 
@@ -3234,6 +3449,45 @@ def check_joint_catalog(build_dir):
 def _rollctab_sha(rollctab):
     m = re.search(r"sha1:([0-9a-f]{12})\b", str(rollctab or ""))
     return m.group(1) if m else None
+
+
+def _sha1sum(path, chunk=1 << 20):
+    digest = hashlib.sha1()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(chunk), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _frame_tile_table_problem(obsid, tile, tile_path, src):
+    """Why the m8 table ``src`` cannot ship beside a tile that was fit on
+    rolled frames, or ``None``.
+
+    When the joint build read ``src`` itself, its sha1 must be the one the
+    build recorded.  A different file is checked on its own: it must be fit on
+    frames rolled by the same angle."""
+    if _read_header_rollctab(src):
+        return ("m8 table carries ROLLCTAB (catalog-level correction) on top "
+                "of rolled frames -- the roll is applied twice")
+    if src.name == Path(tile_path).name:
+        if _sha1sum(src) != tile.get("sha1"):
+            return "m8 table changed since the joint build read it (sha1 differs)"
+        return None
+    from jwst_gc_pipeline.cmz.frame_roll_lineage import (
+        InconsistentFrameRollError, tile_frame_roll_state)
+    try:
+        state = tile_frame_roll_state(str(src), obsid)
+    except InconsistentFrameRollError as err:
+        return f"m8 table: {err}"
+    if not state.rolled:
+        return (f"m8 table is not verified as fit on rolled frames: "
+                f"{state.reason}")
+    want = (tile.get("frame_roll") or {}).get("roll_arcsec")
+    have = state.record["roll_arcsec"]
+    if want is None or abs(have - want) > FRAME_ROLL_TOL_ARCSEC:
+        return (f"m8 table was fit on frames rolled by {have} arcsec, the "
+                f"joint build's tile by {want}")
+    return None
 
 
 def _read_header_keyword(path, key):
@@ -3255,13 +3509,15 @@ def discover_tile_catalogs(build_dir):
     (``..._resbgsub_m8_dedup_o<obs>.fits`` for a build with ``tile_kind``
     ``m8_dedup``),
     where ``<tile dir>`` is the directory the joint build read that tile from
-    (the roll-corrected snapshot).  Raises ``JointCatalogGateError`` -- before
-    anything is written -- if a tile has no m8 table there, or if the m8 table
-    is not roll-corrected with the same ``roll_corrections.csv`` version as
-    the tile the joint build read (which ``check_joint_catalog`` has just
-    verified against the current table), or if its ``GCTAG`` differs from the
-    build's recorded ``tile_pipeline_tag`` (a table from another run).  A tile
-    is never silently dropped.
+    (a roll-corrected snapshot, or the live catalog directory for a build
+    from rolled frames).  Raises ``JointCatalogGateError`` -- before anything
+    is written -- if a tile has no m8 table there, or if the m8 table does not
+    carry the same roll as the tile the joint build read (which
+    ``check_joint_catalog`` has just verified against the current table): the
+    same ``roll_corrections.csv`` version for a catalog-level correction, or,
+    for a tile fit on rolled frames, ``_frame_tile_table_problem``.  A
+    ``GCTAG`` differing from the build's recorded ``tile_pipeline_tag`` (a
+    table from another run) is refused too.  A tile is never silently dropped.
     """
     build_dir = Path(build_dir)
     prov_path = sorted(build_dir.glob("*_joint_nircam.prov.json"))[0]
@@ -3279,15 +3535,21 @@ def discover_tile_catalogs(build_dir):
         if not src.is_file():
             problems.append(f"tile {obsid}: no m8 table at {src}")
             continue
-        want = _rollctab_sha(t.get("rollctab")
-                             or (_read_header_rollctab(tile_path)
-                                 if os.path.isfile(tile_path) else None))
-        have = _rollctab_sha(_read_header_rollctab(src))
-        if have is None or have != want:
-            problems.append(
-                f"tile {obsid}: m8 table ROLLCTAB sha1:{have} does not match "
-                f"the joint build's tile (sha1:{want})")
-            continue
+        if _tile_roll_source(prov_path, obsid, t) == ROLL_SOURCE_FRAME:
+            problem = _frame_tile_table_problem(obsid, t, tile_path, src)
+            if problem:
+                problems.append(f"tile {obsid}: {problem}")
+                continue
+        else:
+            want = _rollctab_sha(t.get("rollctab")
+                                 or (_read_header_rollctab(tile_path)
+                                     if os.path.isfile(tile_path) else None))
+            have = _rollctab_sha(_read_header_rollctab(src))
+            if have is None or have != want:
+                problems.append(
+                    f"tile {obsid}: m8 table ROLLCTAB sha1:{have} does not "
+                    f"match the joint build's tile (sha1:{want})")
+                continue
         want_tag = t.get("tile_pipeline_tag")
         have_tag = _read_header_keyword(src, "GCTAG")
         if want_tag and have_tag != want_tag:
@@ -3823,9 +4085,20 @@ def write_readme(field_dir, field, version, items, mode, built_at=None,
             joint_catalog_lines.append(
                 "  **Overridden** with a recorded reason (see `MANIFEST.json`, "
                 f"`joint_catalog.gate_override`): {_override_reason!r}.")
+        _sources = _jsum.get("roll_sources") or {}
+        _how = []
+        if _sources.get(ROLL_SOURCE_FRAME):
+            _how.append(
+                f"{_sources[ROLL_SOURCE_FRAME]} tile(s) fit on exposure frames "
+                "whose image WCS already carried the roll, so no catalog-level "
+                "correction was applied")
+        if _sources.get(ROLL_SOURCE_CATALOG):
+            _how.append(
+                f"{_sources[ROLL_SOURCE_CATALOG]} tile(s) rotated at catalog "
+                "level after fitting")
         joint_catalog_lines.append(
             f"- Roll-corrected: {bool(_jsum.get('roll_corrected'))} "
-            f"(every input tile).")
+            f"(every input tile)" + (f": {'; '.join(_how)}." if _how else "."))
         joint_catalog_lines.append(
             f"- Pipeline tag: `{_jsum.get('pipeline_tag', '?')}`.")
         if _joint_prov is not None:
@@ -3841,8 +4114,9 @@ def write_readme(field_dir, field, version, items, mode, built_at=None,
                 f"one per tile ({len(_tiles)}: {_tiles[0]}-{_tiles[-1]}).  Each is "
                 "the de-duplicated m8 table the joint catalog was built from: "
                 "the tile's cross-band merge with every band force-filled, all "
-                "rows, roll-corrected with the same table as the joint build "
-                "read.  The default colour-magnitude selection is the boolean "
+                "rows, carrying the same roll correction as the table the "
+                "joint build read.  The default colour-magnitude selection is "
+                "the boolean "
                 "column `cmd_default` (`sep_<band>` below 0.1\" in more than "
                 "one non-wide band AND `n_filt_independent >= 2`; the test is "
                 "named in the `CMDDEF` header card), and `oksep_pass` holds "
@@ -3858,7 +4132,7 @@ def write_readme(field_dir, field, version, items, mode, built_at=None,
                 f"- Per-tile tables: `{CAT_BASE}_{TILE_CATALOG_ITERATION}_o<obs>.fits`, "
                 f"one per tile ({len(_tiles)}: {_tiles[0]}-{_tiles[-1]}).  Each is "
                 "that tile's own cross-band merge with every band force-filled "
-                "(m8), roll-corrected with the same table as the tile the joint "
+                "(m8), carrying the same roll correction as the tile the joint "
                 "catalog read.  These tables are UNFILTERED: the joint catalog "
                 "is built from each tile's quality-cut table, so a per-tile "
                 "table also holds sources the joint catalog drops on quality "
@@ -4305,6 +4579,25 @@ def main(argv=None):
                   f"anyway.", file=sys.stderr)
             return 2
         print("  (report only; pass --refuse-mixed-generations to make this a refusal)")
+
+    # ---- DESTREAK-GENERATION GATE (BLOCKING) -------------------------------------------
+    # A NIRCam mosaic whose members mix destreak generations has a sky-level step at
+    # the boundary between them (brick 1182 o004: several MJy/sr between the module
+    # halves).  Unlike the two reports above this is not gated behind
+    # --refuse-mixed-generations: the mosaic is wrong, not merely stale.
+    print("DESTREAK GENERATION CHECK (members each staged NIRCam mosaic was drizzled from):")
+    destreak_complaints = check_destreak_generation(items)
+    if destreak_complaints:
+        for complaint in destreak_complaints:
+            print(f"  MIXED DESTREAK GENERATIONS: {complaint}")
+        print(f"\nREFUSING TO STAGE '{args.field}': {len(destreak_complaints)} staged "
+              f"NIRCam mosaic(s) were drizzled from detector frames of more than one "
+              f"destreak generation (see above), so the mosaic has a sky-level step "
+              f"between them. Regenerate every module of the band from _cal "
+              f"(destreak overwrites) and re-drizzle; check the regen job was not "
+              f"submitted with a comma list inside --export (MODULES=nrca,nrcb "
+              f"arrives as MODULES=nrca).", file=sys.stderr)
+        return 2
 
     if not args.stage:
         print("Dry run. Re-run with --stage to build the release tree.")

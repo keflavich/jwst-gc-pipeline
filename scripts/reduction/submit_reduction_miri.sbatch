@@ -86,9 +86,15 @@
 # script itself (jwst-gc-pipeline#428).
 ulimit -c 0
 
+# ~/.bash_profile sources ~/.bashrc, which exports CRDS_PATH and STPSF_PATH on
+# this account -- so sourcing it OVERWRITES whatever the caller set, and a bare
+# ${VAR:-default} below would then read .bashrc's value rather than the caller's.
+# Remember what the caller passed, first.
+_caller_CRDS_PATH=${CRDS_PATH:-}
+_caller_CRDS_SERVER_URL=${CRDS_SERVER_URL:-}
 source ~/.bash_profile 2>/dev/null
-export CRDS_PATH=${CRDS_PATH:-/orange/adamginsburg/jwst/crds}
-export CRDS_SERVER_URL=${CRDS_SERVER_URL:-https://jwst-crds.stsci.edu}
+export CRDS_PATH=${_caller_CRDS_PATH:-${CRDS_PATH:-/orange/adamginsburg/jwst/crds}}
+export CRDS_SERVER_URL=${_caller_CRDS_SERVER_URL:-${CRDS_SERVER_URL:-https://jwst-crds.stsci.edu}}
 # CRDS transient-outage retries.  The client's own defaults are ONE attempt with
 # a ZERO-second delay (crds.core.config.get_client_retry_count/_delay_seconds),
 # so a single 504 from jwst-crds.stsci.edu kills the whole job -- even when the

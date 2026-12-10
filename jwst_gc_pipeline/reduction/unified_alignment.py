@@ -60,12 +60,14 @@ from typing import Optional
 
 import numpy as np
 from astropy import units as u
+from astropy.io import fits
 from astropy.table import Table
 
 from jwst_gc_pipeline.reduction import alignment_config as _cfgmod
 from jwst_gc_pipeline.reduction.alignment_config import (
     RECORDED_BULK, TABLE_CONSENSUS, TABLE_LOCKED,
 )
+from jwst_gc_pipeline.reduction.roll_correction import roll_translation_arcsec
 
 __all__ = [
     'AlignmentShift', 'resolve_shift',
@@ -168,6 +170,10 @@ class AlignmentShift:
     #: to the frame header so stale inheriting frames can be found by diffing
     #: headers against the table.
     donor_bulk: Optional[tuple] = None
+    #: Field-roll translation of this frame (coordinate-RA arcsec, arcsec) that
+    #: was subtracted from an inherited bulk; ``None`` when nothing was
+    #: inherited.
+    roll_removed: Optional[tuple] = None
 
     @property
     def total_ra(self) -> float:
@@ -204,8 +210,12 @@ def resolve_shift(fn, proposal_id, field, filtername, module, basepath,
     the reduction script), needed only for the non-locked fallback table paths.
     It is passed in rather than imported so this module does not depend on the
     reduction script.
+
+    ``module`` also names the instrument (``'mirimage'`` -> MIRI, ``nrc*`` ->
+    NIRCam), so an instrument-scoped ``alignment_config`` entry is the one
+    resolved for its own instrument's frames.
     """
-    cfg = _cfgmod.resolve(proposal_id, field)
+    cfg = _cfgmod.resolve(proposal_id, field, instrument=module)
     if cfg is None:
         print(f"NO CONFIGURED ALIGNMENT for proposal={proposal_id} field={field} "
               f"({os.path.basename(fn)}): leaving this frame at the raw assign_wcs "
@@ -390,6 +400,13 @@ def _shift_from_inherited(fn, cfg, inh, basepath, proposal_id, filtername,
     A visit with no donor rows at all inherits nothing (``inherited_from ==
     ''``): the frame gets this band's own consensus rows only, and the reducer
     keeps its own absolute tie for it.
+
+    ``InheritedBulk.differential`` is defined on frames WITHOUT the field roll.
+    A roll taken about the NIRCam pivot also translates MIRI, by an amount that
+    differs per visit and that neither the donor bulk nor a fixed differential
+    contains.  The translation the frame carries
+    (:func:`~.roll_correction.roll_translation_arcsec`, read from ``fn``'s SCI
+    header) is therefore subtracted from the inherited bulk; the rotation stays.
     """
     tblfn = (f'{basepath}/offsets/'
              f'Offsets_JWST_Brick{proposal_id}_consensus.csv')
@@ -425,12 +442,15 @@ def _shift_from_inherited(fn, cfg, inh, basepath, proposal_id, filtername,
 
     dfilt, dra, ddec, dec, has_bulk = donor
     diff_ra_mas, diff_dec_mas = inh.differential[dfilt]
-    bulk_ra = dra + diff_ra_mas / 1e3 / np.cos(np.deg2rad(dec))
-    bulk_dec = ddec + diff_dec_mas / 1e3
+    roll_ra, roll_dec = roll_translation_arcsec(
+        fits.getheader(fn, ext=('SCI', 1)), fn)
+    bulk_ra = dra + diff_ra_mas / 1e3 / np.cos(np.deg2rad(dec)) - roll_ra
+    bulk_dec = ddec + diff_dec_mas / 1e3 - roll_dec
     print(f"[inherit] {os.path.basename(fn)}: {dfilt} bulk ({dra:+.4f}, "
           f"{ddec:+.4f})\" + differential ({diff_ra_mas:+.1f}, "
-          f"{diff_dec_mas:+.1f}) mas on-sky at dec {dec:.3f}; own {filtername} "
-          f"rows ({own_ra:+.4f}, {own_dec:+.4f})\"", flush=True)
+          f"{diff_dec_mas:+.1f}) mas on-sky at dec {dec:.3f}; minus frame roll "
+          f"translation ({roll_ra:+.4f}, {roll_dec:+.4f})\" coord; own "
+          f"{filtername} rows ({own_ra:+.4f}, {own_dec:+.4f})\"", flush=True)
     return AlignmentShift(bulk_ra=bulk_ra, bulk_dec=bulk_dec,
                           jitter_ra=own_ra, jitter_dec=own_dec,
                           source=TABLE_CONSENSUS,
@@ -438,7 +458,8 @@ def _shift_from_inherited(fn, cfg, inh, basepath, proposal_id, filtername,
                           prov_table=os.path.basename(tblfn),
                           prov_stage=prov_stage or f'inherited:{dfilt}',
                           inherited_from=dfilt,
-                          donor_bulk=(dra, ddec) if has_bulk else None)
+                          donor_bulk=(dra, ddec) if has_bulk else None,
+                          roll_removed=(roll_ra, roll_dec))
 
 
 def inherited_abs_tie_complete(inh, shifts):
@@ -460,6 +481,7 @@ def inherited_header_cards(shift):
     re-tie shows up as a header-vs-table difference.  FITS headers cannot hold
     NaN, hence the ALIGNBLK flag for "no donor BULK row"."""
     db = shift.donor_bulk
+    rr = shift.roll_removed
     return {
         'ALIGNINH': (shift.inherited_from or 'none',
                      'band whose visit bulk tie this frame inherited'),
@@ -469,6 +491,10 @@ def inherited_header_cards(shift):
                      '[arcsec, coord RA] donor BULK dra inherited'),
         'ALIGNDDE': (db[1] if db is not None else 0.0,
                      '[arcsec] donor BULK ddec inherited'),
+        'ALIGNRRA': (rr[0] if rr is not None else 0.0,
+                     '[arcsec, coord RA] roll shift removed'),
+        'ALIGNRDE': (rr[1] if rr is not None else 0.0,
+                     '[arcsec] roll Dec shift removed'),
     }
 
 

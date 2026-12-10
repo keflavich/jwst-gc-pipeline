@@ -1,0 +1,4 @@
+Visit,Filter,Exposure,Module,Vgroup,dra_onsky_arcsec,ddec_onsky_arcsec,dec_deg,reason
+jw10678113001,F770W,4,mirimage,02201,6.67829,0.08408,-28.41200,"exposures 4-6 measured 6.56-6.68 arcsec from exposures 1-3 on _cal frames, 2026-12-01; visit header VISITSTA=UNSUCCESSFUL; the _cal headers do not say why (identical GS_* in all six) (issue #1402)"
+jw10678113001,F770W,5,mirimage,02201,6.56006,0.02843,-28.41200,"exposures 4-6 measured 6.56-6.68 arcsec from exposures 1-3 on _cal frames, 2026-12-01; visit header VISITSTA=UNSUCCESSFUL; the _cal headers do not say why (identical GS_* in all six) (issue #1402)"
+jw10678113001,F770W,6,mirimage,02201,6.57983,-0.01969,-28.41200,"exposures 4-6 measured 6.56-6.68 arcsec from exposures 1-3 on _cal frames, 2026-12-01; visit header VISITSTA=UNSUCCESSFUL; the _cal headers do not say why (identical GS_* in all six) (issue #1402)"
