@@ -12466,6 +12466,12 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
     import copy
     from astropy.coordinates import SkyCoord
     from jwst_gc_pipeline.photometry import merge_catalogs as _merge_catalogs
+    from jwst_gc_pipeline.photometry import catalog_recipes
+
+    # A run that starts at m7 or m8 takes the field's recipe before anything
+    # reads a setting; a run that starts earlier takes it on reaching m7.
+    catalog_recipes.apply_for_phase(
+        options, (getattr(options, 'manual_start_phase', '') or '').strip())
 
     # A bad SATSTAR_INFIELD_DEDUP* value would otherwise raise only at the
     # first post-merge cleanup, after that phase's per-frame fits have run.
@@ -12926,6 +12932,7 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
         modules, getattr(options, 'manual_model_i2d_all_modules', False))
 
     for phase in phases:
+        catalog_recipes.apply_for_phase(options, phase)
         # iter3 (m3) and iter4 (m4) fit the RAW frames; m4 produces the first
         # background map.  Background subtraction in the fit begins at iter5 (m5).
         resbgsub = phase in ('m5', 'm6', 'm7')

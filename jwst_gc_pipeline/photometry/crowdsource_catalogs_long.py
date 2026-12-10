@@ -7157,6 +7157,12 @@ def main(smoothing_scales={'f182m': 0.25, 'f187n':0.25, 'f212n':0.55,
     else:
         field = field_registry.field_token_for_run(target, proposal_id, instrument)
 
+    # The field's cataloging recipe (settings it was validated with), applied by
+    # run_manual_pipeline when it reaches a phase the recipe covers.
+    from jwst_gc_pipeline.photometry import catalog_recipes
+    catalog_recipes.prepare(parser, sys.argv[1:], target, proposal_id,
+                            instrument, filternames)
+
     # Module restrictions per proposal/field/filter for single-module datasets
     # Sickle is NRCB-only (SUB640 subarray) but detectors differ by wavelength:
     # - Short-wavelength (F187N, F210M): nrcb1, nrcb2, nrcb3, nrcb4

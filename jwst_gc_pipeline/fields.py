@@ -175,6 +175,9 @@ class Obs:
     #: not claim the observation executed, and it never decides which field
     #: owns an observation -- ``obsids`` (and its wildcard) still does.
     tiles: Dict[str, str] = field(default_factory=dict)
+    #: Instrument -> name of the cataloging recipe in ``recipes/`` that this
+    #: proposal's cataloging applies (``photometry.catalog_recipes``).
+    cataloging_recipes: Dict[str, str] = field(default_factory=dict)
 
     def glob_obsid(self, instrument='nircam'):
         """The observation number to build a filename glob from.
@@ -285,6 +288,9 @@ def _load(path=REGISTRY_PATH):
                 default_reference_catalog=tuple(default_refcat),
                 offsets_table=obs.get('offsets_table'),
                 tiles=_parse_tiles(name, proposal, obs.get('tiles'), obsids),
+                cataloging_recipes={
+                    str(k).lower(): str(v)
+                    for k, v in (obs.get('cataloging_recipe') or {}).items()},
             ))
         loaded.append(Field(name=name, root=spec['root'],
                             observations=tuple(observations),
@@ -868,6 +874,18 @@ def reference_catalog_path(proposal, obsid, filtername=None, basepath=None,
         if os.path.exists(path):
             return path
     return candidates[0]
+
+
+def cataloging_recipe(target, proposal, instrument='nircam'):
+    """Name of the cataloging recipe of one field, proposal and instrument, or
+    ``None``."""
+    for entry in FIELDS:
+        if entry.name == target:
+            obs = entry.observation(proposal)
+            if obs is None:
+                return None
+            return obs.cataloging_recipes.get(str(instrument).lower())
+    return None
 
 
 def fov_region(target):

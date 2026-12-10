@@ -491,6 +491,10 @@ fields:
           nircam: '*'
           miri: '*'
         filters: [f212n, f480m, f770w]
+        # Settings NIRCam cataloging applies by itself at m7 and m8
+        # (jwst_gc_pipeline/recipes/, docs/CATALOG_RECIPES.md).
+        cataloging_recipe:
+          nircam: gc_treasury_nircam_residual
 
   # gc2211's five observations are DIFFERENT TARGET FIELDS -- different sky,
   # different epochs -- that shared a proposal id and therefore one directory,
