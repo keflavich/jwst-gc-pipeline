@@ -165,11 +165,13 @@ def _restamp_provenance(path):
     rec = _vps.read_sidecar(path)
     stage = rec.get('stage') if rec else None
     if stage:
-        # preserve stage + any recorded upstream/params; the wcs facet moves.
+        # preserve stage + any recorded upstream/params/env/argv; the wcs
+        # facet moves.
         inp = rec.get('inputs', {})
         _vstamp.try_stamp_catalog(
             path, stage, params=inp.get('params'),
-            upstream=inp.get('upstream') or None)
+            upstream=inp.get('upstream') or None,
+            env=inp.get('env') or None, extra=rec.get('extra'))
 
 
 def apply_offset_to_catalog_file(path, dra_mas, ddec_mas, *, utc='',
