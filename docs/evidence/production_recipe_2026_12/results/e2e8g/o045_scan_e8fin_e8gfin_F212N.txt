@@ -1,0 +1,5 @@
+# o045 F212N: box 13, leftover threshold 100.0, crater threshold 100.0; mosaic (4737, 11440); source e8fin, references ['e8gfin']
+## features of e8fin (n_left 77, n_crater 0) against the e8gfin extremum in the same box (regressions)
+  leftover: 77 features; e8gfin below the threshold and >1.5x lower (regressions): 0; e8gfin >1.5x lower but above the threshold: 0; within 1.5x: 75; e8gfin >1.5x higher: 2
+## features of e8gfin (n_left 77, n_crater 0) against the e8fin extremum in the same box (improvements)
+  leftover: 77 features; e8fin below the threshold and >1.5x lower (improvements): 0; e8fin >1.5x lower but above the threshold: 0; within 1.5x: 75; e8fin >1.5x higher: 2

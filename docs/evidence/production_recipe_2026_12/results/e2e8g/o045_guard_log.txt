@@ -1,0 +1,52 @@
+== o045 e8g finalize 54100565
+replace_saturated: second-pass neighbour guard kept 27 of 208 daophot row(s) at 0.2 <= flux / satstar flux < 0.8 (a neighbouring star, not the satstar's clipped row); the satstar is appended
+replace_saturated: mutual-nearest second pass matched 181 satstar(s) at 0.05 arcsec < sep < 0.10799999999999998 arcsec (clipped-daophot rows recovered)
+replace_saturated: single-exposure guard (SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD) kept 3 of 145 second-pass daophot row(s) in f212n (satstar n_frames_fit 1, row nmatch >= 3); those satstars are appended
+replace_saturated: mutual-nearest second pass matched 6 satstar(s) at 0.1 arcsec < sep < 0.243 arcsec (clipped-daophot rows recovered)
+replace_saturated: single-exposure guard (SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD) kept 0 of 6 second-pass daophot row(s) in f480m (satstar n_frames_fit 1, row nmatch >= 3); those satstars are appended
+replace_saturated: second-pass neighbour guard kept 17 of 161 daophot row(s) at 0.2 <= flux / satstar flux < 0.8 (a neighbouring star, not the satstar's clipped row); the satstar is appended
+replace_saturated: mutual-nearest second pass matched 144 satstar(s) at 0.05 arcsec < sep < 0.10799999999999998 arcsec (clipped-daophot rows recovered)
+replace_saturated: single-exposure guard (SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD) kept 0 of 139 second-pass daophot row(s) in f212n (satstar n_frames_fit 1, row nmatch >= 3); those satstars are appended
+replace_saturated: second-pass neighbour guard kept 2 of 6 daophot row(s) at 0.2 <= flux / satstar flux < 0.8 (a neighbouring star, not the satstar's clipped row); the satstar is appended
+replace_saturated: mutual-nearest second pass matched 4 satstar(s) at 0.1 arcsec < sep < 0.243 arcsec (clipped-daophot rows recovered)
+replace_saturated: single-exposure guard (SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD) kept 0 of 3 second-pass daophot row(s) in f480m (satstar n_frames_fit 1, row nmatch >= 3); those satstars are appended
+replace_saturated: second-pass neighbour guard kept 43 of 362 daophot row(s) at 0.2 <= flux / satstar flux < 0.8 (a neighbouring star, not the satstar's clipped row); the satstar is appended
+replace_saturated: mutual-nearest second pass matched 319 satstar(s) at 0.05 arcsec < sep < 0.10799999999999998 arcsec (clipped-daophot rows recovered)
+replace_saturated: single-exposure guard (SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD) kept 3 of 278 second-pass daophot row(s) in f212n (satstar n_frames_fit 1, row nmatch >= 3); those satstars are appended
+replace_saturated: second-pass neighbour guard kept 2 of 12 daophot row(s) at 0.2 <= flux / satstar flux < 0.8 (a neighbouring star, not the satstar's clipped row); the satstar is appended
+replace_saturated: mutual-nearest second pass matched 10 satstar(s) at 0.1 arcsec < sep < 0.243 arcsec (clipped-daophot rows recovered)
+replace_saturated: single-exposure guard (SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD) kept 0 of 9 second-pass daophot row(s) in f480m (satstar n_frames_fit 1, row nmatch >= 3); those satstars are appended
+replace_saturated: second-pass neighbour guard kept 4 of 39 daophot row(s) at 0.2 <= flux / satstar flux < 0.8 (a neighbouring star, not the satstar's clipped row); the satstar is appended
+replace_saturated: mutual-nearest second pass matched 35 satstar(s) at 0.05 arcsec < sep < 0.10799999999999998 arcsec (clipped-daophot rows recovered)
+replace_saturated: single-exposure guard (SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD) kept 1 of 1 second-pass daophot row(s) in f212n (satstar n_frames_fit 1, row nmatch >= 3); those satstars are appended
+replace_saturated: single-exposure guard (SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD) kept 0 of 0 second-pass daophot row(s) in f480m (satstar n_frames_fit 1, row nmatch >= 3); those satstars are appended
+replace_saturated: second-pass neighbour guard kept 1 of 6 daophot row(s) at 0.2 <= flux / satstar flux < 0.8 (a neighbouring star, not the satstar's clipped row); the satstar is appended
+replace_saturated: mutual-nearest second pass matched 5 satstar(s) at 0.05 arcsec < sep < 0.10799999999999998 arcsec (clipped-daophot rows recovered)
+replace_saturated: single-exposure guard (SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD) kept 0 of 0 second-pass daophot row(s) in f212n (satstar n_frames_fit 1, row nmatch >= 3); those satstars are appended
+replace_saturated: mutual-nearest second pass matched 1 satstar(s) at 0.1 arcsec < sep < 0.243 arcsec (clipped-daophot rows recovered)
+replace_saturated: single-exposure guard (SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD) kept 0 of 0 second-pass daophot row(s) in f480m (satstar n_frames_fit 1, row nmatch >= 3); those satstars are appended
+replace_saturated: second-pass neighbour guard kept 5 of 45 daophot row(s) at 0.2 <= flux / satstar flux < 0.8 (a neighbouring star, not the satstar's clipped row); the satstar is appended
+replace_saturated: mutual-nearest second pass matched 40 satstar(s) at 0.05 arcsec < sep < 0.10799999999999998 arcsec (clipped-daophot rows recovered)
+replace_saturated: single-exposure guard (SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD) kept 1 of 1 second-pass daophot row(s) in f212n (satstar n_frames_fit 1, row nmatch >= 3); those satstars are appended
+replace_saturated: mutual-nearest second pass matched 1 satstar(s) at 0.1 arcsec < sep < 0.243 arcsec (clipped-daophot rows recovered)
+replace_saturated: single-exposure guard (SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD) kept 0 of 0 second-pass daophot row(s) in f480m (satstar n_frames_fit 1, row nmatch >= 3); those satstars are appended
+== o045 e8 finalize 53994252
+replace_saturated: second-pass neighbour guard kept 27 of 208 daophot row(s) at 0.2 <= flux / satstar flux < 0.8 (a neighbouring star, not the satstar's clipped row); the satstar is appended
+replace_saturated: mutual-nearest second pass matched 181 satstar(s) at 0.05 arcsec < sep < 0.10799999999999998 arcsec (clipped-daophot rows recovered)
+replace_saturated: mutual-nearest second pass matched 6 satstar(s) at 0.1 arcsec < sep < 0.243 arcsec (clipped-daophot rows recovered)
+replace_saturated: second-pass neighbour guard kept 17 of 161 daophot row(s) at 0.2 <= flux / satstar flux < 0.8 (a neighbouring star, not the satstar's clipped row); the satstar is appended
+replace_saturated: mutual-nearest second pass matched 144 satstar(s) at 0.05 arcsec < sep < 0.10799999999999998 arcsec (clipped-daophot rows recovered)
+replace_saturated: second-pass neighbour guard kept 2 of 6 daophot row(s) at 0.2 <= flux / satstar flux < 0.8 (a neighbouring star, not the satstar's clipped row); the satstar is appended
+replace_saturated: mutual-nearest second pass matched 4 satstar(s) at 0.1 arcsec < sep < 0.243 arcsec (clipped-daophot rows recovered)
+replace_saturated: second-pass neighbour guard kept 43 of 362 daophot row(s) at 0.2 <= flux / satstar flux < 0.8 (a neighbouring star, not the satstar's clipped row); the satstar is appended
+replace_saturated: mutual-nearest second pass matched 319 satstar(s) at 0.05 arcsec < sep < 0.10799999999999998 arcsec (clipped-daophot rows recovered)
+replace_saturated: second-pass neighbour guard kept 2 of 12 daophot row(s) at 0.2 <= flux / satstar flux < 0.8 (a neighbouring star, not the satstar's clipped row); the satstar is appended
+replace_saturated: mutual-nearest second pass matched 10 satstar(s) at 0.1 arcsec < sep < 0.243 arcsec (clipped-daophot rows recovered)
+replace_saturated: second-pass neighbour guard kept 4 of 38 daophot row(s) at 0.2 <= flux / satstar flux < 0.8 (a neighbouring star, not the satstar's clipped row); the satstar is appended
+replace_saturated: mutual-nearest second pass matched 34 satstar(s) at 0.05 arcsec < sep < 0.10799999999999998 arcsec (clipped-daophot rows recovered)
+replace_saturated: second-pass neighbour guard kept 1 of 6 daophot row(s) at 0.2 <= flux / satstar flux < 0.8 (a neighbouring star, not the satstar's clipped row); the satstar is appended
+replace_saturated: mutual-nearest second pass matched 5 satstar(s) at 0.05 arcsec < sep < 0.10799999999999998 arcsec (clipped-daophot rows recovered)
+replace_saturated: mutual-nearest second pass matched 1 satstar(s) at 0.1 arcsec < sep < 0.243 arcsec (clipped-daophot rows recovered)
+replace_saturated: second-pass neighbour guard kept 5 of 44 daophot row(s) at 0.2 <= flux / satstar flux < 0.8 (a neighbouring star, not the satstar's clipped row); the satstar is appended
+replace_saturated: mutual-nearest second pass matched 39 satstar(s) at 0.05 arcsec < sep < 0.10799999999999998 arcsec (clipped-daophot rows recovered)
+replace_saturated: mutual-nearest second pass matched 1 satstar(s) at 0.1 arcsec < sep < 0.243 arcsec (clipped-daophot rows recovered)
