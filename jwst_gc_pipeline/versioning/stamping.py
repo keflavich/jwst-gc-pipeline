@@ -109,13 +109,14 @@ def stamp_product(fits_path, stage, env=None, params=None, upstream=None,
 def stamp_catalog(fits_path, stage, exclude_cols=('ra', 'dec', 'skycoord_ra',
                                                   'skycoord_dec'),
                   env=None, params=None, upstream=None, repo_dir=None,
-                  mirror=True):
+                  mirror=True, extra=None):
     """Stamp a TABLE catalog product; return the written record.
 
     The ``data`` facet is the table's column content (``table_hash``) with the
     reprojectable sky columns excluded, so a post-hoc RA/Dec refresh does not
     read as a data change.  A catalog has no image WCS, so ``wcs`` is None; the
-    ``meta`` facet is the primary-header metadata.
+    ``meta`` facet is the primary-header metadata.  ``env`` and ``extra`` go
+    into the sidecar as given (see ``env_switches`` for what cataloging passes).
     """
     from astropy.io import fits
     data = _fp.table_hash(fits_path, exclude_cols=exclude_cols)
@@ -125,7 +126,7 @@ def stamp_catalog(fits_path, stage, exclude_cols=('ra', 'dec', 'skycoord_ra',
     tag, code = _resolve_tag_and_code(stage, repo_dir)
     record = prov_sidecar.build_record(
         stage, tag, facets, env=env or {}, code=code, params=params,
-        upstream=upstream)
+        upstream=upstream, extra=extra)
     path = prov_sidecar.write_sidecar(fits_path, record)
     if mirror:
         _mirror_keys(fits_path, stage, facets)

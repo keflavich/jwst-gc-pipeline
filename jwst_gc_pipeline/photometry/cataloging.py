@@ -29,6 +29,7 @@ import copy
 import functools
 import glob
 import json
+import sys
 
 import numpy as np
 import yaml.representer
@@ -11867,8 +11868,8 @@ def _run_astrometry_stage_checkpoint(merge_label, module, filt, cut_bp, basepath
 def _stamp_catalog_provenance(path, stage, options, parent_paths=None):
     """Best-effort provenance sidecar for a merged/combined catalog product.
 
-    Records the pipeline tag, stage, code + params fingerprints, the output facet
-    hashes, and -- when ``parent_paths`` is given -- the UPSTREAM output facets
+    Records the pipeline tag, stage, code + params fingerprints, the environment
+    switches and command line of this process, the output facet hashes, and -- when ``parent_paths`` is given -- the UPSTREAM output facets
     read from the parent products' sidecars (``{parent_stage: path | [paths]}``),
     which is what drives the rerun-skip cascade.  Written next to ``path``
     (``<path>.prov.json``) with the compact keys mirrored into the FITS.
@@ -11884,6 +11885,7 @@ def _stamp_catalog_provenance(path, stage, options, parent_paths=None):
         from jwst_gc_pipeline.versioning import stamping as _vstamp
         from jwst_gc_pipeline.versioning import fingerprint as _vfp
         from jwst_gc_pipeline.versioning import upstream as _vup
+        from jwst_gc_pipeline.versioning import env_switches as _venv
     except ImportError:
         return
     params = None
@@ -11898,7 +11900,10 @@ def _stamp_catalog_provenance(path, stage, options, parent_paths=None):
             upstream = _vup.upstream_from_sidecars(parent_paths) or None
         except (OSError, ValueError, KeyError):
             upstream = None
-    _vstamp.try_stamp_catalog(path, stage, params=params, upstream=upstream)
+    _vstamp.try_stamp_catalog(
+        path, stage, params=params, upstream=upstream,
+        env={'switches': _venv.collect_env_switches()},
+        extra={'argv': sys.argv[1:]})
 
 
 def _stamp_wcs_source(path):
