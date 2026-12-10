@@ -32,6 +32,11 @@
 #   scripts/reduction/submit_cataloging_m8.sh
 # ---------------------------------------------------------------------------
 set -eu
+# A parent job's SLURM_EXPORT_ENV is inherited by any child this script submits
+# without its own --export list, and _refuse_truncated_export.sh would then judge
+# the child against the PARENT's --export.  Clear it; every sbatch below gets its
+# own.
+unset SLURM_EXPORT_ENV
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 TARGET=${TARGET:-sickle}

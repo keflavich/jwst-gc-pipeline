@@ -27,6 +27,26 @@ export TMPDIR="${SLURM_TMPDIR:-/blue/adamginsburg/adamginsburg/tmp}"; export TMP
 
 TARGET=${TARGET:-sickle}
 MODULES=${MODULES:-nrcb}
+# Refuse a comma-valued --export variable that sbatch truncated: MODULES=nrca,nrcb
+# in the --export list arrives as MODULES=nrca and the job exits rc=0 on ONE
+# module.  SLURM_EXPORT_ENV still holds the untruncated string, so the helper
+# compares the two (_refuse_truncated_export.sh).  Same locator fallback as
+# _pipe_root.sh below: sbatch runs a COPY of this script from a spool dir.
+_RTE_H=""
+# Last candidate: the directory of the path this job was SUBMITTED by (scontrol
+# Command=) -- covers `sbatch /abs/path/scripts/reduction/x.sbatch` from outside the
+# repo with PIPE_ROOT unset, where every other candidate misses.
+_RTE_CMD=""
+if [ -n "${SLURM_JOB_ID:-}" ]; then
+    _RTE_CMD=$(timeout 20 scontrol show job "$SLURM_JOB_ID" 2>/dev/null | sed -n 's/^ *Command=\([^ ]*\).*/\1/p' | head -1) || _RTE_CMD=""
+fi
+for _d in "${GC_SCRIPTS_DIR:-}" "$(dirname "$(readlink -f "${BASH_SOURCE[0]:-$0}")")" \
+          "${PIPE_ROOT:-}/scripts/reduction" "${SLURM_SUBMIT_DIR:-}/scripts/reduction" \
+          "${_RTE_CMD:+$(dirname "$_RTE_CMD")}"; do
+    [ -n "$_d" ] && [ -r "$_d/_refuse_truncated_export.sh" ] && { _RTE_H="$_d/_refuse_truncated_export.sh"; break; }
+done
+if [ -n "$_RTE_H" ]; then . "$_RTE_H"
+else echo "[refuse-truncated-export] WARNING: _refuse_truncated_export.sh not found; an sbatch --export truncation of MODULES/EACH_SUFFIX would NOT be caught" >&2; fi
 FILTERS=${FILTERS:-"F187N F210M F335M F470N F480M"}
 CATDIR=${CATDIR:-/orange/adamginsburg/jwst/${TARGET}/catalogs}
 M7=${M7:-}

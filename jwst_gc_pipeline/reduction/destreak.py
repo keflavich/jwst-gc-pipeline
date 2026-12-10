@@ -415,6 +415,9 @@ def destreak(frame, percentile=10, median_filter_size=256, overwrite=True, write
     a frame with no ``DESTRKMD`` at all predates this commit.  Failing that,
     the discriminator is in the pixels: a per-row, per-amplifier 10th
     percentile whose median is exactly 0.000 is an old bare-subtracted frame.
+    The refusal to mix them is ``destreak_generation.assert_single_destreak_generation``
+    (before each Image3 pass) and ``stage_release.check_destreak_generation``
+    (the release gate, from each staged mosaic's ``HDRTAB``).
 
     A registered background map whose FILE is missing now aborts this frame's
     reduction (``FileNotFoundError`` out of ``background_map_path``) rather
