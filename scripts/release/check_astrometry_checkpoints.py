@@ -204,7 +204,8 @@ def _crossfilter_filters(rec):
     anchor = rec.get("anchor_filter")
     if isinstance(anchor, str) and anchor:
         names.add(anchor.upper())
-    for entry in rec.get("filters") or ():
+    filters = rec.get("filters")
+    for entry in (filters if isinstance(filters, (list, tuple)) else ()):
         if isinstance(entry, dict) and isinstance(entry.get("filtername"), str):
             names.add(entry["filtername"].upper())
     return names
@@ -220,15 +221,17 @@ def _crossfilter_baseline_keys(info, rec, by_key):
     NIRCam F212N/F480M cross-filter failures SUPERSEDED although no NIRCam
     frame was re-reduced, and the gate refused the field on one record instead
     of eight.  A mixed-filter m2 (``filt == 'all'``) describes every filter and
-    still counts.  A record that names no filters keeps the any-filter
-    baseline (issue #1237).
+    still counts, and so does a joint-token m2 (``_o001-002``) that shares an
+    observation with the record.  A record that names no filters keeps the
+    any-filter baseline (issue #1237).
     """
-    parts = info["obs"].split("-")
+    parts = set(info["obs"].split("-"))
     own = _crossfilter_filters(rec)
     if not own:
-        return [(None, part) for part in parts]
+        return [(None, part) for part in sorted(parts)]
     return [k for k in by_key
-            if k[1] in parts and k[0] is not None
+            if k[0] is not None and k[1] is not None
+            and set(str(k[1]).split("-")) & parts
             and (str(k[0]).upper() in own or k[0] == "all")]
 
 
