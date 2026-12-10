@@ -1609,6 +1609,18 @@ def fix_alignment(fn, proposal_id=None, module=None, field=None, basepath=None, 
             apply_distortion_scale_correction)
         apply_distortion_scale_correction(fn)
 
+    # Static per-(program, detector, filter) affine of detector->v2v3: shift
+    # of the detector centre plus a 2x2 scale/rotation/shear about it.  ON BY
+    # DEFAULT for the rows of data/detector_affine_corrections.ecsv (today:
+    # 10678 F480M onto F212N, the m7 cross-filter gate failures), a no-op for
+    # every other frame; DETECTOR_AFFINE_CORRECTION=0 disables it.  Edits only
+    # the detector->v2v3 stage, before the reference shift; a frame that
+    # already carries RAOFFSET without the marker is left alone with a warning
+    # (regenerate it from _cal).  See detector_affine_correction.py.
+    from jwst_gc_pipeline.reduction.detector_affine_correction import (
+        apply_configured_detector_affine_correction)
+    apply_configured_detector_affine_correction(fn)
+
     # Per-(detector, filter) placement onto the F212N frame (issue #1133).  ON
     # BY DEFAULT for F162M/F164N: their distortion references pin every filter
     # to one V2Ref/V3Ref per detector while their plate scale is ~220 ppm
