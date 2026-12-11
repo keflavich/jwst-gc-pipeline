@@ -1,0 +1,449 @@
+"""Unit tests for the static per-(program, detector, filter) detector->v2v3
+affine (detector_affine_correction.py).
+
+Hermetic: the synthetic GWCS and ImageModel builders are shared with the
+rotation-correction tests.
+"""
+import ast
+import importlib.util
+import pathlib
+
+import numpy as np
+import pytest
+from astropy.io import fits
+from astropy.table import Table
+
+from jwst_gc_pipeline.reduction import detector_affine_correction as dac
+from jwst_gc_pipeline.reduction import distortion_rotation_correction as drc
+from jwst_gc_pipeline.reduction import distortion_scale_correction as dsc
+from jwst_gc_pipeline.reduction.tests.test_distortion_rotation_correction import (
+    CEN, V2REF, V3REF, _anchor_model, _grid, _gwcs, _sep_mas, _sky, _synthetic_frame)
+
+T = (2.974, -0.133)
+MAT = ((18.42, 61.24), (-37.08, 12.1))
+REF = 'jwst_nircam_distortion_0269.asdf'
+
+
+def _row(prog='10678', det='NRCA3', filt='F150W', pupil='CLEAR', ref=REF, t=T, m=MAT):
+    return (prog, det, filt, pupil, ref, 'F212N', t[0], t[1], m[0][0], m[0][1], m[1][0], m[1][1],
+            0.1, 1.6, 68)
+
+
+def _table(rows):
+    return Table(rows=rows, names=dac.TABLE_COLUMNS)
+
+
+def _frame(path, program='10678', **kw):
+    kw.setdefault('ref', 'crds://' + REF)
+    fn = _synthetic_frame(path, **kw)
+    with fits.open(fn, mode='update') as h:
+        h[0].header['PROGRAM'] = program
+        h[0].header['DETECTOR'] = 'NRCA3'
+        h[0].header['R_DISTOR'] = kw['ref']
+    return fn
+
+
+# --- affine math and sign ----------------------------------------------------
+
+def test_pivot_moves_by_t_and_offsets_map_through_matrix():
+    m = dac.affine_about_pivot_model(V2REF, V3REF, (3.0, -1.0), ((100.0, 50.0), (-20.0, 10.0)))
+    c2, c3 = m(V2REF, V3REF)
+    assert (c2 - V2REF) * 1e3 == pytest.approx(3.0, abs=1e-9)
+    assert (c3 - V3REF) * 1e3 == pytest.approx(-1.0, abs=1e-9)
+    d = np.array([10.0, -20.0])
+    v2, v3 = m(V2REF + d[0], V3REF + d[1])
+    exp = d + np.array([[100.0, 50.0], [-20.0, 10.0]]) @ d * 1e-6 + np.array([3.0, -1.0]) * 1e-3
+    assert v2 - V2REF == pytest.approx(exp[0], abs=1e-12)
+    assert v3 - V3REF == pytest.approx(exp[1], abs=1e-12)
+
+
+def _band_from_anchor(anchor, t_mas, m_ppm):
+    """A band whose detector->v2v3 is off the anchor by MINUS the correction:
+    the stored correction (anchor - band) must restore the anchor."""
+    c2, c3 = anchor(*dac._pivot_pixel(1, 1))
+    neg_t = tuple(-v for v in t_mas)
+    inv = np.linalg.inv(np.eye(2) + np.asarray(m_ppm) * 1e-6) - np.eye(2)
+    return anchor | dac.affine_about_pivot_model(c2, c3, (0.0, 0.0), inv * 1e6) | \
+        dac.affine_about_pivot_model(c2, c3, neg_t, ((0.0, 0.0), (0.0, 0.0)))
+
+
+def test_correction_restores_anchor_and_wrong_sign_doubles():
+    anchor = _anchor_model()
+    band = _band_from_anchor(anchor, T, MAT)
+    x, y = _grid()
+    a2, a3 = anchor(x, y)
+    b2, b3 = band(x, y)
+    fixed, _ = dac.affine_wcs(_gwcs(band), T, MAT)
+    f2, f3 = fixed.get_transform('detector', 'v2v3')(x, y)
+    # residual is second order: (t and M) * M * lever ~ 1e-4 mas
+    assert np.hypot(f2 - a2, f3 - a3).max() * 1e3 < 1e-3
+    err_before = np.hypot(b2 - a2, b3 - a3) * 1e3
+    assert err_before.min() > 0.5 and err_before.max() > 4      # mas; the term is real
+    neg = tuple(tuple(-v for v in r) for r in MAT)
+    wrong, _ = dac.affine_wcs(_gwcs(band), (-T[0], -T[1]), neg)
+    w2, w3 = wrong.get_transform('detector', 'v2v3')(x, y)
+    err_wrong = np.hypot(w2 - a2, w3 - a3) * 1e3
+    assert np.allclose(err_wrong / err_before, 2.0, rtol=2e-3)
+
+
+def test_pure_rotation_matrix_matches_rotation_correction():
+    # a skew matrix of r ppm is a rotation by r*1e-6 rad about the same pivot
+    w = _gwcs(_anchor_model())
+    arcsec = 10.0
+    r = np.radians(arcsec / 3600.0) * 1e6
+    a, _ = dac.affine_wcs(w, (0.0, 0.0), ((0.0, -r), (r, 0.0)))
+    b, _ = drc.rotated_wcs(w, arcsec)
+    x, y = _grid()
+    pa = a.get_transform('detector', 'v2v3')(x, y)
+    pb = b.get_transform('detector', 'v2v3')(x, y)
+    # first order agreement; the skew matrix lacks the cos(r)-1 ~ r^2/2 term
+    assert np.hypot(pa[0] - pb[0], pa[1] - pb[1]).max() * 1e3 < 1e-3
+
+
+def test_diagonal_matrix_matches_scale_correction():
+    w = _gwcs(_anchor_model())
+    a, pa = dac.affine_wcs(w, (0.0, 0.0), ((-34.0, 0.0), (0.0, -34.0)))
+    b, pb = dsc.scaled_wcs(w, -34.0)
+    assert np.allclose(pa, pb, atol=1e-12)
+    x, y = _grid()
+    va = a.get_transform('detector', 'v2v3')(x, y)
+    vb = b.get_transform('detector', 'v2v3')(x, y)
+    assert np.hypot(va[0] - vb[0], va[1] - vb[1]).max() * 1e3 < 1e-6
+
+
+# --- pivot, subarray, bounding box, inverse, verification ---------------------
+
+def test_subarray_pivot_is_full_frame_centre():
+    from astropy.modeling import models as M
+    xs, ys = 993, 1121
+    full = _anchor_model()
+    sub = (M.Shift(xs - 1) & M.Shift(ys - 1)) | full
+    out_full, pv_full = dac.affine_wcs(_gwcs(full), T, MAT)
+    out_sub, pv_sub = dac.affine_wcs(_gwcs(sub, bbox=((-0.5, 63.5), (-0.5, 63.5))), T, MAT,
+                                     xstart=xs, ystart=ys)
+    assert np.allclose(pv_sub, pv_full, atol=1e-10)
+    assert np.allclose(pv_full, _anchor_model()(*CEN), atol=1e-10)
+    x, y = _grid(5, 0, 63)
+    a = out_sub.get_transform('detector', 'v2v3')(x, y)
+    b = out_full.get_transform('detector', 'v2v3')(x + xs - 1, y + ys - 1)
+    assert np.allclose(a, b, atol=1e-10)
+
+
+def test_bounding_box_and_inverse_survive():
+    w = _gwcs(_anchor_model())
+    out, _ = dac.affine_wcs(w, T, MAT)
+    assert tuple(map(tuple, out.bounding_box)) == tuple(map(tuple, w.bounding_box))
+    t = out.get_transform('detector', 'v2v3')
+    x, y = _grid()
+    xr, yr = t.inverse(*t(x, y))
+    assert np.allclose(xr, x, atol=1e-8) and np.allclose(yr, y, atol=1e-8)
+    v = w.get_transform('detector', 'v2v3')(x, y)
+    assert np.allclose(v, _anchor_model()(x, y), atol=1e-12)      # input untouched
+
+
+def test_verify_rejects_other_transform():
+    w = _gwcs(_anchor_model())
+    out, pivot = dac.affine_wcs(w, T, MAT)
+    assert dac.verify_affine(w, out, pivot, T, MAT, (2048, 2048)) < 1e-6
+    with pytest.raises(dac.DetectorAffineError, match="verification failed"):
+        dac.verify_affine(w, out, pivot, (-T[0], -T[1]), MAT, (2048, 2048))
+    with pytest.raises(dac.DetectorAffineError, match="verification failed"):
+        dac.verify_affine(w, out, pivot, T, ((0.0, 0.0), (0.0, 0.0)), (2048, 2048))
+
+
+def test_verify_rejects_a_stale_inverse():
+    # forward right, inverse still the uncorrected one: 3 mas ~ 0.1 px at 31 mas/px
+    import copy
+    w = _gwcs(_anchor_model())
+    out, pivot = dac.affine_wcs(w, T, MAT)
+    t1 = out.get_transform('detector', 'v2v3')
+    bad = copy.deepcopy(t1)
+    bad.inverse = w.get_transform('detector', 'v2v3').inverse
+    broken = copy.deepcopy(out)
+    broken.set_transform('detector', 'v2v3', bad)
+    with pytest.raises(dac.DetectorAffineError, match="round trip"):
+        dac.verify_affine(w, broken, pivot, T, MAT, (2048, 2048))
+
+
+# --- table lookup ------------------------------------------------------------
+
+def test_lookup_none_without_rows():
+    tbl = _table([_row()])
+    assert dac.lookup_affine('10678', 'NRCA3', 'F200W', 'CLEAR', REF, table=tbl) is None
+    assert dac.lookup_affine('10678', 'NRCA1', 'F150W', 'CLEAR', REF, table=tbl) is None
+    # another program with the same detector/filter/reference is NOT corrected
+    assert dac.lookup_affine('2221', 'NRCA3', 'F150W', 'CLEAR', REF, table=tbl) is None
+
+
+def test_lookup_match_normalises_program_case_and_crds_prefix():
+    tbl = _table([_row()])
+    for prog in ('10678', '010678', 10678):
+        r = dac.lookup_affine(prog, 'nrca3', 'f150w', None, 'crds://' + REF, table=tbl)
+        assert r is not None and float(r['t_v2_mas']) == pytest.approx(T[0])
+
+
+def test_lookup_refuses_other_reference_and_duplicates():
+    tbl = _table([_row()])
+    with pytest.raises(dac.DetectorAffineError, match="re-measure"):
+        dac.lookup_affine('10678', 'NRCA3', 'F150W', 'CLEAR',
+                          'jwst_nircam_distortion_9999.asdf', table=tbl)
+    with pytest.raises(dac.DetectorAffineError, match="expected one"):
+        dac.lookup_affine('10678', 'NRCA3', 'F150W', 'CLEAR', REF,
+                          table=_table([_row(), _row()]))
+
+
+def test_shipped_table_sanity():
+    tbl = dac.load_affine_table()
+    assert set(tbl['program']) == {'10678'}
+    assert sorted(tbl['detector']) == ['NRCALONG', 'NRCBLONG']
+    assert set(tbl['filter']) == {'F480M'} and set(tbl['anchor_filter']) == {'F212N'}
+    assert set(tbl['pupil']) == {'CLEAR'}
+    refs = {r['detector']: r['distortion_ref'] for r in tbl}
+    assert refs == {'NRCALONG': 'jwst_nircam_distortion_0269.asdf',
+                    'NRCBLONG': 'jwst_nircam_distortion_0314.asdf'}
+    a, b = (tbl[tbl['detector'] == d][0] for d in ('NRCALONG', 'NRCBLONG'))
+    # the module shifts point apart along V2 and nearly cancel in the mean, so
+    # the F480M visit bulk in the offsets table stays valid
+    assert a['t_v2_mas'] > 2 and b['t_v2_mas'] < -2
+    assert abs(a['t_v2_mas'] + b['t_v2_mas']) < 0.5
+    assert abs(a['t_v3_mas'] + b['t_v3_mas']) < 0.5
+    for r in tbl:
+        assert np.hypot(r['t_v2_mas'], r['t_v3_mas']) < 5
+        m = np.array([[r['m22_ppm'], r['m23_ppm']], [r['m32_ppm'], r['m33_ppm']]])
+        assert np.all(np.abs(m) < 100)
+        assert r['n_tiles'] >= 60 and r['t_err_mas'] < 0.2 and r['m_err_ppm'] < 2.5
+
+
+# --- preconditions and the apply path ----------------------------------------
+
+def test_preconditions():
+    assert dac.check_apply_preconditions(fits.Header()) == 'go'
+    assert dac.check_apply_preconditions(fits.Header({dac.MARKER: True})) == 'skip'
+    assert dac.check_apply_preconditions(
+        fits.Header({dac.MARKER: True, 'RAOFFSET': 1e-5})) == 'skip'
+    assert dac.check_apply_preconditions(fits.Header({'RAOFFSET': 1e-5})) == 'stale'
+    with pytest.raises(dac.DetectorAffineError, match="pending"):
+        dac.check_apply_preconditions(fits.Header({dac.PENDING: True}))
+    assert dac.check_apply_preconditions(fits.Header({drc.MARKER: True, dsc.MARKER: True})) == 'go'
+
+
+def test_enabled_switch(monkeypatch):
+    monkeypatch.delenv('DETECTOR_AFFINE_CORRECTION', raising=False)
+    assert dac.correction_enabled()
+    monkeypatch.setenv('DETECTOR_AFFINE_CORRECTION', '0')
+    assert not dac.correction_enabled()
+    monkeypatch.setenv('DETECTOR_AFFINE_CORRECTION', '1')
+    assert dac.correction_enabled()
+
+
+def test_apply_end_to_end(tmp_path):
+    from jwst.datamodels import ImageModel
+    big_t, big_m = (40.0, -25.0), ((500.0, 300.0), (-200.0, 400.0))   # large, so measurable
+    tbl = _table([_row(t=big_t, m=big_m)])
+    fn = _frame(tmp_path / "syn_crf.fits")
+    grid = np.mgrid[0:64:8, 0:64:8][::-1]
+    v0 = ImageModel(fn).meta.wcs.get_transform('detector', 'v2v3')(*grid)
+    s0 = _sky(fn)
+
+    out = dac.apply_detector_affine_correction(fn, table=tbl, verbose=False)
+    assert out == (big_t, big_m)
+    v1 = ImageModel(fn).meta.wcs.get_transform('detector', 'v2v3')(*grid)
+    h = fits.getheader(fn, ('SCI', 1))
+    exp = dac.affine_about_pivot_model(h['DAFFPV2'], h['DAFFPV3'], big_t, big_m)(*v0)
+    assert np.hypot(v1[0] - exp[0], v1[1] - exp[1]).max() * 1e3 < 1e-6
+    assert np.allclose((h['DAFFPV2'], h['DAFFPV3']), _anchor_model()(*CEN), atol=1e-9)
+    assert h[dac.MARKER] is True and h[dac.PENDING] is False
+    assert (h['DAFFT2'], h['DAFFT3']) == big_t
+    assert h['DAFFM23'] == 300.0 and h['DAFFM32'] == -200.0
+    assert h['DAFFREF'] == REF and h['DAFFANC'] == 'F212N'
+    assert h['SIPGWMAX'] < 0.05
+    s1 = _sky(fn)
+    assert _sep_mas(s1, s0).min() > 10                    # ~47 mas shift moved every pixel
+    from astropy.wcs import WCS
+    s = WCS(h, relax=True).pixel_to_world_values(np.array([5.0, 50.0]), np.array([7.0, 40.0]))
+    g = _sky(fn, [5.0, 50.0], [7.0, 40.0])
+    assert np.allclose(s[0], g[0], atol=1e-7) and np.allclose(s[1], g[1], atol=1e-7)
+
+    # idempotent
+    assert dac.apply_detector_affine_correction(fn, table=tbl, verbose=False) is None
+    s2 = _sky(fn)
+    assert np.array_equal(s2[0], s1[0]) and np.array_equal(s2[1], s1[1])
+
+
+def test_apply_after_scale_correction_composes(tmp_path):
+    from jwst.datamodels import ImageModel
+    stbl = Table(rows=[('NRCA3', 'F150W', 'CLEAR', REF, -500.0, 500.0, 500.0)],
+                 names=dsc.TABLE_COLUMNS)
+    tbl = _table([_row()])
+    fn = _frame(tmp_path / "syn_crf.fits")
+    grid = np.mgrid[0:64:8, 0:64:8][::-1]
+    v0 = ImageModel(fn).meta.wcs.get_transform('detector', 'v2v3')(*grid)
+    dsc.apply_distortion_scale_correction(fn, table=stbl, verbose=False)
+    dac.apply_detector_affine_correction(fn, table=tbl, verbose=False)
+    v1 = ImageModel(fn).meta.wcs.get_transform('detector', 'v2v3')(*grid)
+    h = fits.getheader(fn, ('SCI', 1))
+    assert h[dsc.MARKER] is True and h[dac.MARKER] is True
+    exp = dac.affine_about_pivot_model(h['DAFFPV2'], h['DAFFPV3'], T, MAT)(
+        *dsc.scale_about_pivot_model(h['DSCLPV2'], h['DSCLPV3'], -500.0)(*v0))
+    assert np.hypot(v1[0] - exp[0], v1[1] - exp[1]).max() * 1e3 < 1e-6
+
+
+def test_apply_skips_other_program_and_frames_without_row(tmp_path):
+    tbl = _table([_row()])
+    for i, (prog, filt) in enumerate((('2221', 'F150W'), ('10678', 'F200W'))):
+        fn = _frame(tmp_path / f"syn{i}_crf.fits", program=prog, filt=filt)
+        before = _sky(fn)
+        assert dac.apply_detector_affine_correction(fn, table=tbl, verbose=False) is None
+        h = fits.getheader(fn, ('SCI', 1))
+        assert dac.MARKER not in h and dac.PENDING not in h
+        after = _sky(fn)
+        assert np.array_equal(before[0], after[0]) and np.array_equal(before[1], after[1])
+
+
+def test_apply_refuses_mismatched_reference(tmp_path):
+    tbl = _table([_row()])
+    fn = _frame(tmp_path / "syn_crf.fits", ref='crds://jwst_nircam_distortion_0999.asdf')
+    with pytest.raises(dac.DetectorAffineError, match="re-measure"):
+        dac.apply_detector_affine_correction(fn, table=tbl, verbose=False)
+    assert dac.PENDING not in fits.getheader(fn, ('SCI', 1))
+
+
+def test_apply_leaves_shift_aligned_frame_and_says_so(tmp_path, capsys):
+    tbl = _table([_row()])
+    fn = _frame(tmp_path / "syn_crf.fits", raoffset=1e-5)
+    before = _sky(fn)
+    assert dac.apply_detector_affine_correction(fn, table=tbl, verbose=False) is None
+    assert "Regenerate it from _cal" in capsys.readouterr().out
+    h = fits.getheader(fn, ('SCI', 1))
+    assert dac.MARKER not in h and dac.PENDING not in h
+    after = _sky(fn)
+    assert np.array_equal(before[0], after[0])
+
+
+def test_apply_refuses_crashed_frame(tmp_path):
+    tbl = _table([_row()])
+    fn = _frame(tmp_path / "syn_crf.fits")
+    with fits.open(fn, mode='update') as h:
+        h['SCI'].header[dac.PENDING] = True
+    with pytest.raises(dac.DetectorAffineError, match="pending"):
+        dac.apply_detector_affine_correction(fn, table=tbl, verbose=False)
+
+
+def test_configured_hook_respects_switch(tmp_path, monkeypatch, capsys):
+    tbl = _table([_row()])
+    fn = _frame(tmp_path / "syn_crf.fits")
+    monkeypatch.setenv('DETECTOR_AFFINE_CORRECTION', '0')
+    assert dac.apply_configured_detector_affine_correction(fn, table=tbl) is None
+    assert "NOT applied" in capsys.readouterr().out
+    assert dac.MARKER not in fits.getheader(fn, ('SCI', 1))
+    monkeypatch.delenv('DETECTOR_AFFINE_CORRECTION')
+    assert dac.apply_configured_detector_affine_correction(fn, table=tbl, verbose=False) == (T, MAT)
+    assert fits.getheader(fn, ('SCI', 1))[dac.MARKER] is True
+
+
+# ---------------------------------------------------------------------------
+# wiring.  fix_alignment needs CRDS and real exposures, so these read the
+# source: what they pin is that the hook is CALLED, where, and that the
+# catalog carries its stamp -- removing either used to leave every test green.
+# ---------------------------------------------------------------------------
+
+_PKG = pathlib.Path(__file__).resolve().parents[2]
+_REPO = _PKG.parent
+
+
+def _call_name(node):
+    f = node.func
+    return f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
+
+
+def _fix_alignment():
+    tree = ast.parse((_PKG / 'reduction' / 'PipelineRerunNIRCAM-LONG.py').read_text())
+    found = [n for n in ast.walk(tree)
+             if isinstance(n, ast.FunctionDef) and n.name == 'fix_alignment']
+    assert len(found) == 1, 'expected exactly one fix_alignment'
+    return found[0]
+
+
+def test_fix_alignment_calls_the_hook_between_scale_and_filter_frame():
+    """After the DVA/static/rotation/scale terms (it composes with them) and
+    before the filter-frame placement, the roll and the reference tie (which
+    are measured on frames that already carry it)."""
+    fa = _fix_alignment()
+    calls = {}
+    for n in ast.walk(fa):
+        if isinstance(n, ast.Call) and _call_name(n):
+            calls.setdefault(_call_name(n), []).append(n.lineno)
+    hook = calls.get('apply_configured_detector_affine_correction', [])
+    assert len(hook) == 1, 'fix_alignment no longer calls the detector-affine hook exactly once'
+    assert max(calls['apply_distortion_scale_correction']) < hook[0], 'hook moved before the scale term'
+    assert hook[0] < min(calls['apply_configured_filter_frame_correction']), 'hook moved after filter-frame'
+    assert hook[0] < min(calls['ensure_roll_correction']), 'hook moved after the roll'
+
+
+def test_fix_alignment_hook_is_not_gated_by_the_caller():
+    """The hook carries its own switch (DETECTOR_AFFINE_CORRECTION) and table
+    lookup; a caller-side `if` would silently skip the default-on rows."""
+    top = [s for s in _fix_alignment().body
+           if isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
+           and _call_name(s.value) == 'apply_configured_detector_affine_correction']
+    assert len(top) == 1, 'the hook call is no longer a top-level statement of fix_alignment'
+
+
+def test_catalog_generation_stamp_carries_daff_keys():
+    """A catalog fit on corrected frames records it (DAFFCORR, DAFFANC), so a
+    stale catalog or a re-solve on corrected inputs is detectable."""
+    tree = ast.parse((_PKG / 'photometry' / 'crowdsource_catalogs_long.py').read_text())
+    pairs = None
+    for n in ast.walk(tree):
+        if isinstance(n, ast.For) and isinstance(n.iter, ast.Tuple):
+            try:
+                cand = ast.literal_eval(n.iter)
+            except ValueError:
+                continue
+            if ('CAL_VER', 'WCSGCAL') in cand:
+                pairs = cand
+                break
+    assert pairs is not None, 'could not find the catalog generation-stamp loop'
+    assert (dac.MARKER, dac.MARKER) in pairs
+    assert ('DAFFANC', 'DAFFANC') in pairs
+
+
+def _solver():
+    path = _REPO / 'scripts' / 'analysis' / 'solve_detector_affine_10678.py'
+    spec = importlib.util.spec_from_file_location('solve_detector_affine_10678', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _solver_inputs(root, s, obs, catalog_marked=False, frame_marked=False):
+    (root / 'catalogs').mkdir(exist_ok=True)
+    for band in (s.ANCHOR, s.BAND):
+        t = Table({'x': [1.0]})
+        if band == s.BAND and catalog_marked:
+            t.meta[dac.MARKER] = True
+        t.write(s._catalog(str(root), band, 'nrca', obs))
+    pipe = root / s.BAND / 'pipeline'
+    pipe.mkdir(parents=True, exist_ok=True)
+    hdul = fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(name='SCI')])
+    if frame_marked:
+        hdul['SCI'].header[dac.MARKER] = True
+    hdul.writeto(pipe / f'jw{s.PROGRAM}{obs}001_02101_00001_nrcalong_destreak_o{obs}_crf.fits')
+
+
+@pytest.mark.parametrize('catalog_marked, frame_marked',
+                         [(True, False), (False, True), (True, True)])
+def test_solver_refuses_inputs_that_already_carry_the_correction(tmp_path, catalog_marked,
+                                                                 frame_marked):
+    """Regenerated tiles measure the residual; mixing them in shrinks the
+    table toward zero while test_shipped_table_sanity still passes."""
+    s = _solver()
+    _solver_inputs(tmp_path, s, '001', catalog_marked, frame_marked)
+    r = s.measure((str(tmp_path), '001', 'nrca'))
+    assert r['daffcorr'] and dac.MARKER in r['error']
+    clean = [dict(obs=f'{i:03d}', mod=m, t=[0.0, 0.0], M=[[0.0, 0.0], [0.0, 0.0]], refs=[REF])
+             for i in range(2, 22) for m in ('nrca', 'nrcb')]
+    with pytest.raises(SystemExit, match=dac.MARKER):
+        s.aggregate(clean + [r])
+    assert len(s.aggregate(clean)) == 2
+

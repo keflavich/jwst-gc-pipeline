@@ -1,0 +1,29 @@
+# %ECSV 1.0
+# ---
+# datatype:
+# - {name: program, datatype: string}
+# - {name: detector, datatype: string}
+# - {name: filter, datatype: string}
+# - {name: pupil, datatype: string}
+# - {name: distortion_ref, datatype: string}
+# - {name: anchor_filter, datatype: string}
+# - {name: t_v2_mas, datatype: float64}
+# - {name: t_v3_mas, datatype: float64}
+# - {name: m22_ppm, datatype: float64}
+# - {name: m23_ppm, datatype: float64}
+# - {name: m32_ppm, datatype: float64}
+# - {name: m33_ppm, datatype: float64}
+# - {name: t_err_mas, datatype: float64}
+# - {name: m_err_ppm, datatype: float64}
+# - {name: n_tiles, datatype: int64}
+# meta: !!omap
+# - comments: [Static detector->v2v3 affine for gc-treasury (10678) F480M onto F212N (m7 cross-filter gate)., 'v_corr = p + (I + M*1e-6)(v
+#       - p) + t*1e-3 arcsec, p = V2V3 of the full-frame detector centre.', 't_v2/t_v3 [mas], m22..m33 [ppm, rows V2, V3]: CORRECTION
+#       = F212N minus F480M, added to F480M.', 't_err/m_err: largest standard error of the tile mean.  n_tiles: tiles averaged.', Solved
+#       2026-12-10 by scripts/analysis/solve_detector_affine_10678.py from the resbgsub_m7 vetted catalogs; same-star pairs after a verified
+#       swept tie., 'nrca: tile scatter t [0.87, 0.82] mas, M [[11.3, 10.6], [13.4, 12.4]] ppm', 'nrcb: tile scatter t [0.93, 0.98] mas,
+#       M [[10.9, 11.1], [12.9, 14.5]] ppm']
+# schema: astropy-2.0
+program detector filter pupil distortion_ref anchor_filter t_v2_mas t_v3_mas m22_ppm m23_ppm m32_ppm m33_ppm t_err_mas m_err_ppm n_tiles
+10678 NRCALONG F480M CLEAR jwst_nircam_distortion_0269.asdf F212N 2.974 -0.133 18.42 61.24 -37.08 12.1 0.107 1.64 68
+10678 NRCBLONG F480M CLEAR jwst_nircam_distortion_0314.asdf F212N -2.799 -0.179 19.06 -12.66 13.1 35.73 0.12 1.77 68
