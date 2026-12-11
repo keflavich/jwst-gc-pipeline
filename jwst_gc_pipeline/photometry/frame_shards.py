@@ -13,11 +13,13 @@ always the module pass, which runs first.
 
 When the key is the frame's position in its own pass, the module pass and the
 merged pass of one frame can fall in two tasks.  Which of the two fits the
-saturated stars then depends on which task reaches the frame first, and the
-passes call the fit with different arguments (the merged pass asks for the
-merged PSF), so two runs of the same inputs can write slightly different
-products.  Two tasks that reach the frame at the same time both fit it and both
-write the same files.
+saturated stars then depends on which task reaches the frame first.  That
+changes the per-frame catalogs slightly: the fitting pass uses the satstar
+table as the fit wrote it, and a reusing pass reads it back through the cache
+path, which finalizes its columns and recomputes its sky positions from the
+pixel centroids.  The passes also call the fit with different arguments (the
+merged pass asks for a merged PSF grid when one exists).  Two tasks that reach
+the frame at the same time both fit it and both write the same files.
 
 ``frame_shard_keys`` keys the frames of a pass that shares a frame with another
 pass by their position in the sorted union of every pass's frames.  All passes
