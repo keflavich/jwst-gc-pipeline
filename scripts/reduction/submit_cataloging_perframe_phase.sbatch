@@ -15,9 +15,12 @@
 #                   vet/residual/bg, + cross-band on the final phase)
 #                   (--manual-finalize-only).
 #
-# Any NSHARDS gives full frame coverage: the shard predicate (index %% N == I)
+# Any NSHARDS gives full frame coverage: the shard predicate (key %% N == I)
 # partitions each filter's exposure list completely, so NSHARDS only sets
-# granularity (more shards = smaller/faster tasks).  A missing shard => the
+# granularity (more shards = smaller/faster tasks).  A frame that two passes
+# fit (its module pass and the merged pass) is keyed by its position in the
+# filter's frame union, so one task fits it in both passes
+# (jwst_gc_pipeline/photometry/frame_shards.py).  A missing shard => the
 # finalize hard-crashes on the absent marker (no silent exposure drop).
 # ---------------------------------------------------------------------------
 # renamed to "<target>-pf-<phase>" at runtime (target is not always the GC)
