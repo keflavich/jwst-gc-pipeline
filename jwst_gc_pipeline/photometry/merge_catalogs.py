@@ -751,29 +751,33 @@ def combine_singleframe(tbls, max_offset=0.10 * u.arcsec, realign=False, nanaver
     # nearest one of a nearer row of the same frame starts a base row.  See
     # merge_same_frame_split.
     _frame_split = merge_same_frame_split.settings()
+    _split_nmatch_min = (merge_same_frame_split.nmatch_min()
+                         if _frame_split is not None else 1)
     n_frame_split = 0
     _need_flux = _pair_rescue is not None or _frame_split is not None
 
     def _new_rows(match_inds, sep, frame_flux):
-        """Loop 1's choice of the frame rows that start base rows, and the counts of the opt-in rules."""
+        """Loop 1's choice of the frame rows that start base rows, the count of
+        the pair rescue, and the rows the same-frame split started."""
         keep = sep > min_offset
-        rescued = split = 0
+        rescued = 0
+        split = np.zeros(len(keep), dtype=bool)
         if _pair_rescue is not None:
             more = merge_pair_rescue.rescue_rows(
                 sep, frame_flux, base_flux[match_inds], _pair_split_radius, *_pair_rescue) & ~keep
             rescued = int(more.sum())
             keep = keep | more
         if _frame_split is not None:
-            more = merge_same_frame_split.split_rows(
+            split = merge_same_frame_split.split_rows(
                 match_inds, sep, frame_flux, _pair_split_radius, _frame_split) & ~keep
-            split = int(more.sum())
-            keep = keep | more
+            keep = keep | split
         return keep, rescued, split
 
     # Loop 1: Add new sources, which are any that don't have a match in the existing catalog closer than min_offset
     # this loop _only_ adds new sources
     basecrds = None   # set by the first NON-EMPTY frame
     base_flux = None  # flux of the row that seeded each base row (only with the pair rescue)
+    base_split = None  # True for each base row the same-frame split started
     for ii, tbl in enumerate(tbls):
         crds = tbl[skycoord_colname]
         # corner case: some fits resulted in flagged x, y that propagate
@@ -799,15 +803,17 @@ def combine_singleframe(tbls, max_offset=0.10 * u.arcsec, realign=False, nanaver
         if basecrds is None:
             basecrds = crds
             base_flux = _frame_flux if _pair_rescue is not None else None
+            base_split = np.zeros(len(crds), dtype=bool)
         else:
             match_inds, sep, _ = crds.match_to_catalog_sky(basecrds, nthneighbor=1)
 
             # add new sources to the cat iff their separation from an existing source in the catalog is >min
             keep, _rescued, _split = _new_rows(match_inds, sep, _frame_flux)
             n_pair_rescued += _rescued
-            n_frame_split += _split
+            n_frame_split += int(_split.sum())
             if _pair_rescue is not None:
                 base_flux = np.concatenate([base_flux, _frame_flux[keep]])
+            base_split = np.concatenate([base_split, _split[keep]])
 
             newcrds = crds[keep]
             basecrds = SkyCoord([basecrds, newcrds])
@@ -976,6 +982,7 @@ def combine_singleframe(tbls, max_offset=0.10 * u.arcsec, realign=False, nanaver
         # remake base coordinates after the rematching
         basecrds = None
         base_flux = None
+        base_split = None
         n_pair_rescued = 0
         n_frame_split = 0
         for ii, tbl in enumerate(tbls):
@@ -987,15 +994,17 @@ def combine_singleframe(tbls, max_offset=0.10 * u.arcsec, realign=False, nanaver
             if basecrds is None:
                 basecrds = crds
                 base_flux = _frame_flux if _pair_rescue is not None else None
+                base_split = np.zeros(len(crds), dtype=bool)
             else:
                 match_inds, sep, _ = crds.match_to_catalog_sky(basecrds, nthneighbor=1)
 
                 # add new sources to the cat iff their separation from an existing source in the catalog is >min
                 keep, _rescued, _split = _new_rows(match_inds, sep, _frame_flux)
                 n_pair_rescued += _rescued
-                n_frame_split += _split
+                n_frame_split += int(_split.sum())
                 if _pair_rescue is not None:
                     base_flux = np.concatenate([base_flux, _frame_flux[keep]])
+                base_split = np.concatenate([base_split, _split[keep]])
 
                 newcrds = crds[keep]
                 basecrds = SkyCoord([basecrds, newcrds])
@@ -1088,6 +1097,26 @@ def combine_singleframe(tbls, max_offset=0.10 * u.arcsec, realign=False, nanaver
         print(f"P1 {ii}: Added {keep.sum()} of {len(keep)} sources from exposure "
               f"{tbl.meta['exposure']} {tbl.meta['MODULE'] if 'MODULE' in tbl.meta else ''} [total={n_src}]",
               flush=True)
+
+    # Opt-in (MERGE_SAME_FRAME_SPLIT_NMATCH_MIN): a base row the same-frame
+    # split started stays only when at least that many frames matched it.  The
+    # rows of the frames that matched a removed one are left out of the merge.
+    n_frame_split_dropped = 0
+    if _frame_split is not None and _split_nmatch_min > 1:
+        _drop = base_split & (np.isfinite(arr_flux).sum(axis=1) < _split_nmatch_min)
+        n_frame_split_dropped = int(_drop.sum())
+        if n_frame_split_dropped:
+            stacks = [arr_ra, arr_dec, arr_flux, arr_fluxerr]
+            del arr_ra, arr_dec, arr_flux, arr_fluxerr
+            stacks, saved_match_inds, saved_keep = merge_same_frame_split.drop_rows(
+                _drop, stacks, saved_match_inds, saved_keep)
+            arr_ra, arr_dec, arr_flux, arr_fluxerr = stacks
+            del stacks
+            n_src = arr_ra.shape[0]
+        del _drop
+        print(f"combine_singleframe: same-frame split: removed {n_frame_split_dropped} of "
+              f"{n_frame_split} base row(s) it started, matched in fewer than "
+              f"{_split_nmatch_min} frames [total={n_src}]", flush=True)
 
     # Rows of one star that Loop 1 split in two: their frames are disjoint and
     # their averaged positions lie within 0.75 FWHM (at most min_offset, the
@@ -1270,6 +1299,8 @@ def combine_singleframe(tbls, max_offset=0.10 * u.arcsec, realign=False, nanaver
         newtbl.meta['PAIRRESC'] = n_pair_rescued
     if _frame_split is not None:
         newtbl.meta['FRAMESPL'] = n_frame_split
+        if _split_nmatch_min > 1:
+            newtbl.meta['FRAMESPD'] = n_frame_split_dropped
     newtbl['skycoord_avg'] = avgpos
     newtbl['std_ra'] = std_ra
     newtbl['std_dec'] = std_dec

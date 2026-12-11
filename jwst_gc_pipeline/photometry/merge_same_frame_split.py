@@ -26,6 +26,13 @@ rows of one frame that close are most often one star fitted twice.
 
 Every other row is placed as before.  It is off unless
 ``MERGE_SAME_FRAME_SPLIT`` is 1.
+
+``MERGE_SAME_FRAME_SPLIT_NMATCH_MIN`` (default 1) drops, after Phase 1 has
+matched every frame, each base row this rule started that fewer than that many
+frames matched; the rows those frames gave it are then left out of the merge, as
+they are with the rule off.  In the five-tile test of the rule on gc-treasury
+10678 F212N, the rows it started that cleared a leftover star were matched in 2
+to 5 frames, and the rows next to the new over-subtractions in 1 frame.
 """
 import os
 
@@ -34,6 +41,7 @@ from astropy import units as u
 
 SWITCH_ENV = 'MERGE_SAME_FRAME_SPLIT'
 FLUX_MIN_ENV = 'MERGE_SAME_FRAME_SPLIT_FLUX_MIN'
+NMATCH_MIN_ENV = 'MERGE_SAME_FRAME_SPLIT_NMATCH_MIN'
 
 
 def settings():
@@ -58,6 +66,66 @@ def settings():
     if not np.isfinite(flux_min) or flux_min < 0.0:
         raise ValueError(f"{FLUX_MIN_ENV}={raw_min!r} must be a finite number of 0 or above")
     return flux_min
+
+
+def nmatch_min():
+    """The least number of frames a base row the rule started must match to stay.
+
+    Read only while the rule is on.  Unset or blank is 1 (every such row
+    stays).  A value that is not a whole number of 1 or above raises
+    ``ValueError`` naming the variable.
+    """
+    raw = (os.environ.get(NMATCH_MIN_ENV) or '').strip()
+    if not raw:
+        return 1
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{NMATCH_MIN_ENV}={raw!r} is not a whole number") from exc
+    if value < 1:
+        raise ValueError(f"{NMATCH_MIN_ENV}={raw!r} must be 1 or above")
+    return value
+
+
+def drop_rows(drop, stacks, saved_match_inds, saved_keep):
+    """Remove base rows from the Phase 1 stacks of ``combine_singleframe``.
+
+    Parameters
+    ----------
+    drop : `numpy.ndarray` of bool, shape (n_src,)
+        True for each base row to remove.
+    stacks : list of `numpy.ndarray`, shape (n_src, n_tbl)
+        Phase 1 arrays.  The list is updated in place, one array at a time.
+    saved_match_inds : list of `numpy.ndarray`
+        Per-frame base-row index of every row of that frame.
+    saved_keep : list of `numpy.ndarray` of bool
+        Per-frame flag of the rows that frame gives to the merge.
+
+    Returns
+    -------
+    stacks, saved_match_inds, saved_keep
+        The stacks without the removed rows; the indices remapped onto the rows
+        that remain; the flags with every row that matched a removed base row
+        cleared (its index is set to 0 and is not read).
+    """
+    drop = np.asarray(drop, dtype=bool)
+    kept = ~drop
+    for k in range(len(stacks)):
+        arr = stacks[k]
+        stacks[k] = arr[kept]
+        del arr
+    new_index = (np.cumsum(kept) - 1).astype(np.int32)
+    out_inds, out_keep = [], []
+    for inds, keep in zip(saved_match_inds, saved_keep):
+        inds = np.asarray(inds)
+        if len(inds) == 0:
+            out_inds.append(inds)
+            out_keep.append(keep)
+            continue
+        lost = drop[inds]
+        out_keep.append(np.asarray(keep, dtype=bool) & ~lost)
+        out_inds.append(np.where(lost, 0, new_index[inds]).astype(np.int32))
+    return stacks, out_inds, out_keep
 
 
 def split_rows(match_inds, sep, flux, split_radius, flux_min):
