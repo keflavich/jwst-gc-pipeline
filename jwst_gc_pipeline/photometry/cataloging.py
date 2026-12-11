@@ -55,6 +55,8 @@ from jwst_gc_pipeline.photometry.manual_defaults import (
     MANUAL_DEFAULTS, manual_group_fit_enabled, mopt)
 from jwst_gc_pipeline.photometry.perframe_write_guard import (
     recorded_source_exposure)
+from jwst_gc_pipeline.photometry.frame_shards import (
+    frames_of_shard, shared_frames)
 from jwst_gc_pipeline.photometry.requested_filters import (
     RequestedFilterHasNoFramesError, assert_requested_filters_have_frames)
 # Lives in atomic_io with the rest of the shared-file tools; imported here
@@ -12313,13 +12315,27 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
                           f"({len(no_overlap)} no-overlap)", flush=True)
                 else:
                     # Fan-out / monolithic FIT.  In sharded mode keep only this
-                    # task's slice of frames (index % shard_n == shard_i).
+                    # task's slice of frames (key % shard_n == shard_i).  A
+                    # frame that another pass of this filter also fits (its
+                    # module pass and the merged pass) is keyed so that both
+                    # passes run in this one task: they share the frame's
+                    # unlabelled satstar products (see frame_shards).
                     if sharded:
-                        frame_args = [a for j, a in enumerate(frame_args)
-                                      if j % shard_n == shard_i]
+                        _other_passes = [
+                            (_preflight_frames.get((_m, filt), [])
+                             if phase == phases[0]
+                             else frame_cache.get((_m, filt), []))
+                            for _m in modules if _m != module]
+                        _keep = frames_of_shard(all_frames, _other_passes,
+                                                shard_i, shard_n)
+                        frame_args = [frame_args[j] for j in _keep]
+                        _shared = shared_frames(all_frames, _other_passes)
                         print(f"manual [{phase}] {filt}/{module}: frame-shard "
                               f"{shard_i}/{shard_n} -> {len(frame_args)} of "
-                              f"{len(all_frames)} frames", flush=True)
+                              f"{len(all_frames)} frames"
+                              + (f" ({len(_shared)} shared with another pass, "
+                                 f"keyed by the filter's frame union)"
+                                 if _shared else ''), flush=True)
 
                     # RESUME (OPT-IN, --skip-if-done).  A fan-out that hit its
                     # wall clock leaves every finished frame's completion marker
