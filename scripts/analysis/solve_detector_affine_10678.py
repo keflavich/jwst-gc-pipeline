@@ -18,6 +18,14 @@ The per-tile results are averaged over tiles into one row per LW detector of
 ``jwst_gc_pipeline/reduction/data/detector_affine_corrections.ecsv``.  The
 stored values are the CORRECTION to add to F480M (F212N minus F480M).
 
+The table must be solved on UNCORRECTED F480M.  Once tiles are regenerated
+with the table applied, their catalogs and frames measure only the residual,
+and averaging those with uncorrected tiles shrinks the table toward zero while
+it still looks sane.  So a tile whose catalog or F480M frames carry
+``DAFFCORR`` is refused, and ``aggregate`` refuses the whole set if any tile
+was.  To re-solve after regeneration, reduce a scratch copy with
+``DETECTOR_AFFINE_CORRECTION=0``.
+
 Read-only unless ``--write PATH`` is given.  ``--from-jsonl`` skips the
 measurement and aggregates a previous run's per-tile lines.
 
@@ -56,9 +64,19 @@ def measure(args):
     from jwst_gc_pipeline.frame_wcs import frame_wcs
     from jwst_gc_pipeline.photometry.astrometry_offsets import local_residual_map, measure_offset
     from jwst_gc_pipeline.photometry.visit_consensus import catalog_coords, select_reliable_stars
+    from jwst_gc_pipeline.reduction.detector_affine_correction import MARKER
     warnings.simplefilter('ignore')
     at = Table.read(_catalog(root, ANCHOR, mod, obs))
     bt = Table.read(_catalog(root, BAND, mod, obs))
+    det = f'{mod}long'
+    frames = sorted(glob.glob(f'{root}/{BAND}/pipeline/jw{PROGRAM}{obs}*_{det}_destreak_o{obs}_crf.fits'))
+    corrected = ([f'catalog {os.path.basename(_catalog(root, BAND, mod, obs))}']
+                 if bt.meta.get(MARKER) else [])
+    corrected += [os.path.basename(f) for f in frames if fits.getheader(f, 'SCI').get(MARKER)]
+    if corrected:
+        return dict(obs=obs, mod=mod, daffcorr=corrected,
+                    error=f'{len(corrected)} input(s) already carry {MARKER} (would measure the '
+                          f'residual, not the term): {corrected[:3]}')
     anc = catalog_coords(at)[select_reliable_stars(at)]
     co = catalog_coords(bt)[select_reliable_stars(bt)]
     g = measure_offset(co, anc, sweep=True)
@@ -68,9 +86,7 @@ def measure(args):
     m = local_residual_map(co, anc, g, cell_arcsec=3600.0, match_radius=0.1 * u.arcsec,
                            min_stars=10, return_pairs=True)
     a, b = co[m['pairs']['ia']], anc[m['pairs']['ib']]
-    det = f'{mod}long'
     per, refs = [], set()
-    frames = sorted(glob.glob(f'{root}/{BAND}/pipeline/jw{PROGRAM}{obs}*_{det}_destreak_o{obs}_crf.fits'))
     for f in frames:
         refs.add(os.path.basename(str(fits.getheader(f, 0).get('R_DISTOR', ''))
                                   .replace('crds://', '')))
@@ -106,7 +122,12 @@ def measure(args):
 def aggregate(lines):
     """One table row per LW detector from the per-tile lines."""
     from astropy.table import Table
-    from jwst_gc_pipeline.reduction.detector_affine_correction import TABLE_COLUMNS
+    from jwst_gc_pipeline.reduction.detector_affine_correction import MARKER, TABLE_COLUMNS
+    stale = [f"o{r['obs']} {r['mod']}" for r in lines if r.get('daffcorr')]
+    if stale:
+        raise SystemExit(f'{len(stale)} tile/module(s) measured inputs that already carry {MARKER} '
+                         f'({", ".join(stale[:8])}); solve on uncorrected {BAND} '
+                         f'(DETECTOR_AFFINE_CORRECTION=0 in a scratch reduction)')
     good = [r for r in lines if 'error' not in r]
     rows, notes = [], []
     for mod in ('nrca', 'nrcb'):

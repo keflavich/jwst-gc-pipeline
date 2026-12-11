@@ -4,6 +4,10 @@ affine (detector_affine_correction.py).
 Hermetic: the synthetic GWCS and ImageModel builders are shared with the
 rotation-correction tests.
 """
+import ast
+import importlib.util
+import pathlib
+
 import numpy as np
 import pytest
 from astropy.io import fits
@@ -335,3 +339,111 @@ def test_configured_hook_respects_switch(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv('DETECTOR_AFFINE_CORRECTION')
     assert dac.apply_configured_detector_affine_correction(fn, table=tbl, verbose=False) == (T, MAT)
     assert fits.getheader(fn, ('SCI', 1))[dac.MARKER] is True
+
+
+# ---------------------------------------------------------------------------
+# wiring.  fix_alignment needs CRDS and real exposures, so these read the
+# source: what they pin is that the hook is CALLED, where, and that the
+# catalog carries its stamp -- removing either used to leave every test green.
+# ---------------------------------------------------------------------------
+
+_PKG = pathlib.Path(__file__).resolve().parents[2]
+_REPO = _PKG.parent
+
+
+def _call_name(node):
+    f = node.func
+    return f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
+
+
+def _fix_alignment():
+    tree = ast.parse((_PKG / 'reduction' / 'PipelineRerunNIRCAM-LONG.py').read_text())
+    found = [n for n in ast.walk(tree)
+             if isinstance(n, ast.FunctionDef) and n.name == 'fix_alignment']
+    assert len(found) == 1, 'expected exactly one fix_alignment'
+    return found[0]
+
+
+def test_fix_alignment_calls_the_hook_between_scale_and_filter_frame():
+    """After the DVA/static/rotation/scale terms (it composes with them) and
+    before the filter-frame placement, the roll and the reference tie (which
+    are measured on frames that already carry it)."""
+    fa = _fix_alignment()
+    calls = {}
+    for n in ast.walk(fa):
+        if isinstance(n, ast.Call) and _call_name(n):
+            calls.setdefault(_call_name(n), []).append(n.lineno)
+    hook = calls.get('apply_configured_detector_affine_correction', [])
+    assert len(hook) == 1, 'fix_alignment no longer calls the detector-affine hook exactly once'
+    assert max(calls['apply_distortion_scale_correction']) < hook[0], 'hook moved before the scale term'
+    assert hook[0] < min(calls['apply_configured_filter_frame_correction']), 'hook moved after filter-frame'
+    assert hook[0] < min(calls['ensure_roll_correction']), 'hook moved after the roll'
+
+
+def test_fix_alignment_hook_is_not_gated_by_the_caller():
+    """The hook carries its own switch (DETECTOR_AFFINE_CORRECTION) and table
+    lookup; a caller-side `if` would silently skip the default-on rows."""
+    top = [s for s in _fix_alignment().body
+           if isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
+           and _call_name(s.value) == 'apply_configured_detector_affine_correction']
+    assert len(top) == 1, 'the hook call is no longer a top-level statement of fix_alignment'
+
+
+def test_catalog_generation_stamp_carries_daff_keys():
+    """A catalog fit on corrected frames records it (DAFFCORR, DAFFANC), so a
+    stale catalog or a re-solve on corrected inputs is detectable."""
+    tree = ast.parse((_PKG / 'photometry' / 'crowdsource_catalogs_long.py').read_text())
+    pairs = None
+    for n in ast.walk(tree):
+        if isinstance(n, ast.For) and isinstance(n.iter, ast.Tuple):
+            try:
+                cand = ast.literal_eval(n.iter)
+            except ValueError:
+                continue
+            if ('CAL_VER', 'WCSGCAL') in cand:
+                pairs = cand
+                break
+    assert pairs is not None, 'could not find the catalog generation-stamp loop'
+    assert (dac.MARKER, dac.MARKER) in pairs
+    assert ('DAFFANC', 'DAFFANC') in pairs
+
+
+def _solver():
+    path = _REPO / 'scripts' / 'analysis' / 'solve_detector_affine_10678.py'
+    spec = importlib.util.spec_from_file_location('solve_detector_affine_10678', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _solver_inputs(root, s, obs, catalog_marked=False, frame_marked=False):
+    (root / 'catalogs').mkdir(exist_ok=True)
+    for band in (s.ANCHOR, s.BAND):
+        t = Table({'x': [1.0]})
+        if band == s.BAND and catalog_marked:
+            t.meta[dac.MARKER] = True
+        t.write(s._catalog(str(root), band, 'nrca', obs))
+    pipe = root / s.BAND / 'pipeline'
+    pipe.mkdir(parents=True, exist_ok=True)
+    hdul = fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(name='SCI')])
+    if frame_marked:
+        hdul['SCI'].header[dac.MARKER] = True
+    hdul.writeto(pipe / f'jw{s.PROGRAM}{obs}001_02101_00001_nrcalong_destreak_o{obs}_crf.fits')
+
+
+@pytest.mark.parametrize('catalog_marked, frame_marked',
+                         [(True, False), (False, True), (True, True)])
+def test_solver_refuses_inputs_that_already_carry_the_correction(tmp_path, catalog_marked,
+                                                                 frame_marked):
+    """Regenerated tiles measure the residual; mixing them in shrinks the
+    table toward zero while test_shipped_table_sanity still passes."""
+    s = _solver()
+    _solver_inputs(tmp_path, s, '001', catalog_marked, frame_marked)
+    r = s.measure((str(tmp_path), '001', 'nrca'))
+    assert r['daffcorr'] and dac.MARKER in r['error']
+    clean = [dict(obs=f'{i:03d}', mod=m, t=[0.0, 0.0], M=[[0.0, 0.0], [0.0, 0.0]], refs=[REF])
+             for i in range(2, 22) for m in ('nrca', 'nrcb')]
+    with pytest.raises(SystemExit, match=dac.MARKER):
+        s.aggregate(clean + [r])
+    assert len(s.aggregate(clean)) == 2
+
