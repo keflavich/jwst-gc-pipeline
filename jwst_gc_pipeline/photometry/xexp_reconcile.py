@@ -41,6 +41,8 @@ from astropy.table import Table
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
+from .naming import OBS_TOKEN_CAPTURE
+
 SCHEMA = 1
 
 # DO_NOT_USE | SATURATED.  The hook passes the instrument's own mask.
@@ -105,17 +107,27 @@ def frame_catalog_names(meta):
 
 
 def split_catalog_name(basename, filt):
-    """``(detector, obs, tail)`` of ``{filt}_{det}_o{obs}{tail}.fits``, or None.
+    """``(detector, obs, tail)`` of ``{filt}_{det}[_o{obs}|_j{prop}]{tail}.fits``, or None.
 
-    ``tail`` starts at the first token after the observation
-    (``_visit001_vgroup02101_exp00001_hybpsf_m2_daophot_basic``).
+    ``tail`` starts at the first token after the detector and the optional
+    observation token (``_visit001_vgroup02101_exp00001_hybpsf_m2_daophot_basic``).
+
+    The observation token is OPTIONAL (#316, ``naming.OBS_TOKEN_CAPTURE``): a
+    field whose observations sit in their own directory writes none, and the
+    proposal-tagged fields write ``_j<prop>`` instead.  Requiring ``_o<obs>``
+    made every frame of those fields "not a per-frame catalog name", so the
+    audit skipped all of them without failing (brick 1182 o004, 2026-12-11:
+    960 of 960 frames).  ``obs`` is ``''`` without a token, the three digits
+    for ``_o<obs>``, and ``'j<prop>'`` for a proposal token.
     """
     m = re.fullmatch(
-        rf'{re.escape(str(filt).lower())}_([a-z0-9]+)_o([0-9a-z]+)(_.*)\.fits',
+        rf'{re.escape(str(filt).lower())}_([a-z0-9]+){OBS_TOKEN_CAPTURE}(_.*)\.fits',
         basename, flags=re.IGNORECASE)
     if m is None:
         return None
-    return m.group(1).lower(), m.group(2), m.group(3)
+    token = (m.group(2) or '').lower()
+    obs = token[1:] if token.startswith('o') else token
+    return m.group(1).lower(), obs, m.group(3)
 
 
 @dataclass(frozen=True)

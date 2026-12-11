@@ -81,6 +81,38 @@ def test_split_catalog_name():
     assert X.split_catalog_name('not_a_catalog.fits', 'F212N') is None
 
 
+@pytest.mark.parametrize('name, filt, expected', [
+    # untokened: a field whose observations have their own directory (brick
+    # 1182 o004 lost the audit on all 960 frames to the required _o<obs>)
+    ('f115w_nrcb1_visit001_vgroup02101_exp00001_m2_daophot_basic.fits', 'F115W',
+     ('nrcb1', '', '_visit001_vgroup02101_exp00001_m2_daophot_basic')),
+    ('f444w_nrcalong_visit002_vgroup04101_exp00012_m2_daophot_basic.fits', 'F444W',
+     ('nrcalong', '', '_visit002_vgroup04101_exp00012_m2_daophot_basic')),
+    # proposal token (ngc6334: 6778 and 7213 share a directory)
+    ('f405n_nrcalong_j6778_visit001_vgroup02201_exp00003_m2_daophot_basic.fits', 'F405N',
+     ('nrcalong', 'j6778', '_visit001_vgroup02201_exp00003_m2_daophot_basic')),
+    # observation token, upper-case input
+    ('F212N_NRCB1_O078_visit001_vgroup02101_exp00001_m2_daophot_basic.fits', 'f212n',
+     ('nrcb1', '078', '_visit001_vgroup02101_exp00001_m2_daophot_basic')),
+])
+def test_split_catalog_name_token_is_optional(name, filt, expected):
+    assert X.split_catalog_name(name, filt) == expected
+
+
+def test_resolve_frame_files_accepts_an_untokened_name(tmp_path):
+    """The end of the chain the skipped frames never reached: an untokened
+    catalog resolves to its crf through the FILENAME header."""
+    crf = tmp_path / 'jw01182004001_02101_00001_nrcb1_destreak_crf.fits'
+    fits.PrimaryHDU().writeto(crf)
+    name = 'f115w_nrcb1_visit001_vgroup02101_exp00001_m2_daophot_basic.fits'
+    hdu = fits.BinTableHDU(Table({'x': [1.0]}))
+    hdu.header['FILENAME'] = str(crf)
+    fits.HDUList([fits.PrimaryHDU(), hdu]).writeto(tmp_path / name)
+    ff = X.resolve_frame_files(name, catalog_dirs=[str(tmp_path)], filt='F115W',
+                               satstar_suffix='')
+    assert (ff.detector, ff.crf, ff.error) == ('nrcb1', str(crf), '')
+
+
 def test_usable_pixels_uses_the_instrument_bad_bits():
     dq = np.array([[0, 1, 2, 4]])
     np.testing.assert_array_equal(X.usable_pixels(dq, 3),
