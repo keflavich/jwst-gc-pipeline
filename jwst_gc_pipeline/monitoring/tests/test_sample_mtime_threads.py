@@ -5,6 +5,8 @@ must not change which mtime a bucket reports, how a vanished file is handled, or
 the ``sampled`` flag.
 """
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -119,3 +121,26 @@ def test_stat_threads_env_parsing(value, expected):
 def test_default_is_threaded():
     # The cron sets no MONITOR_STAT_THREADS; the default must use the pool.
     assert scan.DEFAULT_STAT_THREADS > 1
+
+
+@pytest.mark.parametrize('env_value, expected', [
+    (None, str(scan.DEFAULT_STAT_THREADS)),
+    ('3', '3'),
+    ('junk', str(scan.DEFAULT_STAT_THREADS)),
+])
+def test_module_reads_env_at_import(env_value, expected):
+    # Pins the module-level ``STAT_THREADS = _stat_threads(os.environ[...])``
+    # wiring (variable name included).  A fresh interpreter avoids reloading
+    # ``scan`` under the rest of the suite.
+    env = {k: v for k, v in os.environ.items() if k != 'MONITOR_STAT_THREADS'}
+    if env_value is not None:
+        env['MONITOR_STAT_THREADS'] = env_value
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__)))))
+    env['PYTHONPATH'] = os.pathsep.join(
+        p for p in (repo_root, env.get('PYTHONPATH')) if p)
+    out = subprocess.run(
+        [sys.executable, '-c',
+         'from jwst_gc_pipeline.monitoring import scan; print(scan.STAT_THREADS)'],
+        env=env, capture_output=True, text=True, timeout=300, check=True)
+    assert out.stdout.strip().splitlines()[-1] == expected
