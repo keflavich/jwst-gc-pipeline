@@ -1,0 +1,64 @@
+== o045 e9 fan-out (8 shards; unique lines)
+[m7:F212N] i2d daofind bright roundness: 114641 detection(s) with roundness in (0.8,1.5], 304 kept at prominence >= 50, 72 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 68 at width >= 0.6 PSF sigma
+[m7:F212N] i2d daofind bright roundness: 28 detection(s), 4 dropped within 3 px of the 11381 replaced_saturated row(s) of f212n_nrca_o045_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F212N] i2d daofind bright roundness: 37 detection(s), 2 dropped within 3 px of the 11454 replaced_saturated row(s) of f212n_nrcb_o045_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F212N] i2d daofind bright roundness: 58212 detection(s) with roundness in (0.8,1.5], 148 kept at prominence >= 50, 30 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 29 at width >= 0.6 PSF sigma
+[m7:F212N] i2d daofind bright roundness: 58393 detection(s) with roundness in (0.8,1.5], 160 kept at prominence >= 50, 41 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 38 at width >= 0.6 PSF sigma
+[m7:F212N] i2d daofind bright roundness: 66 detection(s), 6 dropped within 3 px of the 11370 replaced_saturated row(s) of f212n_merged_o045_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F480M] i2d daofind bright roundness: 10 detection(s), 0 dropped within 3 px of the 1745 replaced_saturated row(s) of f480m_merged_o045_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F480M] i2d daofind bright roundness: 11603 detection(s) with roundness in (0.8,1.5], 62 kept at prominence >= 50, 5 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 5 at width >= 0.6 PSF sigma
+[m7:F480M] i2d daofind bright roundness: 11799 detection(s) with roundness in (0.8,1.5], 66 kept at prominence >= 50, 5 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 5 at width >= 0.6 PSF sigma
+[m7:F480M] i2d daofind bright roundness: 23286 detection(s) with roundness in (0.8,1.5], 128 kept at prominence >= 50, 10 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 10 at width >= 0.6 PSF sigma
+[m7:F480M] i2d daofind bright roundness: 5 detection(s), 0 dropped within 3 px of the 1745 replaced_saturated row(s) of f480m_nrcb_o045_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F480M] i2d daofind bright roundness: 5 detection(s), 0 dropped within 3 px of the 1746 replaced_saturated row(s) of f480m_nrca_o045_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+== o105 e9 fan-out (8 shards; unique lines)
+[m7:F212N] i2d daofind bright roundness: 117653 detection(s) with roundness in (0.8,1.5], 335 kept at prominence >= 50, 65 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 63 at width >= 0.6 PSF sigma
+[m7:F212N] i2d daofind bright roundness: 23 detection(s), 1 dropped within 3 px of the 10246 replaced_saturated row(s) of f212n_nrca_o105_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F212N] i2d daofind bright roundness: 36 detection(s), 4 dropped within 3 px of the 10280 replaced_saturated row(s) of f212n_nrcb_o105_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F212N] i2d daofind bright roundness: 59346 detection(s) with roundness in (0.8,1.5], 196 kept at prominence >= 50, 37 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 36 at width >= 0.6 PSF sigma
+[m7:F212N] i2d daofind bright roundness: 60179 detection(s) with roundness in (0.8,1.5], 144 kept at prominence >= 50, 27 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 26 at width >= 0.6 PSF sigma
+[m7:F212N] i2d daofind bright roundness: 60 detection(s), 5 dropped within 3 px of the 10227 replaced_saturated row(s) of f212n_merged_o105_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F480M] i2d daofind bright roundness: 11162 detection(s) with roundness in (0.8,1.5], 61 kept at prominence >= 50, 4 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 4 at width >= 0.6 PSF sigma
+[m7:F480M] i2d daofind bright roundness: 11593 detection(s) with roundness in (0.8,1.5], 87 kept at prominence >= 50, 3 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 2 at width >= 0.6 PSF sigma
+[m7:F480M] i2d daofind bright roundness: 22596 detection(s) with roundness in (0.8,1.5], 145 kept at prominence >= 50, 7 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 6 at width >= 0.6 PSF sigma
+[m7:F480M] i2d daofind bright roundness: 2 detection(s), 0 dropped within 3 px of the 1687 replaced_saturated row(s) of f480m_nrcb_o105_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F480M] i2d daofind bright roundness: 4 detection(s), 0 dropped within 3 px of the 1689 replaced_saturated row(s) of f480m_nrca_o105_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F480M] i2d daofind bright roundness: 6 detection(s), 0 dropped within 3 px of the 1687 replaced_saturated row(s) of f480m_merged_o105_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+== o118 e9 fan-out (8 shards; unique lines)
+[m7:F212N] i2d daofind bright roundness: 11 detection(s), 0 dropped within 3 px of the 3375 replaced_saturated row(s) of f212n_nrca_o118_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F212N] i2d daofind bright roundness: 137347 detection(s) with roundness in (0.8,1.5], 187 kept at prominence >= 50, 20 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 18 at width >= 0.6 PSF sigma
+[m7:F212N] i2d daofind bright roundness: 16 detection(s), 0 dropped within 3 px of the 3371 replaced_saturated row(s) of f212n_merged_o118_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F212N] i2d daofind bright roundness: 5 detection(s), 0 dropped within 3 px of the 3405 replaced_saturated row(s) of f212n_nrcb_o118_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F212N] i2d daofind bright roundness: 69376 detection(s) with roundness in (0.8,1.5], 83 kept at prominence >= 50, 7 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 6 at width >= 0.6 PSF sigma
+[m7:F212N] i2d daofind bright roundness: 70491 detection(s) with roundness in (0.8,1.5], 106 kept at prominence >= 50, 13 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 12 at width >= 0.6 PSF sigma
+[m7:F480M] i2d daofind bright roundness: 10721 detection(s) with roundness in (0.8,1.5], 46 kept at prominence >= 50, 7 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 5 at width >= 0.6 PSF sigma
+[m7:F480M] i2d daofind bright roundness: 11249 detection(s) with roundness in (0.8,1.5], 58 kept at prominence >= 50, 11 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 9 at width >= 0.6 PSF sigma
+[m7:F480M] i2d daofind bright roundness: 13 detection(s), 1 dropped within 3 px of the 666 replaced_saturated row(s) of f480m_merged_o118_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F480M] i2d daofind bright roundness: 21816 detection(s) with roundness in (0.8,1.5], 105 kept at prominence >= 50, 18 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 14 at width >= 0.6 PSF sigma
+[m7:F480M] i2d daofind bright roundness: 4 detection(s), 0 dropped within 3 px of the 666 replaced_saturated row(s) of f480m_nrca_o118_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F480M] i2d daofind bright roundness: 9 detection(s), 1 dropped within 3 px of the 667 replaced_saturated row(s) of f480m_nrcb_o118_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+== o130 e9 fan-out (8 shards; unique lines)
+[m7:F212N] i2d daofind bright roundness: 10 detection(s), 0 dropped within 3 px of the 2812 replaced_saturated row(s) of f212n_merged_o130_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F212N] i2d daofind bright roundness: 140654 detection(s) with roundness in (0.8,1.5], 179 kept at prominence >= 50, 15 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 10 at width >= 0.6 PSF sigma
+[m7:F212N] i2d daofind bright roundness: 5 detection(s), 0 dropped within 3 px of the 2856 replaced_saturated row(s) of f212n_nrcb_o130_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F212N] i2d daofind bright roundness: 6 detection(s), 1 dropped within 3 px of the 2819 replaced_saturated row(s) of f212n_nrca_o130_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F212N] i2d daofind bright roundness: 71547 detection(s) with roundness in (0.8,1.5], 90 kept at prominence >= 50, 7 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 5 at width >= 0.6 PSF sigma
+[m7:F212N] i2d daofind bright roundness: 71716 detection(s) with roundness in (0.8,1.5], 93 kept at prominence >= 50, 9 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 6 at width >= 0.6 PSF sigma
+[m7:F480M] i2d daofind bright roundness: 10449 detection(s) with roundness in (0.8,1.5], 33 kept at prominence >= 50, 5 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 4 at width >= 0.6 PSF sigma
+[m7:F480M] i2d daofind bright roundness: 10818 detection(s) with roundness in (0.8,1.5], 40 kept at prominence >= 50, 6 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 5 at width >= 0.6 PSF sigma
+[m7:F480M] i2d daofind bright roundness: 21118 detection(s) with roundness in (0.8,1.5], 72 kept at prominence >= 50, 11 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 9 at width >= 0.6 PSF sigma
+[m7:F480M] i2d daofind bright roundness: 2 detection(s), 0 dropped within 3 px of the 528 replaced_saturated row(s) of f480m_nrca_o130_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F480M] i2d daofind bright roundness: 3 detection(s), 0 dropped within 3 px of the 529 replaced_saturated row(s) of f480m_nrcb_o130_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F480M] i2d daofind bright roundness: 5 detection(s), 0 dropped within 3 px of the 528 replaced_saturated row(s) of f480m_merged_o130_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+== o138 e9 fan-out (8 shards; unique lines)
+[m7:F212N] i2d daofind bright roundness: 125582 detection(s) with roundness in (0.8,1.5], 232 kept at prominence >= 50, 50 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 47 at width >= 0.6 PSF sigma
+[m7:F212N] i2d daofind bright roundness: 16 detection(s), 0 dropped within 3 px of the 4918 replaced_saturated row(s) of f212n_nrca_o138_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F212N] i2d daofind bright roundness: 19 detection(s), 0 dropped within 3 px of the 4991 replaced_saturated row(s) of f212n_nrcb_o138_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F212N] i2d daofind bright roundness: 36 detection(s), 0 dropped within 3 px of the 4912 replaced_saturated row(s) of f212n_merged_o138_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F212N] i2d daofind bright roundness: 63891 detection(s) with roundness in (0.8,1.5], 133 kept at prominence >= 50, 25 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 23 at width >= 0.6 PSF sigma
+[m7:F212N] i2d daofind bright roundness: 63979 detection(s) with roundness in (0.8,1.5], 103 kept at prominence >= 50, 24 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 23 at width >= 0.6 PSF sigma
+[m7:F480M] i2d daofind bright roundness: 10912 detection(s) with roundness in (0.8,1.5], 32 kept at prominence >= 50, 0 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 0 at width >= 0.6 PSF sigma
+[m7:F480M] i2d daofind bright roundness: 11363 detection(s) with roundness in (0.8,1.5], 36 kept at prominence >= 50, 4 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 4 at width >= 0.6 PSF sigma
+[m7:F480M] i2d daofind bright roundness: 22122 detection(s) with roundness in (0.8,1.5], 67 kept at prominence >= 50, 4 at unsubtracted fraction >= 0.7 and >= 4 px from a hole of 20 masked px, 4 at width >= 0.6 PSF sigma
+[m7:F480M] i2d daofind bright roundness: 3 detection(s), 0 dropped within 3 px of the 594 replaced_saturated row(s) of f480m_merged_o138_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits
+[m7:F480M] i2d daofind bright roundness: 3 detection(s), 0 dropped within 3 px of the 594 replaced_saturated row(s) of f480m_nrcb_o138_indivexp_merged_resbgsub_m6_dao_basic_vetted.fits

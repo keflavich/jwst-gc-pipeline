@@ -1,0 +1,11 @@
+# o118 F212N
+vetted: {'n_e8': 298586, 'n_e9': 298591, 'e9_not_e8_1mas': 8, 'e8_not_e9_1mas': 3, 'added_005': 5, 'lost_005': 0}
+raw: {'n_e8': 324401, 'n_e9': 324406, 'e9_not_e8_1mas': 8, 'e8_not_e9_1mas': 3, 'added_005': 5, 'lost_005': 0}
+bright seeds e8 11 {'RBSNRMIN': 30.0}, e9 16 {'RBSNRMIN': 30.0, 'RBFRACMN': 0.7, 'RBSATEXC': 3.0}; sites {'floor': 5, 'excl': 0, 'rep_e8_only': 0, 'rep_e9_only': 0, 'n_rep_e8': 3376, 'n_rep_e9': 3376}
+added vetted rows (0.05"): 5 {'floor': 5}
+   flux     3402.6 rep 0 floor      d_floor 0.0 px d_excl inf px d_rep inf" d_satrep9 0.859" d_e8g_only inf" (266.7234055, -28.542184)
+   flux      993.8 rep 0 floor      d_floor 0.26 px d_excl inf px d_rep inf" d_satrep9 3.157" d_e8g_only inf" (266.6975821, -28.4763612)
+   flux      759.4 rep 0 floor      d_floor 0.41 px d_excl inf px d_rep inf" d_satrep9 2.04" d_e8g_only inf" (266.7137207, -28.513496)
+   flux      689.6 rep 0 floor      d_floor 0.33 px d_excl inf px d_rep inf" d_satrep9 3.363" d_e8g_only inf" (266.7016609, -28.5274074)
+   flux      642.7 rep 0 floor      d_floor 0.06 px d_excl inf px d_rep inf" d_satrep9 1.417" d_e8g_only inf" (266.6860991, -28.4711555)
+lost vetted rows (0.05"): 0 {}

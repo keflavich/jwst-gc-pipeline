@@ -1,0 +1,18 @@
+# o045 F212N: box 13, leftover threshold 100.0, crater threshold 100.0; mosaic (4737, 11440); source f40nm, references ['e10nm']
+## features of f40nm (n_left 108, n_crater 96) against the e10nm extremum in the same box (regressions)
+  leftover: 108 features; e10nm below the threshold and >1.5x lower (regressions): 0; e10nm >1.5x lower but above the threshold: 0; within 1.5x: 94; e10nm >1.5x higher: 14
+  crater  : 96 features; e10nm below the threshold and >1.5x lower (regressions): 0; e10nm >1.5x lower but above the threshold: 0; within 1.5x: 94; e10nm >1.5x higher: 2
+## features of e10nm (n_left 122, n_crater 96) against the f40nm extremum in the same box (improvements)
+  leftover: 122 features; f40nm below the threshold and >1.5x lower (improvements): 11; f40nm >1.5x lower but above the threshold: 0; within 1.5x: 97; f40nm >1.5x higher: 14
+      ( 1437, 3326) e10nm     135  f40nm      57  cls=NOT_IN_M7_CATALOG d_sat=1.051
+      ( 2880, 1813) e10nm     121  f40nm      46  cls=SATSTAR_NEAR d_sat=0.628
+      (10229, 2498) e10nm     120  f40nm      54  cls=SATSTAR_NEAR d_sat=0.484
+      (  630, 1082) e10nm     119  f40nm      30  cls=SATSTAR_NEAR d_sat=0.443
+      (10139, 2573) e10nm     118  f40nm      61  cls=NOT_IN_M7_CATALOG d_sat=1.076
+      ( 7838, 2350) e10nm     113  f40nm      27  cls=NOT_IN_M7_CATALOG d_sat=1.025
+      ( 8921, 3749) e10nm     106  f40nm      32  cls=SATSTAR_NEAR d_sat=0.569
+      ( 2281, 1857) e10nm     104  f40nm      20  cls=NOT_IN_M7_CATALOG d_sat=1.599
+      ( 5072, 1039) e10nm     102  f40nm      66  cls=SATSTAR_NEAR d_sat=0.760
+      ( 2837, 3127) e10nm     101  f40nm      39  cls=SATSTAR_NEAR d_sat=0.324
+      ( 9045, 2449) e10nm     101  f40nm      44  cls=SATSTAR_NEAR d_sat=0.691
+  crater  : 96 features; f40nm below the threshold and >1.5x lower (improvements): 0; f40nm >1.5x lower but above the threshold: 0; within 1.5x: 94; f40nm >1.5x higher: 2

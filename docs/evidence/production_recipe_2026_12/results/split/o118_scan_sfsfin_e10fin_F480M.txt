@@ -1,0 +1,3 @@
+# o118 F480M: box 13, leftover threshold 100.0, crater threshold 100.0; mosaic (2280, 5640); source sfsfin, references ['e10fin']
+## features of sfsfin (n_left 0, n_crater 0) against the e10fin extremum in the same box (regressions)
+## features of e10fin (n_left 0, n_crater 0) against the sfsfin extremum in the same box (improvements)

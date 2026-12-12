@@ -183,6 +183,82 @@ result is unioned with the previous phase's vetted merged catalog and deduped at
 `0.5 × FWHM`. FWHM is per-filter from `reduction/fwhm_table.ecsv` (F210M 2.30,
 F212N 2.34, F480M 2.57 px).
 
+The **bright roundness window** (opt-in, m7 seed only:
+`--manual-seed-round-bright-max=1.5`) goes beyond the loose window for detections
+that no catalog row subtracted.  A detection with roundness up to ±1.5 becomes a
+seed when it passes five tests on the detection image (the m6 residual minus its
+smoothed background): annulus prominence ≥ `--manual-seed-round-bright-prom-min`
+(50); unsubtracted fraction ≥ `--manual-seed-round-bright-frac-min` (0.9) with no
+hole of the data within reach; width across the short axis ≥
+`--manual-seed-round-bright-width-min` (0.60) times the PSF standard deviation
+(FWHM / 2.355); and ERR S/N ≥ `--manual-seed-round-bright-snr-min` (100).  The
+unsubtracted fraction is the 3×3 peak of the detection image over the 3×3 peak of
+the data co-add after the same background subtraction: the part of the source's
+peak that the previous catalog left in the residual.  The S/N and prominence
+tests alone also pass the residual lobes of subtracted stars and the lumps around
+saturated cores; those have a fraction well below 0.9.  The rim of a saturated
+core is unsubtracted too, so a detection within 4 pixels of a hole of 20 or more
+masked pixels (8-connected, which includes the edge of the data) is dropped as
+well; a single masked pixel beside a star does not count.  Thin streaks and
+single-pixel spikes pass the other tests; the width tells them from stars.  It is
+the square root of the smaller eigenvalue of the covariance of the pixel
+positions (weighted by the pixel values) of the pixels at a quarter of the peak
+or above that connect to the peak in a 15 × 15 window, 0 when those are two
+pixels or fewer.  A Gaussian star of the PSF width measures 0.65–0.9 of its
+standard deviation (400 sub-pixel positions at peak S/N 30 and 100, per band); a
+single pixel or a line one pixel wide measures 0, and a compact source narrower
+than the PSF measures less than a star.  Among the Brick candidates that reach
+the width test (five tiles, every ERR S/N), 6 of 37 (F480M) and 11 of 160
+(F212N) measure 0–0.57 and 0–0.58 of the PSF standard deviation and the others
+0.70–1.25 and 0.63–1.87.  In the cutouts most of those 17 are single pixels, or
+lines and bars one or two pixels wide; the few compact blobs among them look
+like the candidates just above the cut, so the cut cannot separate a compact
+source from a faint star.  The ERR S/N floor acts as a flux floor and the ERR
+differs between the bands: of the Brick candidates that pass the other tests,
+27 of 31 (F480M) and 3 of 149 (F212N) pass 100, and 31 and 132 pass 30, so the
+option takes a value per band: `--manual-seed-round-bright-snr-min F212N=30,F480M=100`
+(a plain number applies to every band, and a band that no pair names keeps 100).  A
+run without an ERR plane, or without the data co-add at the same grid, gets no such
+seed.  The fraction floor takes a value per band in the same way
+(`--manual-seed-round-bright-frac-min F212N=0.7,F480M=0.9`; a plain number applies to
+every band, and a band that no pair names keeps 0.9).  At 0.7 the window also admits
+the fainter member of a pair 2–3 px apart whose brighter member the previous catalog
+fitted alone: on the o105 F212N tile that added 20 merged seeds and 14 vetted rows,
+and 0 F480M seeds.  Two of those 14 rows sit 2.4–2.5 px from replaced-saturated
+hosts, where a misfit of the satstar core leaves the same residual peak as a
+companion.  `--manual-seed-round-bright-satstar-excl-px N` (opt-in, default 0 = off;
+recipe 3) drops a bright-window seed within N pixels of the detection co-add of a
+`replaced_saturated` row of the band's own m6 vetted catalog; the tight and loose
+windows are not affected.  With it on, a run whose reference catalog is missing or
+has no `replaced_saturated` column gets no bright-window seed.  The seed catalog
+gains a `seed_round_bright` column and the keywords `RBSNRMIN` and `RBFRACMN` (the
+floors that the table's band used) when the window is on, plus `RBSATEXC` when the
+exclusion is on; with the window off the catalog is unchanged.  Measurements:
+`docs/evidence/bright_seed_roundness/README.md`.
+
+The **cross-band forced seed** (opt-in, m7 own-band seed only:
+`--manual-m7-seed-crossband-forced-det-min F212N=100`) adds, after the i2d
+detections, the rows of the other bands' m6 vetted catalogs that the band's seed
+misses but its detection image shows.  A row becomes a seed when no seed row lies
+within one FWHM of it, the 3×3 peak of the detection image (the m6 residual minus
+its smoothed background) there is at least the floor (MJy/sr), it lies at least
+4 pixels from a hole of 20 or more masked pixels (the bright window's rule), and it
+lies outside the predicted footprint-mask disc of every saturated row
+(`replaced_saturated` or `is_saturated`) of the band's own m6 vetted catalog.  The
+m7 seed is built before the run's satstar catalog is consolidated, so the disc is
+predicted from the row's flux: radius = 1.583 × flux^0.186 mosaic pixels of
+0.0315″ + 2 pixels, and at least 8 pixels from a flux of 3×10⁴ and 25 pixels from
+10⁶.  The power law is a log-log fit of KFAC 4 × √(sat_area/π) against `flux_fit`
+over the 33361 rows of the F212N consolidated satstar catalogs of five GC Treasury (10678) tiles
+(scatter 0.057 dex), so only F212N can take a positive value; another band with one
+stops the run.  Rows of several other bands within one FWHM of each other give one
+seed.  The seed flux is the peak times 2π (FWHM/2.355)², and the rows carry
+`seed_origin` = `xband`; `annotate_independent_detection` does not count them as
+detections of the band.  The other bands' m6 catalogs are the source because no
+other band's m7 catalog exists when the band's m7 seed is built.  The seed catalog
+gains an `XBDETMIN` keyword with the option on.  Measurements:
+`docs/evidence/crossband_forced_seed/README.md`.
+
 ### The fit (identical every phase)
 
 Single-pass **BASIC** `photutils.PSFPhotometry` (`_manual_phot_pass`):
@@ -253,7 +329,12 @@ rejection**.
   fields, off on an extended-emission target and for MIRI filters;
   `--manual-m7-seed-own-band` / `--no-manual-m7-seed-own-band` force it) adds this filter's own m6 vetted catalog, except sources within `--manual-m7-seed-own-band-companion-fwhm`
   (2.5) PSF FWHM of a seed source more than 10× brighter
-  (`--manual-m7-seed-own-band-companion-max-ratio`, 0.1), and, when
+  (`--manual-m7-seed-own-band-companion-max-ratio`, 0.1; the opt-in
+  `--manual-m7-seed-own-band-companion-keep-snr`, default 0 = off, keeps such a
+  source when its own-band flux / flux_err reaches that value and every source that
+  dominates it is unsaturated and at least `--manual-m7-seed-own-band-companion-keep-fwhm`
+  (1.5) FWHM away; the value is one number for every band or `BAND=VALUE` pairs such
+  as `F212N=50,F480M=0`, and a band that no pair names stays off), and, when
   `--manual-m7-seed-dedup-fwhm` is set (default 0 = off; 0.5 is the intended value),
   except sources within that many FWHM of a cross-band position or of
   a brighter own-band source (one star, two seeds; the cross-band to own-band flux
@@ -400,6 +481,13 @@ still run after m6.
 | `--manual-seed-round-max` | 0.5 | 0.5 | 0.5 | 0.5 |
 | `--manual-seed-round-loose-max` | 0.0 (off; -1 = AUTO, opt-in) | 0 | 0 | 0 |
 | `--manual-seed-round-loose-prom-min` | 5.0 | 5.0 | 5.0 | 5.0 |
+| `--manual-seed-round-bright-max` | 0.0 (off, m7 seed only; no AUTO) | 0 | 0 | 0 |
+| `--manual-seed-round-bright-snr-min` (one number for every band or `BAND=VALUE` pairs such as `F212N=30,F480M=100`; a band that no pair names keeps 100) | 100 | 100 | 100 | 100 |
+| `--manual-seed-round-bright-prom-min` | 50 | 50 | 50 | 50 |
+| `--manual-seed-round-bright-frac-min` (one number for every band or `BAND=VALUE` pairs such as `F212N=0.7,F480M=0.9`; a band that no pair names keeps 0.9) | 0.9 | 0.9 | 0.9 | 0.9 |
+| `--manual-seed-round-bright-width-min` | 0.60 | 0.60 | 0.60 | 0.60 |
+| `--manual-seed-round-bright-satstar-excl-px` (0 = off; recipe 3) | 0 | 0 | 0 | 0 |
+| `--manual-m7-seed-crossband-forced-det-min` (one number for every band or `BAND=VALUE` pairs such as `F212N=100`; a band that no pair names stays off; F212N only) | 0 | 0 | 0 | 0 |
 | `--manual-seed-sharp-lo` / `-hi` | 0.4 / 1.2 | 0.4 / 1.2 | | |
 | `--manual-struct-noise-x` (`struct_x`) | 0.0 | 0.0 (off) | **1.0** (auto) | **5.0** m12–m4, **3.0** m5–m6 |
 | `--manual-struct-noise-y` (`struct_y`) | 0.0 | 0.0 (off) | **2.0** (auto) | **8.0** all phases |
@@ -459,6 +547,8 @@ still run after m6.
 | `--manual-m7-seed-own-band` / `--no-manual-m7-seed-own-band` (`manual_m7_seed_own_band`) | `None` (AUTO) | on | off | off (all-MIRI runs drop m7) |
 | `--manual-m7-seed-own-band-companion-fwhm` | 2.5 | 2.5 | | |
 | `--manual-m7-seed-own-band-companion-max-ratio` (in [0, 1]; 1.0 = cut every fainter source in the radius, 0 = no cut) | 0.1 | 0.1 | | |
+| `--manual-m7-seed-own-band-companion-keep-snr` (far-companion exemption: own-band flux / flux_err at or above which a source the companion cut would remove is kept; 0 = off; the S/N scale depends on the band, so the value is one number for every band or `BAND=VALUE` pairs such as `F212N=50,F480M=0`, and a band that no pair names keeps 0) | 0 | 0 | | |
+| `--manual-m7-seed-own-band-companion-keep-fwhm` (the exemption needs every dominating source at least this many PSF FWHM away, and unsaturated) | 1.5 | 1.5 | | |
 | `--manual-m7-seed-dedup-fwhm` (0 = legacy `--manual-crossband-seed-max-sep-mas` matching alone; 0.5 = intended value, opt-in until the production seeds are rerun) | 0 | 0 | | |
 | `--manual-crossband-ecsv-all-modules` | off | off | off | off | write the cross-band table's `.ecsv` twin for nrca/nrcb too; off writes it for the merged module only, or for every module when the run has no merged module (a disjoint field, MIRI). The FITS table is written for every module either way |
 | `--no-forced-fill-m8` (`forced_fill_m8`) | `True` | on | on | on |
@@ -770,6 +860,26 @@ Note on the three `--manual-ext-prop-floor-*` guard switches (issue #1025):
   and 86 at 0.1.  The restored sources with no brighter seed source within
   the radius match the independent visit 0.4–0.8× as often as the m6 vetted
   sources m7 already has (`docs/evidence/faint_m7_seed_union`).
+  The opt-in far-companion exemption
+  (`--manual-m7-seed-own-band-companion-keep-snr`, default 0 = off) adds back a
+  source the cut removes when its m6 flux / flux_err reaches that value and every
+  source more than 10× brighter within the radius is unsaturated and at least
+  `--manual-m7-seed-own-band-companion-keep-fwhm` (1.5) FWHM away; the cut stays in
+  force next to a saturated star and inside 1.5 FWHM.  Gc-treasury 10678 F212N,
+  tiles o045 and o105 (both modules): the cut leaves out 24,669 and 23,651 own-band
+  sources, and the exemption at S/N 50 with a separation of 1.75 FWHM returns 53 and
+  42 of them, which sit on 6 of the 32 and 6 of the 35 whole-star leftovers of at
+  least 200 MJy/sr in the control m7 residual (`docs/evidence/m7_companion_keep`).
+  The default separation was 1.75 FWHM when these rows were counted, and 1.5 FWHM
+  returns more rows (same directory).  A source's S/N depends on the band,
+  so the option takes a value per band.  The documented recipe was
+  `F212N=50,F480M=0` and is `F212N=40,F480M=0` since 2026-12-11
+  (`docs/evidence/production_recipe_2026_12`, section 3.11).  With the plain 50 for every band, at 1.75 FWHM, the F480M band seeds of the
+  five tiles of 10678 gain 2406 (o045), 2200 (o105), 871 (o118), 528 (o130) and 568
+  (o138) rows where the F212N seeds of o045 gain 53, and 3 of those 6573 rows lie
+  within 0.072″ of a whole-star leftover of at least 100 MJy/sr of the production
+  render (none within 0.072″ of one of at least 200 MJy/sr), so the exemption stays
+  off at F480M (same directory).
   `docs/evidence/faint_defaults_on` has the faint-star reference-field
   results with and without it.  It is off on extended-emission targets
   because every m7 seed position is masked out of the smoothed background:

@@ -10,12 +10,16 @@ import numpy
 import regions
 import numpy as np
 from pathlib import Path
-from jwst_gc_pipeline.frame_wcs import frame_wcs
+from jwst_gc_pipeline.frame_wcs import GwcsReadError, frame_wcs
 from jwst_gc_pipeline.mast_names import jw_prefix
 from jwst_gc_pipeline.photometry import frame_pool
 from jwst_gc_pipeline.photometry import psf_preflight
 from jwst_gc_pipeline.photometry import satstar_cache as _satstar_cache
+from jwst_gc_pipeline.photometry import single_exposure_events as _single_exposure_events
+from jwst_gc_pipeline.photometry import residual_footprint_mask as _residual_footprint_mask
+from jwst_gc_pipeline.photometry import static_hot_pixels as _static_hot_pixels
 from jwst_gc_pipeline.photometry.manual_defaults import MANUAL_DEFAULTS
+from jwst_gc_pipeline.photometry.band_option import band_option_callback
 from jwst_gc_pipeline.photometry.catalog_dtypes import downcast_catalog_dtypes
 from astropy.convolution import convolve, convolve_fft, Gaussian2DKernel, interpolate_replace_nans
 from astropy.table import Table, vstack
@@ -1472,14 +1476,36 @@ def _protect_mask(x, y, protect_xy, protect_radius_pix):
     return prot
 
 
+def _mask_pixel_tree(mask):
+    """``cKDTree`` over the pixel centres ``(column, row)`` of the True pixels
+    of ``mask``; ``None`` when there are none."""
+    rows, cols = np.nonzero(mask)
+    if len(rows) == 0:
+        return None
+    return cKDTree(np.column_stack([cols, rows]).astype(float))
+
+
+def _continuous_sat_distance(x, y, in_frame, tree):
+    """Euclidean distance from each fitted ``(x, y)`` to the centre of the
+    nearest pixel in ``tree`` (``_mask_pixel_tree``), ``inf`` for rows outside
+    ``in_frame`` and for an empty tree.  No rounding of the position."""
+    dist = np.full(len(x), np.inf, dtype=float)
+    if tree is not None and np.any(in_frame):
+        dist[in_frame] = tree.query(np.column_stack([x[in_frame], y[in_frame]]))[0]
+    return dist
+
+
 def _seeded_companion_mask(tbl, x, y, ix, iy, in_frame, *, seed_xy,
-                           seed_radius_pix, lost_dist_map, max_sat_dist_pix):
+                           seed_radius_pix, lost_dist_map, max_sat_dist_pix,
+                           lost_dist=None):
     """Fits exempt from the near-saturation drop as seeded companions.
 
     A fit qualifies when it lies within ``seed_radius_pix`` of a seed
     position (the i2d / cross-band seed catalog the pass was seeded from),
     its nearest SATURATED pixel that the fit still treats as lost
-    (``lost_dist_map``) is more than ``max_sat_dist_pix`` away, and it has a
+    (``lost_dist_map``, looked up at the rounded position; or ``lost_dist``,
+    the per-row distance of the continuous rule when given) is more than
+    ``max_sat_dist_pix`` away, and it has a
     finite ``flux_fit > 0`` and a finite ``qfit``.  The SATURATED pixels
     closer than that are then all valid-rate pixels the frame preparation
     gave back to the fit (``_handoff_restore_pixels``), i.e. the late-group
@@ -1494,8 +1520,11 @@ def _seeded_companion_mask(tbl, x, y, ix, iy, in_frame, *, seed_xy,
     comp = _protect_mask(x, y, seed_xy, seed_radius_pix)
     if not comp.any():
         return comp
-    lost = np.zeros(len(x), dtype=float)
-    lost[in_frame] = lost_dist_map[iy[in_frame], ix[in_frame]]
+    if lost_dist is not None:
+        lost = np.asarray(lost_dist, dtype=float)
+    else:
+        lost = np.zeros(len(x), dtype=float)
+        lost[in_frame] = lost_dist_map[iy[in_frame], ix[in_frame]]
     comp &= lost > float(max_sat_dist_pix)
     flux = np.asarray(tbl['flux_fit'], dtype=float)
     comp &= np.isfinite(flux) & (flux > 0)
@@ -1512,10 +1541,28 @@ def _filter_near_saturation(phot_obj, dq, *, max_sat_dist_pix,
                             handoff_xy=None, handoff_radius_pix=0.0,
                             companion_seed_xy=None,
                             companion_seed_radius_pix=0.0,
-                            companion_restored_mask=None):
+                            companion_restored_mask=None,
+                            continuous_dist=False):
     """Drop fits from ``phot_obj.results`` whose center is within
     ``max_sat_dist_pix`` pixels of any SATURATED-DQ pixel and keep the
     PSFPhotometry object's state consistent.
+
+    By default the distance is read from the distance transform at the pixel
+    the fit ROUNDS to (``np.rint``, half to even): a fit within half a pixel of
+    a pixel centre is measured from that centre, so two fits 0.001 px apart on
+    either side of a half-pixel boundary are measured from pixels one column
+    apart and can fall either side of ``max_sat_dist_pix`` (a pixel edge-
+    adjacent to a SATURATED pixel is at 1.0 and dropped, a diagonal one at
+    1.414 and kept).  ``continuous_dist=True`` (``cataloging`` passes it for
+    NIRCam under env ``NEARSAT_CONTINUOUS_DIST``) measures instead the Euclidean
+    distance from the unrounded ``(x_fit, y_fit)`` to the nearest SATURATED
+    pixel centre and drops at ``<= max_sat_dist_pix``; the seeded-companion
+    test uses the same distance to the nearest still-lost pixel.  The two rules
+    differ near the threshold: the continuous disc of radius 1.0 around a
+    SATURATED pixel keeps a fit 1.0-1.5 px away along a pixel axis that the
+    rounded rule drops, and drops a fit inside the disc on the diagonal
+    (``0.6, 0.6`` from the centre) that the rounded rule keeps.  The log
+    line of a pass states how many fits each rule would drop.
 
     Rationale: regular ``phot_basic``/``phot_iter`` fits placed on a
     saturated pixel are unreliable -- the central data value is "stuck"
@@ -1549,6 +1596,11 @@ def _filter_near_saturation(phot_obj, dq, *, max_sat_dist_pix,
         (``_handoff_restore_pixels``).  Only the SATURATED pixels NOT in it
         count as lost for the companion exemption; ``None`` counts every
         SATURATED pixel as lost, so nothing is exempt.
+    continuous_dist : bool
+        Measure the Euclidean distance from the unrounded fitted position to
+        the nearest SATURATED pixel centre instead of reading the distance
+        transform at the rounded pixel (see above).  ``False`` (the default)
+        leaves the behaviour unchanged.
     """
     if dq is None:
         return 0
@@ -1558,12 +1610,15 @@ def _filter_near_saturation(phot_obj, dq, *, max_sat_dist_pix,
         return 0
     # distance_transform_edt: distance to nearest True in the input mask.
     # We want distance to nearest saturated pixel, so feed ~sat_mask.
+    # The continuous rule needs it only for the census of the log line.
     sat_dist_map = ndimage.distance_transform_edt(~sat_mask)
+    sat_tree = _mask_pixel_tree(sat_mask) if continuous_dist else None
     use_companion = (companion_seed_xy is not None
                      and len(companion_seed_xy) > 0
                      and companion_seed_radius_pix > 0
                      and companion_restored_mask is not None)
     lost_dist_map = None
+    lost_tree = None
     if use_companion:
         restored = np.asarray(companion_restored_mask, dtype=bool)
         if restored.shape != sat_mask.shape:
@@ -1573,6 +1628,7 @@ def _filter_near_saturation(phot_obj, dq, *, max_sat_dist_pix,
         lost = sat_mask & ~restored
         if lost.any():
             lost_dist_map = ndimage.distance_transform_edt(~lost)
+            lost_tree = _mask_pixel_tree(lost)
         else:
             # every SATURATED pixel was restored: no lost pixel anywhere.
             # distance_transform_edt of an all-True array is not a distance
@@ -1596,6 +1652,20 @@ def _filter_near_saturation(phot_obj, dq, *, max_sat_dist_pix,
     sat_dist = np.full(len(res), np.inf, dtype=float)
     if np.any(in_frame):
         sat_dist[in_frame] = sat_dist_map[iy[in_frame], ix[in_frame]]
+    lost_dist = None
+    if continuous_dist:
+        rounded_drop = sat_dist <= float(max_sat_dist_pix)
+        sat_dist = _continuous_sat_distance(x, y, in_frame, sat_tree)
+        if use_companion:
+            lost_dist = _continuous_sat_distance(x, y, in_frame, lost_tree)
+        cont_drop = sat_dist <= float(max_sat_dist_pix)
+        if rounded_drop.any() or cont_drop.any():
+            print(f"Saturation-proximity filter ({label}): continuous distance "
+                  f"<= {max_sat_dist_pix:.1f} px of a SATURATED pixel centre: "
+                  f"{int(cont_drop.sum())} fits (rounded-pixel rule: "
+                  f"{int(rounded_drop.sum())}; kept only by the continuous "
+                  f"rule {int((rounded_drop & ~cont_drop).sum())}, dropped only "
+                  f"by it {int((cont_drop & ~rounded_drop).sum())})", flush=True)
 
     drop = sat_dist <= float(max_sat_dist_pix)
     if drop.any() and protect_xy is not None and protect_radius_pix > 0:
@@ -1618,7 +1688,8 @@ def _filter_near_saturation(phot_obj, dq, *, max_sat_dist_pix,
         comp = _seeded_companion_mask(
             res, x, y, ix, iy, in_frame, seed_xy=companion_seed_xy,
             seed_radius_pix=companion_seed_radius_pix,
-            lost_dist_map=lost_dist_map, max_sat_dist_pix=max_sat_dist_pix)
+            lost_dist_map=lost_dist_map, max_sat_dist_pix=max_sat_dist_pix,
+            lost_dist=lost_dist)
         n_comp = int(np.sum(drop & comp))
         if n_comp:
             drop = drop & ~comp
@@ -1630,7 +1701,8 @@ def _filter_near_saturation(phot_obj, dq, *, max_sat_dist_pix,
         return 0
 
     print(f"Saturation-proximity filter ({label}): dropping {n_drop} fits "
-          f"within {max_sat_dist_pix:.1f} pix of a SATURATED-DQ pixel "
+          f"within {max_sat_dist_pix:.1f} pix of a SATURATED-DQ pixel"
+          f"{' (continuous distance)' if continuous_dist else ''} "
           f"({len(res)} -> {len(res) - n_drop}); "
           f"sat_pixels_in_frame={n_sat}", flush=True)
 
@@ -1682,7 +1754,9 @@ def _filter_near_saturation(phot_obj, dq, *, max_sat_dist_pix,
                     & (s_ix >= 0) & (s_ix < nx)
                     & (s_iy >= 0) & (s_iy < ny))
             s_dist = np.full(len(sub), np.inf, dtype=float)
-            if np.any(s_in):
+            if continuous_dist:
+                s_dist = _continuous_sat_distance(sx, sy, s_in, sat_tree)
+            elif np.any(s_in):
                 s_dist[s_in] = sat_dist_map[s_iy[s_in], s_ix[s_in]]
             sub_drop = s_dist <= float(max_sat_dist_pix)
             if sub_drop.any() and protect_xy is not None and protect_radius_pix > 0:
@@ -1698,7 +1772,9 @@ def _filter_near_saturation(phot_obj, dq, *, max_sat_dist_pix,
                     sub, sx, sy, s_ix, s_iy, s_in, seed_xy=companion_seed_xy,
                     seed_radius_pix=companion_seed_radius_pix,
                     lost_dist_map=lost_dist_map,
-                    max_sat_dist_pix=max_sat_dist_pix)
+                    max_sat_dist_pix=max_sat_dist_pix,
+                    lost_dist=(_continuous_sat_distance(sx, sy, s_in, lost_tree)
+                               if continuous_dist else None))
             sub_keep = ~sub_drop
             if sub_drop.any():
                 fr.results = sub[sub_keep]
@@ -3214,8 +3290,251 @@ def mosaic_each_exposure_residuals(basepath, filtername, proposal_id, field, mod
     return infilled_filename
 
 
-def save_residual_datamodel(input_filename, output_filename, data, clear_dq=False):
+#: the last answer of ``single_exposure_event_masks`` (one mosaic is built at a time)
+_EVENT_MASK_CACHE = {}
+
+
+def single_exposure_event_masks(files):
+    """``{path: bool mask}`` of the pixels to drop from per-frame images before
+    they are resampled into one mosaic: the single-exposure transients of
+    ``single_exposure_events`` (env ``SINGLE_EXPOSURE_EVENT_MASK``, told from a
+    star by the other frames; env ``SINGLE_EXPOSURE_EVENT_RAMP``, told from a
+    star by the integrations of the exposure), the extreme negative pixels
+    (env ``NEGATIVE_PIXEL_MASK_NSIGMA``) and the isolated one-pixel positive
+    spikes (env ``POSITIVE_SPIKE_MASK_MIN_EXCESS``; env
+    ``POSITIVE_SPIKE_MASK_MAX_UNUSABLE`` lets a spike have that many missing
+    neighbours, default 0).
+
+    Empty unless one of the four is on.  ``files`` are all the per-frame images
+    of ONE filter that the mosaic is built from (the original frames, or the
+    ``--cutout-region`` crops).  The cross-frame test compares with the other
+    frames at the sky position, so a partial list tests against fewer frames
+    (and one file cannot be tested at all); the ramp test reads the sibling
+    ``_ramp.fits`` of each frame and skips the frames that have none on their
+    own pixel grid (a ``--cutout-region`` crop); a negative pixel and a spike
+    are judged in their own frame.  Only the frames that carry a masked pixel
+    are keys.  The answer is kept per (file, size, mtime) list and switch
+    state, so the data and the residual mosaic of one run share one detection.
+
+    The static list of recurring warm pixels (env ``STATIC_HOT_PIXEL_MASK``,
+    ``static_hot_pixels``) is added last, to the frames of its detectors and
+    filters on the full-frame grid.
     """
+    events_on = _single_exposure_events.event_mask_enabled()
+    ramp_on = _single_exposure_events.ramp_event_enabled()
+    nsigma = _single_exposure_events.negative_pixel_nsigma()
+    sat_nsigma = _single_exposure_events.negative_saturated_nsigma()
+    sat_filters = (_single_exposure_events.negative_saturated_filters()
+                   if sat_nsigma else ())
+    spike_min = _single_exposure_events.positive_spike_min_excess()
+    spike_unusable = _single_exposure_events.positive_spike_max_unusable()
+    if spike_unusable and not spike_min:
+        print(f"WARNING positive spikes: {_single_exposure_events.ENV_SPIKE_UNUSABLE}="
+              f"{spike_unusable} has no effect while "
+              f"{_single_exposure_events.ENV_SPIKE} is off", flush=True)
+    hot_version = _static_hot_pixels.static_hot_pixel_version()
+    if not (events_on or ramp_on or nsigma or spike_min or sat_nsigma or hot_version):
+        return {}
+    files = sorted({os.fspath(f) for f in files})
+    key = (tuple((f, os.stat(f).st_size, os.stat(f).st_mtime_ns) for f in files),
+           events_on, ramp_on, nsigma, spike_min, spike_unusable, sat_nsigma, sat_filters,
+           hot_version)
+    hit = _EVENT_MASK_CACHE.get(key)
+    if hit is not None:
+        return hit
+    masks = {}
+    cross_on = events_on and len(files) >= 2
+    if cross_on or ramp_on:
+        frames = [_single_exposure_events.CrfFrame(f) for f in files]
+        shapes = {fr.name: fr.shape for fr in frames}
+        path_of = {fr.name: fr.path for fr in frames}
+    if cross_on:
+        t0 = time.time()
+        events = _single_exposure_events.find_events(frames)
+        by_name = _single_exposure_events.event_masks(events, shapes)
+        masks = {path_of[name]: mask for name, mask in by_name.items()}
+        print(f"single-exposure events: {len(events)} in {len(masks)} of "
+              f"{len(files)} frames, {sum(int(m.sum()) for m in masks.values())} "
+              f"px set to DO_NOT_USE ({time.time() - t0:.0f} s)", flush=True)
+    if ramp_on:
+        t0 = time.time()
+        events, n_tested = _single_exposure_events.find_ramp_events(frames)
+        by_name = _single_exposure_events.event_masks(events, shapes)
+        for name, mask in by_name.items():
+            path = path_of[name]
+            masks[path] = masks[path] | mask if path in masks else mask
+        print(f"single-exposure ramp events: {len(events)} in {len(by_name)} of "
+              f"{n_tested} frames tested ({len(files) - n_tested} of {len(files)} "
+              f"without a usable ramp), {sum(int(m.sum()) for m in by_name.values())} "
+              f"px set to DO_NOT_USE ({time.time() - t0:.0f} s)", flush=True)
+    if nsigma:
+        n_px = 0
+        n_fr = 0
+        for f in files:
+            with fits.open(f, memmap=False) as hdul:
+                neg = _single_exposure_events.negative_pixel_mask(
+                    hdul['SCI'].data, hdul['ERR'].data, hdul['DQ'].data, nsigma)
+            if neg.any():
+                n_px += int(neg.sum())
+                n_fr += 1
+                masks[f] = masks[f] | neg if f in masks else neg
+        print(f"negative pixels: {n_px} px below -{nsigma:g} ERR in {n_fr} of "
+              f"{len(files)} frames set to DO_NOT_USE "
+              f"(NEGATIVE_PIXEL_MASK_NSIGMA)", flush=True)
+    if sat_nsigma:
+        n_px = 0
+        n_fr = 0
+        n_scope = 0
+        for f in files:
+            with fits.open(f, memmap=False) as hdul:
+                try:
+                    band = filtername_from_header(hdul[0].header)
+                except ValueError as ex:
+                    raise ValueError(
+                        f"{_single_exposure_events.ENV_NEGATIVE_SAT}={sat_nsigma:g} "
+                        f"is set but the bandpass of {f} cannot be read, so the "
+                        f"scope {_single_exposure_events.ENV_NEGATIVE_SAT_FILTERS}="
+                        f"{','.join(sat_filters)} cannot be decided: {ex}") from ex
+                if band not in sat_filters:
+                    continue
+                n_scope += 1
+                neg = _single_exposure_events.saturated_negative_pixel_mask(
+                    hdul['SCI'].data, hdul['ERR'].data, hdul['DQ'].data, sat_nsigma)
+            if neg.any():
+                n_px += int(neg.sum())
+                n_fr += 1
+                masks[f] = masks[f] | neg if f in masks else neg
+        print(f"saturated negative pixels: {n_px} px below -{sat_nsigma:g} ERR in "
+              f"{n_fr} of {n_scope} frames in scope ({','.join(sat_filters)}; "
+              f"{len(files)} frames given) set to DO_NOT_USE "
+              f"(NEGATIVE_PIXEL_MASK_SATURATED_NSIGMA)", flush=True)
+    if spike_min:
+        t0 = time.time()
+        n_sp = 0
+        n_px = 0
+        n_fr = 0
+        n_missing = 0
+        for f in files:
+            with fits.open(f, memmap=False) as hdul:
+                sci = hdul['SCI'].data
+                spikes = _single_exposure_events.find_positive_spikes(
+                    sci, hdul['DQ'].data, spike_min, max_unusable=spike_unusable)
+                if not spikes:
+                    continue
+                box = _single_exposure_events.positive_spike_mask(sci.shape, spikes)
+            n_missing += sum(1 for sp in spikes if sp.get('unusable'))
+            n_sp += len(spikes)
+            n_px += int(box.sum())
+            n_fr += 1
+            masks[f] = masks[f] | box if f in masks else box
+        print(f"positive spikes: {n_sp} isolated one-pixel spikes of >= {spike_min:g} "
+              f"MJy/sr in {n_fr} of {len(files)} frames, {n_px} px set to "
+              f"DO_NOT_USE ({time.time() - t0:.0f} s) "
+              f"(POSITIVE_SPIKE_MASK_MIN_EXCESS)"
+              + (f"; {_single_exposure_events.ENV_SPIKE_UNUSABLE}={spike_unusable}: "
+                 f"{n_missing} of the spikes have a missing neighbour"
+                 if spike_unusable else ""), flush=True)
+    if hot_version:
+        masks = _add_static_hot_pixels(files, masks, hot_version)
+    _EVENT_MASK_CACHE.clear()
+    _EVENT_MASK_CACHE[key] = masks
+    return masks
+
+
+def _add_static_hot_pixels(files, masks, version):
+    """``masks`` with the pixels of the static hot-pixel list ``version``
+    (``static_hot_pixels.frame_mask``) ORed into every frame of ``files`` that
+    the list applies to.  Prints one summary line."""
+    masks = dict(masks)
+    n_px = 0
+    n_fr = 0
+    skipped = {'detector': 0, 'filter': 0, 'shape': 0}
+    for f in files:
+        with fits.open(f, memmap=False) as hdul:
+            header = hdul[0].header
+            shape = hdul['SCI'].shape
+        hot, reason = _static_hot_pixels.frame_mask(header, shape, version)
+        if hot is None:
+            skipped[reason] += 1
+            continue
+        n_px += int(hot.sum())
+        n_fr += 1
+        masks[f] = masks[f] | hot if f in masks else hot
+    print(f"static hot pixels: list {version}, {n_px} px set to DO_NOT_USE in "
+          f"{n_fr} of {len(files)} frames; frames left alone: "
+          f"{skipped['detector']} with no list for the detector, "
+          f"{skipped['filter']} of another filter, {skipped['shape']} on another "
+          f"pixel grid ({_static_hot_pixels.ENV_STATIC})", flush=True)
+    return masks
+
+
+def _event_masks_by_frame(frames, pipeline_dir, options):
+    """``{frame: bool mask}`` of the pixels :func:`single_exposure_event_masks`
+    drops (single-exposure events, extreme negative pixels) in the fitter inputs
+    of ``frames``: the frames themselves, or in a ``--cutout-region`` run their
+    crops under ``pipeline_dir``, which are what the per-frame residuals are
+    built on.  Only the frames that carry a masked pixel are keys."""
+    if getattr(options, 'cutout_region', ''):
+        label = _cutout_label_for(options)
+        fitter_input = {f: os.path.join(
+            pipeline_dir, os.path.basename(f).replace('.fits', f'_cutout_{label}.fits'))
+            for f in frames}
+    else:
+        fitter_input = {f: f for f in frames}
+    by_input = single_exposure_event_masks(list(fitter_input.values()))
+    return {f: by_input[p] for f, p in fitter_input.items() if p in by_input}
+
+
+def _event_masked_copies(files, masks, out_dir):
+    """``files`` with every frame of ``masks`` replaced by a copy in ``out_dir``
+    whose DQ carries DO_NOT_USE over the mask, so ``ResampleStep`` gives those
+    pixels no weight.  The other frames are returned as given and no input is
+    changed."""
+    import shutil
+    out = []
+    for f in files:
+        mask = masks.get(os.fspath(f))
+        if mask is None:
+            out.append(f)
+            continue
+        dst = os.path.join(out_dir, os.path.basename(f))
+        shutil.copyfile(f, dst)
+        with fits.open(dst, mode='update', memmap=False) as hdul:
+            dq = hdul['DQ'].data
+            if dq.shape != mask.shape:
+                raise ValueError(f'{f}: DQ {dq.shape} but event mask {mask.shape}')
+            hdul['DQ'].data = _single_exposure_events.apply_mask_to_dq(
+                dq, mask).astype(dq.dtype)
+        out.append(dst)
+    return out
+
+
+def _resample_event_masked(files, masks, pipeline_dir, product_name, **kwargs):
+    """``_resample_to_i2d`` of ``files`` with the pixels of ``masks`` set to
+    DO_NOT_USE.  The frames that carry one are resampled from copies in a private
+    directory below ``pipeline_dir``, removed afterwards; the mosaic is moved into
+    ``pipeline_dir`` when complete."""
+    import shutil
+    import tempfile
+    work = tempfile.mkdtemp(prefix='.eventmask_', dir=pipeline_dir)
+    try:
+        out = _resample_to_i2d(_event_masked_copies(sorted(set(files)), masks, work),
+                               work, product_name, **kwargs)
+        final = os.path.join(pipeline_dir, os.path.basename(out))
+        os.replace(out, final)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return final
+
+
+def save_residual_datamodel(input_filename, output_filename, data, clear_dq=False,
+                            bad_mask=None):
+    """
+    ``bad_mask``: boolean array of the frame's shape; DO_NOT_USE is set on it in
+    the written DQ, so ``ResampleStep`` gives those pixels no weight (the
+    single-exposure events of ``single_exposure_events``).  Not combined with
+    ``clear_dq``: a model carries no data to mask.
+
     ``clear_dq`` (2026-06-20): for the MODEL image, reset DQ to GOOD and make
     ERR/variance finite.  The model is a SYNTHETIC rendered image -- every pixel
     is a valid model value, even where the DATA was DQ-SATURATED (the bright
@@ -3253,6 +3572,14 @@ def save_residual_datamodel(input_filename, output_filename, data, clear_dq=Fals
         wcs = model.meta.wcs
         model.data = data
         model.meta.wcs = wcs  # explicit re-assignment ensures GWCS is serialized to ASDF extension
+        if bad_mask is not None:
+            if clear_dq:
+                raise ValueError('save_residual_datamodel: bad_mask and clear_dq '
+                                 'are exclusive (a model has no data to mask)')
+            if np.shape(bad_mask) != model.dq.shape:
+                raise ValueError(f'save_residual_datamodel: bad_mask '
+                                 f'{np.shape(bad_mask)} but DQ {model.dq.shape}')
+            model.dq = _single_exposure_events.apply_mask_to_dq(model.dq, bad_mask)
         if clear_dq:
             # synthetic model -> every pixel valid; drop the data's DQ/SATURATED
             # flags so ResampleStep keeps the satstar model cores (see docstring).
@@ -3493,9 +3820,15 @@ def mosaic_cutout_input_data(cut_bp, filtername, proposal_id, field, module,
     if input_files is not None:
         output_wcs = _reduction_mosaic_output_wcs(pipeline_dir, proposal_id,
                                                   field, inst_token, filtername)
-    out = _resample_to_i2d(files, pipeline_dir, product_name,
-                           crop_to_data=(output_wcs is None),
-                           output_wcs=output_wcs)
+    masks = single_exposure_event_masks(files)
+    if masks:
+        out = _resample_event_masked(files, masks, pipeline_dir, product_name,
+                                     crop_to_data=(output_wcs is None),
+                                     output_wcs=output_wcs)
+    else:
+        out = _resample_to_i2d(files, pipeline_dir, product_name,
+                               crop_to_data=(output_wcs is None),
+                               output_wcs=output_wcs)
     print(f'Wrote cutout data i2d {out}', flush=True)
     return out
 
@@ -3933,6 +4266,116 @@ def _load_frame_satstar_cover(fitter_in, sat_suffix, cover_mode):
     return satstar_sm, acc_xy
 
 
+# Snowball veto in the render (SATSTAR_SNOWBALL_VETO_FRAC): profile of the
+# weights that split a frame's satstar model among its fits, the half-width of
+# the box around a vetoed fit in which its share is added back, and the match
+# radius between a vetoed consolidated row and a frame's satstar fit.
+_SNOWBALL_ADDBACK_ALPHA_PX = 2.0
+_SNOWBALL_ADDBACK_BETA = 1.5
+_SNOWBALL_ADDBACK_HALF_PX = 100
+_SNOWBALL_MATCH_ARCSEC = 0.1
+
+
+def _frame_satstar_catalog_path(fitter_in, sat_suffix):
+    """The satstar catalog written with the model ``_load_frame_satstar_cover``
+    reads (extended model and catalog first, else the plain pair), or None."""
+    for _kind in ('_extended_satstar', '_satstar'):
+        if os.path.exists(fitter_in.replace('.fits', f'{sat_suffix}{_kind}_model.fits')):
+            _cat = fitter_in.replace('.fits', f'{sat_suffix}{_kind}_catalog.fits')
+            return _cat if os.path.exists(_cat) else None
+    return None
+
+
+def _snowball_satstar_addback(satstar_sm, sat_cat, vetoed_sky,
+                              match_arcsec=_SNOWBALL_MATCH_ARCSEC,
+                              half_px=_SNOWBALL_ADDBACK_HALF_PX):
+    """The part of a frame's satstar model that its snowball-vetoed fits make.
+
+    ``sat_cat`` is the frame's satstar catalog (the one written with
+    ``satstar_sm``); a fit within ``match_arcsec`` of a row of ``vetoed_sky``
+    (the consolidated rows that ``satstar_snowball_veto`` vetoes) is a vetoed
+    fit.  The model image holds the sum of the fits, so each pixel within
+    ``half_px`` of a vetoed fit gets the share ``f_v p(r_v) / sum_i f_i p(r_i)``
+    of ``satstar_sm``, with ``f`` the fitted flux, ``r`` the distance to the fit
+    and ``p`` a Moffat profile (alpha 2 px, beta 1.5); the sum runs over the
+    frame's fits with a positive flux.  An isolated vetoed fit gets its whole
+    model back; next to another fit the split follows the two profiles.
+
+    Returns ``(addback, vetoed)``: an image on the ``satstar_sm`` grid (None
+    when no fit of the frame is vetoed) and the boolean mask of the vetoed
+    rows of ``sat_cat``.
+    """
+    n = len(sat_cat)
+    vetoed = np.zeros(n, dtype=bool)
+    if satstar_sm is None or n == 0 or vetoed_sky is None or len(vetoed_sky) == 0:
+        return None, vetoed
+    if 'skycoord_fit' not in sat_cat.colnames:
+        return None, vetoed
+    sc = sat_cat['skycoord_fit']
+    _fin = np.isfinite(sc.ra.deg) & np.isfinite(sc.dec.deg)
+    if _fin.any():
+        _, sep, _ = sc[_fin].match_to_catalog_sky(vetoed_sky)
+        vetoed[np.nonzero(_fin)[0][sep.to_value(u.arcsec) <= match_arcsec]] = True
+    if not vetoed.any():
+        return None, vetoed
+    xcol, ycol = (('x_fit', 'y_fit') if 'x_fit' in sat_cat.colnames
+                  else ('xcentroid', 'ycentroid'))
+    x = np.asarray(sat_cat[xcol], dtype=float)
+    y = np.asarray(sat_cat[ycol], dtype=float)
+    f = np.asarray(np.ma.filled(np.ma.asarray(sat_cat['flux_fit'], dtype=float),
+                                np.nan))
+    use = np.isfinite(x) & np.isfinite(y) & np.isfinite(f) & (f > 0)
+    ny, nx = satstar_sm.shape
+    share = np.zeros(satstar_sm.shape, dtype=float)
+    a2 = _SNOWBALL_ADDBACK_ALPHA_PX ** 2
+
+    def _prof(dx, dy):
+        return (1.0 + (dx * dx + dy * dy) / a2) ** (-_SNOWBALL_ADDBACK_BETA)
+
+    for i in np.nonzero(vetoed & use)[0]:
+        x0 = max(int(np.floor(x[i])) - half_px, 0)
+        x1 = min(int(np.floor(x[i])) + half_px + 1, nx)
+        y0 = max(int(np.floor(y[i])) - half_px, 0)
+        y1 = min(int(np.floor(y[i])) + half_px + 1, ny)
+        if x0 >= x1 or y0 >= y1:
+            continue
+        yy, xx = np.mgrid[y0:y1, x0:x1].astype(float)
+        num = f[i] * _prof(xx - x[i], yy - y[i])
+        den = np.zeros_like(num)
+        for j in np.nonzero(use)[0]:
+            den += f[j] * _prof(xx - x[j], yy - y[j])
+        share[y0:y1, x0:x1] += num / den
+    return satstar_sm * np.clip(share, 0.0, 1.0), vetoed
+
+
+def _snowball_vetoed_sky(basepath, filtername, proposal_id, field, target,
+                         phase, frames):
+    """Sky positions of the consolidated satstar rows that the snowball veto
+    vetoes (``satstar_snowball_veto.veto_mask`` on the catalog that
+    ``load_satstar_catalog`` reads for the merge), or None when it is off.
+    Position-only rows are never vetoed."""
+    from jwst_gc_pipeline.photometry import satstar_snowball_veto
+    if satstar_snowball_veto.veto_fraction() is None:
+        return None
+    from jwst_gc_pipeline.photometry.merge_catalogs import load_satstar_catalog
+    from jwst_gc_pipeline.photometry.satstar_phase_selection import (
+        normalise_frame_variants, satstar_frame_variant)
+    variants = normalise_frame_variants(
+        {satstar_frame_variant(f) for f in (frames or ())} - {''})
+    tbl = load_satstar_catalog(filtername, target=target, basepath=basepath,
+                               proposal_id=proposal_id, field=field,
+                               phase=phase, frame_variants=variants)
+    if tbl is None or len(tbl) == 0:
+        return SkyCoord([], [], unit='deg')
+    veto, _summary = satstar_snowball_veto.veto_mask(
+        tbl, filtername, basepath, target=target, proposal_id=proposal_id,
+        field=field, phase=phase, frame_variants=variants)
+    if 'position_only' in tbl.colnames:
+        veto = veto & ~np.ma.filled(
+            np.ma.asarray(tbl['position_only']), False).astype(bool)
+    return tbl['skycoord_fit'][veto]
+
+
 def _satstar_render_covered(sx, sy, satstar_sm, cover_thresh=10.0, acc_xy=None,
                             cover_radius_px=None, frame_shape=None):
     """Per-frame 'covered' flags for replaced_saturated merged rows.
@@ -4022,6 +4465,231 @@ def _uncovered_satstar_rows(sxx, syy, sat_flux, satstar_sm, cover_thresh,
     return render_idx, n_wing
 
 
+def _satrow_support_min():
+    """``MERGE_SATROW_DATA_SUPPORT_MIN``: the fraction of a replaced_saturated
+    row's merged flux that a frame's own data must show for that frame to
+    render the row at the merged flux (``_satrow_supported_flux``).  Unset,
+    blank or 0 is off, the default; a value that is not a finite number in
+    [0, 1] raises ``ValueError``."""
+    raw = os.environ.get('MERGE_SATROW_DATA_SUPPORT_MIN', '')
+    if not raw.strip():
+        return 0.0
+    try:
+        frac = float(raw)
+    except ValueError:
+        frac = np.nan
+    if not (np.isfinite(frac) and 0.0 <= frac <= 1.0):
+        raise ValueError(f"MERGE_SATROW_DATA_SUPPORT_MIN={raw!r}: "
+                         f"expected a finite number in [0, 1]")
+    return frac
+
+
+def _satrow_data_flux(base, sxx, syy, stamp_at, core_half=2,
+                      bkg_radii=(6.0, 10.0), min_bkg_px=20):
+    """The flux each position carries in one frame's data ``base``.
+
+    Least-squares amplitude of the unit-flux PSF at the position over the
+    central (2 * core_half + 1)^2 pixels, after subtracting the median of the
+    annulus ``bkg_radii`` (pixels).  ``stamp_at`` is ``psf_render.stamp_function``
+    of the frame's render grid.
+
+    NaN where the frame cannot test the position: a pixel of the core window
+    that is not finite (a saturated or masked core says nothing about the
+    peak), a window that leaves the frame, or fewer than ``min_bkg_px`` finite
+    annulus pixels.
+    """
+    sxx = np.asarray(sxx, dtype=float)
+    syy = np.asarray(syy, dtype=float)
+    ny, nx = base.shape
+    rmax = int(np.ceil(bkg_radii[1]))
+    yy, xx = np.mgrid[-rmax:rmax + 1, -rmax:rmax + 1]
+    in_ring = ((np.hypot(xx, yy) >= bkg_radii[0])
+               & (np.hypot(xx, yy) <= bkg_radii[1]))
+    out = np.full(len(sxx), np.nan)
+    for k in range(len(sxx)):
+        x0, y0 = sxx[k], syy[k]
+        if not (np.isfinite(x0) and np.isfinite(y0)):
+            continue
+        ix, iy = int(round(x0)), int(round(y0))
+        if not (rmax <= ix < nx - rmax and rmax <= iy < ny - rmax):
+            continue
+        core = base[iy - core_half:iy + core_half + 1,
+                    ix - core_half:ix + core_half + 1]
+        if not np.isfinite(core).all():
+            continue
+        ring = base[iy - rmax:iy + rmax + 1, ix - rmax:ix + rmax + 1][in_ring]
+        ring = ring[np.isfinite(ring)]
+        if len(ring) < min_bkg_px:
+            continue
+        stamp = np.asarray(stamp_at(ix - core_half, ix + core_half + 1,
+                                    iy - core_half, iy + core_half + 1,
+                                    1.0, x0, y0), dtype=float)
+        denom = float(np.sum(stamp * stamp))
+        if not denom > 0:
+            continue
+        out[k] = float(np.sum((core - np.median(ring)) * stamp) / denom)
+    return out
+
+
+def _satrow_supported_flux(base, sxx, syy, flux, stamp_at, min_frac, **kw):
+    """The flux each uncovered replaced_saturated row is rendered at in one
+    frame.
+
+    The merged flux of such a row comes from the frames whose satstar model
+    fitted it.  In a frame that did not, the row is rendered from the merged
+    catalog, and where the star is absent from that frame's data (a one-frame
+    saturated transient fitted as a star, or a star whose saturated-frame flux
+    is several times its flux elsewhere) the render digs a crater as deep as
+    the model peak.  A row whose data flux in this frame
+    (``_satrow_data_flux``) is below ``min_frac`` of the merged flux is
+    rendered at the data flux, floored at 0; any other row, and any row this
+    frame cannot test, keeps the merged flux.
+
+    Returns ``(flux_out, n_cut)``.
+    """
+    flux = np.asarray(flux, dtype=float)
+    f_data = _satrow_data_flux(base, sxx, syy, stamp_at, **kw)
+    cut = np.isfinite(f_data) & (flux > 0) & (f_data < min_frac * flux)
+    out = flux.copy()
+    out[cut] = np.clip(f_data[cut], 0.0, None)
+    return out, int(cut.sum())
+
+
+# a row whose rendered peak is below this (MJy/sr) cannot dig a crater worth
+# testing (_resid_supported_shrink)
+_RESID_SHRINK_MIN_PEAK = 25.0
+
+
+def _row_resid_support_params():
+    """``(MERGE_ROW_RESID_SUPPORT_MIN, MERGE_ROW_RESID_NMATCH_MAX)``.
+
+    ``MERGE_ROW_RESID_SUPPORT_MIN``: the fraction of a row's merged flux that
+    a frame's merged-catalog residual must leave standing for that frame to
+    render the row at the merged flux (``_resid_supported_shrink``).  Unset,
+    blank or 0 is off, the default; a value that is not a finite number in
+    [0, 1] raises ``ValueError``.
+
+    ``MERGE_ROW_RESID_NMATCH_MAX``: ordinary rows matched in at most this many
+    frame catalogs are tested (default 99, every row; 1 tests the
+    single-detection rows only); an integer >= 1, anything else raises
+    ``ValueError``.  Uncovered saturated rows are always tested.  On gc-treasury
+    10678 o105 F212N the single-detection rows alone cleared 71 -> 39 of the
+    craters deeper than 500 MJy/sr and every row 71 -> 32, with no new crater
+    in either.
+    """
+    raw = os.environ.get('MERGE_ROW_RESID_SUPPORT_MIN', '')
+    if not raw.strip():
+        frac = 0.0
+    else:
+        try:
+            frac = float(raw)
+        except ValueError:
+            frac = np.nan
+        if not (np.isfinite(frac) and 0.0 <= frac <= 1.0):
+            raise ValueError(f"MERGE_ROW_RESID_SUPPORT_MIN={raw!r}: "
+                             f"expected a finite number in [0, 1]")
+    raw_n = os.environ.get('MERGE_ROW_RESID_NMATCH_MAX', '')
+    if not raw_n.strip():
+        nmax = 99
+    else:
+        try:
+            nmax = int(raw_n)
+        except ValueError:
+            nmax = 0
+        if nmax < 1:
+            raise ValueError(f"MERGE_ROW_RESID_NMATCH_MAX={raw_n!r}: "
+                             f"expected an integer >= 1")
+    return frac, nmax
+
+
+def _resid_supported_shrink(resid, xs, ys, flux, stamp_at, psf_shape, min_frac,
+                            core_half=2, bkg_radii=(6.0, 10.0),
+                            min_core_px=12, min_bkg_px=20):
+    """Flux corrections for rows one frame's residual shows are over-subtracted.
+
+    ``resid`` is the frame's merged-catalog residual (data minus every rendered
+    row), ``flux`` the flux each row was rendered at.  The residual amplitude
+    of a row is the least-squares amplitude of its unit-flux PSF over the
+    central (2 * core_half + 1)^2 pixels of ``resid``, after subtracting the
+    median of the annulus ``bkg_radii`` (pixels); the finite pixels of the core
+    are used, and at least ``min_core_px`` of them (and ``min_bkg_px`` of the
+    annulus) must be finite, else the frame cannot test the row.  Every other
+    row is subtracted from ``resid``, so a neighbour's light does not count as
+    support.  A row whose amplitude is below ``-(1 - min_frac) * flux`` is
+    over-subtracted by more than that much of its flux: the frame's data show
+    less than ``min_frac`` of the merged flux.  Its correction is the
+    amplitude, floored at ``-flux`` (rendered flux 0).
+
+    Rows are corrected from the largest over-subtraction down, each amplitude
+    measured on the residual the earlier corrections left, so two rows that
+    dig one hole share the correction instead of each removing all of it.
+
+    Returns ``(corr, n_corrected)``; ``corr`` is 0 for the rows left alone and
+    is to be added to the rendered flux (``_render_model_from_table`` of the
+    corrected rows at their ``corr``).
+    """
+    xs = np.asarray(xs, dtype=float)
+    ys = np.asarray(ys, dtype=float)
+    flux = np.asarray(flux, dtype=float)
+    ny, nx = resid.shape
+    work = np.array(resid, dtype=np.float32)
+    rmax = int(np.ceil(bkg_radii[1]))
+    gy, gx = np.mgrid[-rmax:rmax + 1, -rmax:rmax + 1]
+    in_ring = ((np.hypot(gx, gy) >= bkg_radii[0])
+               & (np.hypot(gx, gy) <= bkg_radii[1]))
+    psf_h, psf_w = int(psf_shape[0]), int(psf_shape[1])
+
+    def amplitude(k):
+        x0, y0 = xs[k], ys[k]
+        if not (np.isfinite(x0) and np.isfinite(y0)):
+            return np.nan
+        ix, iy = int(round(x0)), int(round(y0))
+        cy0, cy1 = max(0, iy - core_half), min(ny, iy + core_half + 1)
+        cx0, cx1 = max(0, ix - core_half), min(nx, ix + core_half + 1)
+        wy0, wy1 = max(0, iy - rmax), min(ny, iy + rmax + 1)
+        wx0, wx1 = max(0, ix - rmax), min(nx, ix + rmax + 1)
+        if cy1 <= cy0 or cx1 <= cx0 or wy1 <= wy0 or wx1 <= wx0:
+            return np.nan
+        ring = work[wy0:wy1, wx0:wx1][
+            in_ring[wy0 - (iy - rmax):wy1 - (iy - rmax),
+                    wx0 - (ix - rmax):wx1 - (ix - rmax)]]
+        ring = ring[np.isfinite(ring)]
+        if len(ring) < min_bkg_px:
+            return np.nan
+        core = work[cy0:cy1, cx0:cx1].astype(float)
+        u = np.asarray(stamp_at(cx0, cx1, cy0, cy1, 1.0, x0, y0), dtype=float)
+        ok = np.isfinite(core) & np.isfinite(u)
+        if int(ok.sum()) < min_core_px:
+            return np.nan
+        denom = float(np.sum(u[ok] ** 2))
+        if not denom > 0:
+            return np.nan
+        return float(np.sum((core[ok] - np.median(ring)) * u[ok]) / denom)
+
+    amp = np.array([amplitude(k) for k in range(len(xs))])
+    hit = np.nonzero(np.isfinite(amp) & (flux > 0)
+                     & (amp < -(1.0 - min_frac) * flux))[0]
+    corr = np.zeros(len(xs))
+    n_corrected = 0
+    for k in hit[np.argsort(amp[hit])]:
+        a = amplitude(k)
+        if not (np.isfinite(a) and a < -(1.0 - min_frac) * flux[k]):
+            continue
+        c = max(a, -flux[k])
+        corr[k] = c
+        n_corrected += 1
+        x0, y0 = xs[k], ys[k]
+        ix, iy = int(round(x0)), int(round(y0))
+        y_lo = max(0, iy - psf_h // 2)
+        y_hi = min(ny, iy - psf_h // 2 + psf_h)
+        x_lo = max(0, ix - psf_w // 2)
+        x_hi = min(nx, ix - psf_w // 2 + psf_w)
+        if y_hi > y_lo and x_hi > x_lo:
+            work[y_lo:y_hi, x_lo:x_hi] -= np.asarray(
+                stamp_at(x_lo, x_hi, y_lo, y_hi, c, x0, y0), dtype=np.float32)
+    return corr, n_corrected
+
+
 def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
                               proposal_id, field, module, options,
                               overlapping_frames, iteration_label, kinds,
@@ -4080,6 +4748,11 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
     mflux = _all_flux[~_satrow]
     sat_sc = _all_sc[_satrow]
     sat_flux = _all_flux[_satrow]
+    if 'nmatch' in merged.colnames:
+        mnmatch = np.ma.filled(np.ma.asarray(merged['nmatch']).astype(float),
+                               np.nan)[~_satrow]
+    else:
+        mnmatch = None
     print(f"mergedcat: {int((~_satrow).sum())} unsaturated + {int(_satrow.sum())} "
           f"saturated rows; saturated rendered per-frame ONLY where this frame's "
           f"satstar model does not cover them (thresh={satstar_cover_thresh})",
@@ -4140,6 +4813,151 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
              if _cover_mode == 'accepted' else '')
           + (f" (the accepted rule is NIRCam-only; {filtername} is MIRI)"
              if _cover_mode != _mergedcat_satstar_cover_mode() else ''), flush=True)
+    # SNOWBALL VETO (opt-in, SATSTAR_SNOWBALL_VETO_FRAC): a vetoed satstar row
+    # is a cosmic-ray snowball, so its fit is taken out of the satstar model of
+    # every frame that has it (_snowball_satstar_addback): its share of the
+    # model goes back into the render base, and it no longer covers a
+    # replaced_saturated row.  Without this the landing exposure keeps
+    # subtracting the snowball fit and leaves a crater at the snowball.
+    _snow_sky = (_snowball_vetoed_sky(cut_bp, filtername, proposal_id, field,
+                                      getattr(options, 'target', None),
+                                      iteration_label, overlapping_frames)
+                 if sat_suffix is not None else None)
+    if _snow_sky is not None:
+        from jwst_gc_pipeline.photometry.satstar_snowball_veto import ENV_FRAC
+        print(f"mergedcat: snowball veto ({ENV_FRAC}): {len(_snow_sky)} vetoed "
+              f"satstar row(s); their fits are left out of the per-frame "
+              f"satstar model", flush=True)
+
+    # Uncovered saturated rows no frame's data support (_satrow_supported_flux);
+    # off by default.  MIRI renders its uncovered satstars through the flat-top
+    # path instead.
+    _satrow_min = (_satrow_support_min()
+                   if _instrument_from_filter(filtername) != 'MIRI' else 0.0)
+    if _satrow_min > 0:
+        print(f"mergedcat: an uncovered saturated row is rendered at the flux "
+              f"a frame's data show where that is < {_satrow_min:g} of the "
+              f"merged flux (MERGE_SATROW_DATA_SUPPORT_MIN)", flush=True)
+
+    # Rows a frame's own residual does not support (_resid_supported_shrink);
+    # off by default.
+    _resid_min, _resid_nmax = (_row_resid_support_params()
+                               if _instrument_from_filter(filtername) != 'MIRI'
+                               else (0.0, 1))
+    if _resid_min > 0:
+        print(f"mergedcat: a row is rendered at the flux a frame's residual "
+              f"supports where that is < {_resid_min:g} of the merged flux "
+              f"(MERGE_ROW_RESID_SUPPORT_MIN); tested: uncovered saturated "
+              f"rows"
+              + (f" and ordinary rows matched in <= {_resid_nmax} frame "
+                 f"catalogs (MERGE_ROW_RESID_NMATCH_MAX)" if mnmatch is not None
+                 else "; the merged catalog has no nmatch column, so no "
+                      "ordinary row is tested"), flush=True)
+
+    # Blank the saturated footprints of the consolidated satstar catalog in the
+    # residual i2d (residual_footprint_mask); off by default, and in the passes
+    # of MERGEDCAT_FOOTPRINT_MASK_PASSES (m7) when on.  Read here so a typo in a
+    # variable fails before the renders, not after them.
+    _fp_kfac, _fp_margin = _residual_footprint_mask.mask_params(filtername)
+    _fp_ring_flux, _fp_ring_px = _residual_footprint_mask.ring_params()
+    _fp_ring2_flux, _fp_ring2_px = _residual_footprint_mask.ring2_params()
+    _fp_need_flux = _fp_ring_flux is not None or _fp_ring2_flux is not None
+    _fp_rej_on = _residual_footprint_mask.rejected_enabled()
+    _fp_dq_px, _fp_dq_min = _residual_footprint_mask.dqsat_params()
+    _fp_edge_px = _residual_footprint_mask.edge_params()
+    _fp_unfit_r, _fp_unfit_flux = _residual_footprint_mask.unfit_params(filtername)
+    _fp_on = _residual_footprint_mask.applies_to(iteration_label, filtername)
+    _fp_kfac_set = _residual_footprint_mask.kfac_values()
+    if isinstance(_fp_kfac_set, dict):
+        print(f"mergedcat: {_residual_footprint_mask.ENV_KFAC} "
+              + ','.join(f"{band}={value:g}" for band, value in _fp_kfac_set.items())
+              + f": {filtername} uses {_fp_kfac:g}"
+              + ("" if str(filtername).strip().upper() in _fp_kfac_set
+                 else " (no pair names it: the mask is off)"), flush=True)
+    if _fp_kfac > 0:
+        _fp_unfit_set = _residual_footprint_mask.unfit_switch_values()
+        if isinstance(_fp_unfit_set, dict):
+            print(f"mergedcat: {_residual_footprint_mask.ENV_UNFIT} "
+                  + ','.join(f"{band}={int(value)}"
+                             for band, value in _fp_unfit_set.items())
+                  + f": the unfit-rejected discs are {'on' if _fp_unfit_r > 0 else 'off'}"
+                  + f" for {filtername}"
+                  + ("" if str(filtername).strip().upper() in _fp_unfit_set
+                     else " (no pair names it)"), flush=True)
+    if _fp_on:
+        print(f"mergedcat: the {iteration_label} residual i2d is NaN inside "
+              f"{_fp_kfac:g} x the saturated-area radius + {_fp_margin:g} px of "
+              f"every consolidated satstar row "
+              f"({_residual_footprint_mask.ENV_KFAC}, "
+              f"{_residual_footprint_mask.ENV_MARGIN})"
+              + (f", and inside at least {_fp_ring_px:g} px of every row with "
+                 f"flux_fit >= {_fp_ring_flux:g} "
+                 f"({_residual_footprint_mask.ENV_RING_FLUX_MIN}, "
+                 f"{_residual_footprint_mask.ENV_RING_RADIUS_PX})"
+                 if _fp_ring_flux is not None else "")
+              + (f", and inside at least {_fp_ring2_px:g} px of every row with "
+                 f"flux_fit >= {_fp_ring2_flux:g} "
+                 f"({_residual_footprint_mask.ENV_RING2_FLUX_MIN}, "
+                 f"{_residual_footprint_mask.ENV_RING2_RADIUS_PX})"
+                 if _fp_ring2_flux is not None else "")
+              + (f", and of every gate-rejected satstar fit flagged "
+                 f"{_residual_footprint_mask.MASKABLE_COLUMN} "
+                 f"({_residual_footprint_mask.ENV_REJECTED})"
+                 if _fp_rej_on else ""), flush=True)
+    elif _fp_kfac > 0:
+        print(f"mergedcat: {_residual_footprint_mask.ENV_KFAC} is set, but pass "
+              f"{iteration_label} is not in {_residual_footprint_mask.ENV_PASSES} "
+              f"({', '.join(_residual_footprint_mask.mask_passes())}); the "
+              f"residual i2d is not masked", flush=True)
+    if _fp_on and _fp_dq_px > 0:
+        print(f"mergedcat: the {iteration_label} residual i2d is also NaN within "
+              f"{_fp_dq_px:g} px of every mosaic pixel that a DQ_SATURATED "
+              f"component of >= {_fp_dq_min} detector px of a resampled frame "
+              f"falls on ({_residual_footprint_mask.ENV_DQSAT_PX}, "
+              f"{_residual_footprint_mask.ENV_DQSAT_MIN_PX})", flush=True)
+    if _fp_on and _fp_edge_px > 0:
+        print(f"mergedcat: the {iteration_label} residual i2d is also NaN within "
+              f"{_fp_edge_px:g} px of the edge of the data footprint "
+              f"({_residual_footprint_mask.ENV_EDGE_PX})", flush=True)
+    # The rejected fits are read once, before the renders: a missing column (the
+    # satstar stage ran without SATSTAR_SIDELOBE_MASK_FRAC_MIN) is then in the
+    # log before the long part, and the mask keeps the consolidated rows only.
+    _fp_rejected = None
+    if _fp_on and _fp_rej_on:
+        try:
+            _fp_rejected = _residual_footprint_mask.read_maskable_rejected(
+                cut_bp, filtername, proposal_id, field,
+                target=getattr(options, 'target', None), phase=iteration_label,
+                frames=overlapping_frames, need_flux=_fp_need_flux)
+            print(f"mergedcat: {len(_fp_rejected)} gate-rejected satstar fit(s) "
+                  f"flagged {_residual_footprint_mask.MASKABLE_COLUMN} for the "
+                  f"{iteration_label} footprint mask", flush=True)
+        except (OSError, ValueError) as _e:
+            print(f"WARNING mergedcat: resid i2d footprint mask: the "
+                  f"gate-rejected satstar fits are skipped: {_e}", flush=True)
+    # The stars whose satstar fits the gates rejected and that no model row
+    # covers: found once, before the renders, for the same reason.
+    _fp_unfit = None
+    if _fp_on and _fp_unfit_r > 0:
+        try:
+            _fp_unfit = _residual_footprint_mask.read_unfit_rejected(
+                cut_bp, filtername, proposal_id, field, _all_sc,
+                target=getattr(options, 'target', None), phase=iteration_label,
+                frames=overlapping_frames, flux_min=_fp_unfit_flux)
+            print(f"mergedcat: the {iteration_label} residual i2d is also NaN within "
+                  f"{_fp_unfit_r:g} arcsec of {len(_fp_unfit)} star(s) whose satstar "
+                  f"fits the gates rejected, with flux_fit >= {_fp_unfit_flux:g} and "
+                  f"no consolidated satstar row or catalog row within "
+                  f"{_residual_footprint_mask.UNFIT_MATCH_ARCSEC:g} arcsec "
+                  f"({_fp_unfit.meta['n_groups']} rejected stars: "
+                  f"{_fp_unfit.meta['n_modelled']} modelled, "
+                  f"{_fp_unfit.meta['n_below_flux']} fainter) "
+                  f"({_residual_footprint_mask.ENV_UNFIT}, "
+                  f"{_residual_footprint_mask.ENV_UNFIT_RADIUS}, "
+                  f"{_residual_footprint_mask.ENV_UNFIT_FLUX_MIN})", flush=True)
+        except (OSError, ValueError) as _e:
+            print(f"WARNING mergedcat: resid i2d unfit-rejected discs skipped: {_e}",
+                  flush=True)
 
     written = {k: [] for k in kinds}
     written_model = {k: [] for k in kinds}
@@ -4160,6 +4978,16 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
     _render_procs = max(1, int(getattr(options, 'mergedcat_render_procs', 1) or 1))
     import threading as _threading
     _save_lock = _threading.Lock()
+    # Single-exposure transients (env SINGLE_EXPOSURE_EVENT_MASK, off by default):
+    # the pixels of each frame's fitter input that only that frame sees, the counts
+    # that only one integration of a frame holds (env SINGLE_EXPOSURE_EVENT_RAMP,
+    # off by default), the extreme negative pixels (env NEGATIVE_PIXEL_MASK_NSIGMA,
+    # off by default) and the isolated one-pixel positive spikes (env
+    # POSITIVE_SPIKE_MASK_MIN_EXCESS,
+    # off by default).
+    # They are written into the per-frame residual's DQ as DO_NOT_USE, so the
+    # residual mosaic does not carry them (see single_exposure_events).
+    _event_bad = _event_masks_by_frame(overlapping_frames, pipeline_dir, options)
 
     def _render_frame(orig):
         _result = {}
@@ -4172,6 +5000,7 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
         # as the per-frame residual/model
         satstar_sm = None
         acc_xy = None
+        _snow_add = None
         if sat_suffix is not None:
             if getattr(options, 'cutout_region', ''):
                 _fitter_in = os.path.join(
@@ -4184,6 +5013,20 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
             # own satstar pass fitted it (_satstar_render_covered)
             satstar_sm, acc_xy = _load_frame_satstar_cover(
                 _fitter_in, sat_suffix, _cover_mode)
+            if _snow_sky is not None and len(_snow_sky) and satstar_sm is not None:
+                _scp = _frame_satstar_catalog_path(_fitter_in, sat_suffix)
+                if _scp is not None:
+                    _snow_add, _snow_fit = _snowball_satstar_addback(
+                        satstar_sm, Table.read(_scp, format='fits'), _snow_sky)
+                    if _snow_add is not None:
+                        satstar_sm = satstar_sm - _snow_add
+                        if acc_xy is not None and len(acc_xy) == len(_snow_fit):
+                            acc_xy = acc_xy[~_snow_fit]
+                        print(f"mergedcat: {os.path.basename(orig)}: "
+                              f"{int(_snow_fit.sum())} snowball-vetoed satstar "
+                              f"fit(s) left out of the satstar model "
+                              f"(sum added back {float(np.nansum(_snow_add)):.4g})",
+                              flush=True)
             if _cover_mode == 'accepted' and satstar_sm is not None:
                 # no usable satstar catalog: this frame keeps the
                 # model-threshold test (counted in the summary line below)
@@ -4254,6 +5097,10 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
                 base = h['SCI'].data.astype(float)
             with fits.open(raw_model) as h:
                 base = base + h['SCI'].data.astype(float)  # = data_for_residual
+            if _snow_add is not None and _snow_add.shape == base.shape:
+                # data_for_residual has the whole satstar model subtracted; give
+                # back the share of the snowball-vetoed fits
+                base = base + _snow_add
             xx, yy = ww.world_to_pixel(msc)
             ny, nx = base.shape
             keep = (np.isfinite(xx) & np.isfinite(yy) & np.isfinite(mflux)
@@ -4262,6 +5109,7 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
             kx = np.asarray(xx)[keep]
             ky = np.asarray(yy)[keep]
             kf = np.asarray(mflux)[keep]
+            kn = None if mnmatch is None else np.asarray(mnmatch)[keep]
             # BRIGHT / faint split (MIRI, gated by MERGE_SATSTAR_RENDER_CAP).  A very
             # bright star's broad near-saturation core is mis-fit by the peaked
             # STPSF -- over-predicted (a pedestal-gouging hole) or under-predicted
@@ -4287,6 +5135,7 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
             # bright non-saturated rows -> flat-topped with the saturated group
             bx = list(kx[bright_nonsat]); by = list(ky[bright_nonsat])
             bf = list(kf[bright_nonsat])
+            rn = None if kn is None else kn[faint]
             # Render only the saturated stars this frame's satstar model does not
             # already cover (covered = the model has a real peak there).  They go
             # in their own arrays so the model can be capped to the data below:
@@ -4313,6 +5162,15 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
                              f"{satstar_cover_thresh:g} with no accepted fit of "
                              f"this frame within {_cover_radius_px:.1f} px "
                              f"(neighbour wing)" if n_wing else ''), flush=True)
+            if srx and _satrow_min > 0:
+                _sf, _n_cut = _satrow_supported_flux(
+                    base, srx, sry, srf, stamp_function(rg), _satrow_min)
+                srf = list(_sf)
+                if _n_cut:
+                    print(f"mergedcat {kind} {os.path.basename(orig)}: {_n_cut} "
+                          f"of {len(srx)} uncovered saturated rows rendered at "
+                          f"the flux this frame's data show (< "
+                          f"{_satrow_min:g} of the merged flux)", flush=True)
             tbl = Table({'x_fit': np.asarray(rx, dtype=float),
                          'y_fit': np.asarray(ry, dtype=float),
                          'flux_fit': np.asarray(rf, dtype=float)})
@@ -4352,6 +5210,38 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
                               'flux_fit': np.asarray(srf, dtype=float)})
                 mc_model = mc_model + _render_model_from_table(
                     stbl, rg, base.shape, psf_shape)
+            if _resid_min > 0:
+                # rows this frame's residual shows are over-subtracted: the
+                # uncovered saturated rows and the single-detection rows are
+                # drawn at the merged flux in every frame but that flux is
+                # the detecting frame's
+                _stamp_at = stamp_function(rg)
+                _unit_pk = float(np.nanmax(_stamp_at(
+                    0, psf_shape[1], 0, psf_shape[0], 1.0,
+                    psf_shape[1] // 2, psf_shape[0] // 2)))
+                _pick = (np.nonzero(rn <= _resid_nmax)[0] if rn is not None
+                         else np.zeros(0, dtype=int))
+                _cx = np.concatenate([np.asarray(rx, dtype=float)[_pick],
+                                      np.asarray(srx, dtype=float)])
+                _cy = np.concatenate([np.asarray(ry, dtype=float)[_pick],
+                                      np.asarray(sry, dtype=float)])
+                _cf = np.concatenate([np.asarray(rf, dtype=float)[_pick],
+                                      np.asarray(srf, dtype=float)])
+                _big = _cf * _unit_pk >= _RESID_SHRINK_MIN_PEAK
+                _cx, _cy, _cf = _cx[_big], _cy[_big], _cf[_big]
+                _corr, _n_fix = _resid_supported_shrink(
+                    base - mc_model, _cx, _cy, _cf, _stamp_at, psf_shape,
+                    _resid_min)
+                if _n_fix:
+                    _fix = _corr < 0
+                    mc_model = mc_model + _render_model_from_table(
+                        Table({'x_fit': _cx[_fix], 'y_fit': _cy[_fix],
+                               'flux_fit': _corr[_fix]}),
+                        rg, base.shape, psf_shape)
+                print(f"mergedcat {kind} {os.path.basename(orig)}: "
+                      f"{_n_fix} of {len(_cx)} tested rows rendered at the "
+                      f"flux this frame's residual supports (< "
+                      f"{_resid_min:g} of the merged flux)", flush=True)
             # What the two QA images must contain (test_residual_model_policy.py):
             #   residual  = background only, no stars.  base - mc_model, where
             #               base already has the satstars subtracted, so the
@@ -4400,7 +5290,11 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
             out_resid = f'{stem}_mergedcat_residual.fits'
             out_model = f'{stem}_mergedcat_model.fits'
             with _save_lock:
-                save_residual_datamodel(raw_resid, out_resid, mc_resid)
+                # the keyword only when this frame carries an event: the default
+                # (switch off) call is the one every run made before it existed
+                _bad_kw = ({'bad_mask': _event_bad[orig]} if orig in _event_bad
+                           else {})
+                save_residual_datamodel(raw_resid, out_resid, mc_resid, **_bad_kw)
                 save_residual_datamodel(raw_model, out_model, mc_model_display,
                                         clear_dq=True)
             _result[kind] = (out_resid, out_model, raw_resid, raw_model)
@@ -4530,6 +5424,93 @@ def build_mergedcat_residuals(cut_bp, basepath, merged_cat_path, filtername,
                               f"pit px (med={_med:.0f} nmad={_nmad:.0f})", flush=True)
             except (OSError, ValueError) as _e:
                 print(f"mergedcat: resid i2d pit cleanup skipped: {_e}", flush=True)
+        # Opt-in guard band along the edge of the data footprint: a star that the
+        # edge cuts keeps a halo that no model row accounts for.  First of the
+        # masks, because it reads the NaN region outside the footprint as the
+        # resample left it, before a disk or a saturated blob adds to it.
+        if (_fp_on and _fp_edge_px > 0 and outpaths[kind]
+                and os.path.exists(outpaths[kind])):
+            try:
+                _fe = _residual_footprint_mask.mask_residual_edge(
+                    outpaths[kind], _fp_edge_px)
+                print(f"  [resid i2d edge band] NaN'd {_fe['pixels']} px "
+                      f"({100.0 * _fe['pixels'] / max(_fe['finite'], 1):.2f}% of "
+                      f"the finite ones) within {_fp_edge_px:g} px of the "
+                      f"{_fe['outside']} px outside the data footprint", flush=True)
+            except (OSError, ValueError, KeyError) as _e:
+                print(f"WARNING mergedcat: resid i2d edge band skipped: {_e}",
+                      flush=True)
+        # Opt-in satstar footprint mask: the residual of a saturated star keeps
+        # a core pit and ring craters the model cannot remove, so blank the disk.
+        if _fp_on and outpaths[kind] and os.path.exists(outpaths[kind]):
+            try:
+                _fp = _residual_footprint_mask.mask_residual_i2d(
+                    outpaths[kind],
+                    _residual_footprint_mask.read_satstars(
+                        cut_bp, filtername, proposal_id, field,
+                        target=getattr(options, 'target', None),
+                        need_flux=_fp_need_flux, phase=iteration_label,
+                        frames=overlapping_frames),
+                    filtername, instrument, _fp_kfac, _fp_margin,
+                    ring_flux_min=_fp_ring_flux, ring_radius_px=_fp_ring_px,
+                    rejected=_fp_rejected,
+                    ring2_flux_min=_fp_ring2_flux, ring2_radius_px=_fp_ring2_px)
+                _fp_note = ((f" and {_fp['rejected_rows']} gate-rejected fit(s)"
+                             if _fp_rejected is not None else "")
+                            + (f" ({_fp['ring_rows']} of them out to at least "
+                               f"{_fp_ring_px:g} px)" if _fp_ring_flux is not None
+                               else "")
+                            + (f" ({_fp['ring2_rows']} of them out to at least "
+                               f"{_fp_ring2_px:g} px)" if _fp_ring2_flux is not None
+                               else ""))
+                if _fp['snowball_rows'] is not None:
+                    _fp_note += (f"; {_fp['snowball_rows']} consolidated row(s) "
+                                 f"that the snowball veto vetoed are left out")
+                print(f"  [resid i2d footprint mask] NaN'd {_fp['pixels']} px "
+                      f"({100.0 * _fp['pixels'] / max(_fp['finite'], 1):.2f}% of "
+                      f"the finite ones) around {_fp['rows']} satstar "
+                      f"rows{_fp_note}, "
+                      f"radius median {_fp['radius_p50']:.1f} / max "
+                      f"{_fp['radius_max']:.1f} px of {_fp['scale']:.4f} arcsec",
+                      flush=True)
+            except (OSError, ValueError) as _e:
+                print(f"WARNING mergedcat: resid i2d footprint mask skipped: "
+                      f"{_e}", flush=True)
+        # Opt-in discs around the gate-rejected stars that nothing models: their
+        # wing is the residual.  Its own step, and the stars stay uncatalogued
+        # (the list beside the i2d records them).
+        if (_fp_unfit is not None and outpaths[kind]
+                and os.path.exists(outpaths[kind])):
+            try:
+                _fu = _residual_footprint_mask.mask_residual_unfit(
+                    outpaths[kind], _fp_unfit, _fp_unfit_r, _fp_unfit_flux)
+                print(f"  [resid i2d unfit-rejected discs] NaN'd {_fu['pixels']} px "
+                      f"({100.0 * _fu['pixels'] / max(_fu['finite'], 1):.2f}% of "
+                      f"the finite ones) within {_fp_unfit_r:g} arcsec "
+                      f"({_fu['radius_px']:.1f} px) of {_fu['stars']} star(s), "
+                      f"{_fu['on_image']} on the image; list {_fu['list_path']}",
+                      flush=True)
+            except (OSError, ValueError, KeyError) as _e:
+                print(f"WARNING mergedcat: resid i2d unfit-rejected discs skipped: "
+                      f"{_e}", flush=True)
+        # Opt-in DQ_SATURATED footprint: the saturated pixels of the resampled
+        # frames, dilated.  Its own step, so that a frame it cannot read does not
+        # take the satstar disks with it.
+        if (_fp_on and _fp_dq_px > 0 and outpaths[kind]
+                and os.path.exists(outpaths[kind])):
+            try:
+                _fq = _residual_footprint_mask.mask_residual_dqsat(
+                    outpaths[kind], written[kind], _fp_dq_px, _fp_dq_min)
+                print(f"  [resid i2d DQ_SAT mask] NaN'd {_fq['pixels']} px "
+                      f"({100.0 * _fq['pixels'] / max(_fq['finite'], 1):.2f}% of "
+                      f"the finite ones) within {_fp_dq_px:g} px of "
+                      f"{_fq['flagged']} mosaic px under {_fq['components']} "
+                      f"saturated components of >= {_fp_dq_min} px "
+                      f"({_fq['saturated_pixels']} detector px) in "
+                      f"{_fq['frames']} frames", flush=True)
+            except (OSError, ValueError, KeyError, GwcsReadError) as _e:
+                print(f"WARNING mergedcat: resid i2d DQ_SAT mask skipped: {_e}",
+                      flush=True)
         # also mosaic the merged-catalog MODEL so the CARTA loaders can show
         # data / model / residual / bg side by side.  This is a full 192-frame
         # resample (~20 min); it is display-only (no pipeline logic reads it and
@@ -5204,6 +6185,70 @@ def main(smoothing_scales={'f182m': 0.25, 'f187n':0.25, 'f212n':0.55,
     parser.add_option("--manual-seed-round-loose-prom-min", dest="manual_seed_round_loose_prom_min",
                     type='float', default=MANUAL_DEFAULTS['manual_seed_round_loose_prom_min'],
                     help="Prominence floor of the loose-roundness i2d seeds (default 5).")
+    parser.add_option("--manual-seed-round-bright-max", dest="manual_seed_round_bright_max",
+                    type='float', default=MANUAL_DEFAULTS['manual_seed_round_bright_max'],
+                    help="Also admit i2d residual-seed detections with roundness beyond "
+                         "the tight and loose windows, up to +-x, but only bright and "
+                         "prominent ones that the previous catalog left in the residual: "
+                         "ERR S/N >= --manual-seed-round-bright-snr-min, annulus "
+                         "prominence >= --manual-seed-round-bright-prom-min and "
+                         "residual peak / data peak >= "
+                         "--manual-seed-round-bright-frac-min and width >= "
+                         "--manual-seed-round-bright-width-min.  Applies to the m7 seed "
+                         "only.  Default 0 = off.  A run whose detection image has no "
+                         "ERR plane or whose data co-add is missing gets no such "
+                         "detection.")
+    parser.add_option("--manual-seed-round-bright-snr-min", dest="manual_seed_round_bright_snr_min",
+                    type='string', action='callback', callback=band_option_callback,
+                    metavar='VALUE|BAND=VALUE,...',
+                    default=MANUAL_DEFAULTS['manual_seed_round_bright_snr_min'],
+                    help="ERR S/N floor of the bright-roundness i2d seeds (default 100).  A "
+                         "number applies to every band; BAND=VALUE pairs (F212N=30,F480M=100) "
+                         "set the bands they name and leave every other band at the default.  "
+                         "The ERR differs between the bands: 30 suits F212N, and F480M keeps "
+                         "the default 100 (docs/evidence/bright_seed_roundness).")
+    parser.add_option("--manual-seed-round-bright-prom-min", dest="manual_seed_round_bright_prom_min",
+                    type='float', default=MANUAL_DEFAULTS['manual_seed_round_bright_prom_min'],
+                    help="Prominence floor of the bright-roundness i2d seeds (default 50).")
+    parser.add_option("--manual-seed-round-bright-frac-min", dest="manual_seed_round_bright_frac_min",
+                    type='string', action='callback', callback=band_option_callback,
+                    metavar='VALUE|BAND=VALUE,...',
+                    default=MANUAL_DEFAULTS['manual_seed_round_bright_frac_min'],
+                    help="Floor of the unsubtracted fraction (3x3 peak of the detection image "
+                         "over the 3x3 peak of the data co-add, both background-subtracted) of "
+                         "the bright-roundness i2d seeds (default 0.9).  A number applies to "
+                         "every band; BAND=VALUE pairs (F212N=0.7,F480M=0.9) set the bands they "
+                         "name and leave every other band at the default.")
+    parser.add_option("--manual-seed-round-bright-satstar-excl-px",
+                    dest="manual_seed_round_bright_satstar_excl_px",
+                    type='float', default=MANUAL_DEFAULTS['manual_seed_round_bright_satstar_excl_px'],
+                    help="Drop a bright-roundness i2d seed within this many pixels (of the "
+                         "detection co-add) of a replaced_saturated row of the band's own m6 "
+                         "vetted catalog (default 0 = off; recipe 3).  A run whose reference "
+                         "catalog is missing or has no replaced_saturated column gets no "
+                         "bright-roundness seed while this is on.")
+    parser.add_option("--manual-seed-round-bright-width-min", dest="manual_seed_round_bright_width_min",
+                    type='float', default=MANUAL_DEFAULTS['manual_seed_round_bright_width_min'],
+                    help="Floor of the width across the short axis of a bright-roundness "
+                         "i2d seed, in units of the PSF standard deviation (FWHM / 2.355; "
+                         "default 0.60): a streak or a single-pixel spike is thinner than "
+                         "a star.  0 = no cut.")
+    parser.add_option("--manual-m7-seed-crossband-forced-det-min",
+                    dest="manual_m7_seed_crossband_forced_det_min",
+                    type='string', action='callback', callback=band_option_callback,
+                    metavar='VALUE|BAND=VALUE,...',
+                    default=MANUAL_DEFAULTS['manual_m7_seed_crossband_forced_det_min'],
+                    help="Cross-band forced seed of the m7 own-band seed: a row of another "
+                         "band's m6 vetted catalog that no seed row lies within one FWHM of "
+                         "becomes a seed of this band when the 3x3 peak of this band's "
+                         "detection image (m6 residual minus its background, MJy/sr) there "
+                         "is at least this, away from holes and outside the predicted "
+                         "footprint-mask disc of every saturated row of this band's m6 "
+                         "vetted catalog.  0 = off (the default).  A number applies to "
+                         "every band; BAND=VALUE pairs (F212N=100,F480M=0) set the bands they "
+                         "name and leave every other band off.  The disc prediction is "
+                         "fitted for F212N only; another band with a positive value stops "
+                         "the run (docs/evidence/crossband_forced_seed).")
     parser.add_option("--manual-seed-sharp-lo", dest="manual_seed_sharp_lo",
                     type='float', default=MANUAL_DEFAULTS['manual_seed_sharp_lo'],
                     help="DAOStarFinder sharpness lower bound for the residual seed "
@@ -5582,6 +6627,28 @@ def main(smoothing_scales={'f182m': 0.25, 'f187n':0.25, 'f212n':0.55,
                       help='The companion cut leaves out an own-band source only when '
                            'its flux is below this fraction of the neighbour\'s.  1.0 '
                            'cuts every fainter source within the radius.  Default 0.1.')
+    parser.add_option('--manual-m7-seed-own-band-companion-keep-snr',
+                      dest='manual_m7_seed_own_band_companion_keep_snr', type='string',
+                      action='callback', callback=band_option_callback,
+                      metavar='VALUE|BAND=VALUE,...',
+                      default=MANUAL_DEFAULTS['manual_m7_seed_own_band_companion_keep_snr'],
+                      help='Far-companion exemption of the companion cut: an own-band '
+                           'source the cut would leave out is added when its m6 '
+                           'flux / flux_err is at least this and every brighter seed '
+                           'source that triggers the cut is at least '
+                           '--manual-m7-seed-own-band-companion-keep-fwhm away and '
+                           'unsaturated.  A number applies to every band; BAND=VALUE '
+                           'pairs (F212N=50,F480M=0) set the bands they name and leave '
+                           'every other band at the default.  0 = off (the default).  '
+                           'The S/N of a source depends on the band: 50 suits F212N '
+                           '(docs/evidence/m7_companion_keep), and at F480M it adds '
+                           '2406 rows to o045 where F212N gets 53 (both counted at 1.75 '
+                           'FWHM), so give F480M 0.')
+    parser.add_option('--manual-m7-seed-own-band-companion-keep-fwhm',
+                      dest='manual_m7_seed_own_band_companion_keep_fwhm', type='float',
+                      default=MANUAL_DEFAULTS['manual_m7_seed_own_band_companion_keep_fwhm'],
+                      help='Minimum separation, in PSF FWHM, of the exemption above.  '
+                           'Default 1.5.')
     parser.add_option('--manual-m7-seed-dedup-fwhm',
                       dest='manual_m7_seed_dedup_fwhm', type='float',
                       default=MANUAL_DEFAULTS['manual_m7_seed_dedup_fwhm'],
@@ -6025,6 +7092,8 @@ def main(smoothing_scales={'f182m': 0.25, 'f187n':0.25, 'f212n':0.55,
     from jwst_gc_pipeline.versioning.tags import assert_runnable_version
     _run_tag = assert_runnable_version('cataloging')
     print(f"cataloging: running under pipeline tag {_run_tag}")
+    from jwst_gc_pipeline.versioning.env_switches import collect_env_switches
+    print(f"cataloging: environment switches {collect_env_switches()}", flush=True)
 
     # Mosaic-mode photometry is retired: it cannot fit saturated stars (the
     # DQ_SATURATED gate only means something in the per-frame cal files) and
@@ -6088,6 +7157,12 @@ def main(smoothing_scales={'f182m': 0.25, 'f187n':0.25, 'f212n':0.55,
         field = str(options.field)
     else:
         field = field_registry.field_token_for_run(target, proposal_id, instrument)
+
+    # The field's cataloging recipe (settings it was validated with), applied by
+    # run_manual_pipeline when it reaches a phase the recipe covers.
+    from jwst_gc_pipeline.photometry import catalog_recipes
+    catalog_recipes.prepare(parser, sys.argv[1:], target, proposal_id,
+                            instrument, filternames)
 
     # Module restrictions per proposal/field/filter for single-module datasets
     # Sickle is NRCB-only (SUB640 subarray) but detectors differ by wavelength:

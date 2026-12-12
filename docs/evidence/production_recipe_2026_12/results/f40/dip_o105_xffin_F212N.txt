@@ -1,0 +1,2 @@
+o105 F212N xsfin->xffin dips >= 50.0: deeper 0, shallower 1
+  shallower ( 1577, 1416) min   -105.2 ->    -55.9   max    91.1 ->    43.9

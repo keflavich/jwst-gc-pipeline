@@ -1,0 +1,41 @@
+tile | D | run | table | n rows | rows at D (0.03")
+o045 | 3344,2071 | e8 | full | 587652 | none
+o045 | 2612,2416 | e8 | full | 587652 | none
+o045 | 1409,2401 | e8 | full | 587652 | none
+o045 | 3344,2071 | e8 | qualcuts | 187268 | none
+o045 | 2612,2416 | e8 | qualcuts | 187268 | none
+o045 | 1409,2401 | e8 | qualcuts | 187268 | none
+o045 | 3344,2071 | e8g | full | 587655 | 790 rep=0 nm=3 snf=0 f480m=139 d=0.002
+o045 | 2612,2416 | e8g | full | 587655 | 1765 rep=0 nm=4 snf=0 f480m=219 d=0.001
+o045 | 1409,2401 | e8g | full | 587655 | 695 rep=0 nm=3 snf=0 f480m=201 d=0.001
+o045 | 3344,2071 | e8g | qualcuts | 187271 | 790 rep=0 nm=3 snf=0 f480m=139 d=0.002
+o045 | 2612,2416 | e8g | qualcuts | 187271 | 1765 rep=0 nm=4 snf=0 f480m=219 d=0.001
+o045 | 1409,2401 | e8g | qualcuts | 187271 | 695 rep=0 nm=3 snf=0 f480m=201 d=0.001
+o105 | 9184,2346 | e8 | full | 527312 | none
+o105 | 2011,2054 | e8 | full | 527312 | none
+o105 | 2827,2062 | e8 | full | 527312 | none
+o105 | 1833,2072 | e8 | full | 527312 | none
+o105 | pair 9: 1966,2406 | e8 | full | 527312 | none
+o105 | 9184,2346 | e8 | qualcuts | 180027 | none
+o105 | 2011,2054 | e8 | qualcuts | 180027 | none
+o105 | 2827,2062 | e8 | qualcuts | 180027 | none
+o105 | 1833,2072 | e8 | qualcuts | 180027 | none
+o105 | pair 9: 1966,2406 | e8 | qualcuts | 180027 | none
+o105 | 9184,2346 | e8g | full | 527315 | 970 rep=0 nm=5 snf=0 f480m=nan d=0.001
+o105 | 2011,2054 | e8g | full | 527315 | 638 rep=0 nm=5 snf=0 f480m=nan d=0.001
+o105 | 2827,2062 | e8g | full | 527315 | 1294 rep=0 nm=3 snf=0 f480m=nan d=0.001
+o105 | 1833,2072 | e8g | full | 527315 | 1136 rep=0 nm=3 snf=0 f480m=269 d=0.001
+o105 | pair 9: 1966,2406 | e8g | full | 527315 | 81 rep=0 nm=5 snf=0 f480m=nan d=0.001
+o105 | 9184,2346 | e8g | qualcuts | 180028 | 970 rep=0 nm=5 snf=0 f480m=nan d=0.001
+o105 | 2011,2054 | e8g | qualcuts | 180028 | none
+o105 | 2827,2062 | e8g | qualcuts | 180028 | 1294 rep=0 nm=3 snf=0 f480m=nan d=0.001
+o105 | 1833,2072 | e8g | qualcuts | 180028 | 1136 rep=0 nm=3 snf=0 f480m=269 d=0.001
+o105 | pair 9: 1966,2406 | e8g | qualcuts | 180028 | none
+o138 | 8408,2688 | e8 | full | 478466 | none
+o138 | pair 10: 9347,2538 | e8 | full | 478466 | none
+o138 | 8408,2688 | e8 | qualcuts | 194287 | none
+o138 | pair 10: 9347,2538 | e8 | qualcuts | 194287 | none
+o138 | 8408,2688 | e8g | full | 478468 | 822 rep=0 nm=5 snf=0 f480m=100 d=0.001
+o138 | pair 10: 9347,2538 | e8g | full | 478468 | 421 rep=0 nm=4 snf=0 f480m=nan d=0.002
+o138 | 8408,2688 | e8g | qualcuts | 194288 | 822 rep=0 nm=5 snf=0 f480m=100 d=0.001
+o138 | pair 10: 9347,2538 | e8g | qualcuts | 194288 | none

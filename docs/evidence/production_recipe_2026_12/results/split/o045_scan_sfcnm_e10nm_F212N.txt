@@ -1,0 +1,7 @@
+# o045 F212N: box 13, leftover threshold 100.0, crater threshold 100.0; mosaic (4737, 11440); source sfcnm, references ['e10nm']
+## features of sfcnm (n_left 122, n_crater 96) against the e10nm extremum in the same box (regressions)
+  leftover: 122 features; e10nm below the threshold and >1.5x lower (regressions): 0; e10nm >1.5x lower but above the threshold: 0; within 1.5x: 108; e10nm >1.5x higher: 14
+  crater  : 96 features; e10nm below the threshold and >1.5x lower (regressions): 0; e10nm >1.5x lower but above the threshold: 0; within 1.5x: 94; e10nm >1.5x higher: 2
+## features of e10nm (n_left 122, n_crater 96) against the sfcnm extremum in the same box (improvements)
+  leftover: 122 features; sfcnm below the threshold and >1.5x lower (improvements): 0; sfcnm >1.5x lower but above the threshold: 0; within 1.5x: 108; sfcnm >1.5x higher: 14
+  crater  : 96 features; sfcnm below the threshold and >1.5x lower (improvements): 0; sfcnm >1.5x lower but above the threshold: 0; within 1.5x: 94; sfcnm >1.5x higher: 2

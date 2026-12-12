@@ -233,6 +233,11 @@ _CATALOG_BASE = [
     'jwst_gc_pipeline/photometry/measure_offsets.py',
     'jwst_gc_pipeline/astrometry_utils.py',
 ]
+# Settings that m7 and m8 apply by themselves for some fields.
+_RECIPE_FILES = [
+    'jwst_gc_pipeline/photometry/catalog_recipes.py',
+    'jwst_gc_pipeline/recipes/gc_treasury_nircam_residual.yaml',
+]
 STAGE_CODE_FILES = {
     'imaging': [
         'jwst_gc_pipeline/reduction/PipelineRerunNIRCAM-LONG.py',
@@ -250,8 +255,8 @@ STAGE_CODE_FILES = {
     'm4': _CATALOG_BASE,
     'm5': _CATALOG_BASE,
     'm6': _CATALOG_BASE,
-    'm7': _CATALOG_BASE + ['jwst_gc_pipeline/photometry/forced_fill.py'],
-    'm8': _CATALOG_BASE + ['jwst_gc_pipeline/photometry/forced_fill.py'],
+    'm7': _CATALOG_BASE + _RECIPE_FILES + ['jwst_gc_pipeline/photometry/forced_fill.py'],
+    'm8': _CATALOG_BASE + _RECIPE_FILES + ['jwst_gc_pipeline/photometry/forced_fill.py'],
 }
 
 # Options that never affect a product's content -- excluded from params_hash so

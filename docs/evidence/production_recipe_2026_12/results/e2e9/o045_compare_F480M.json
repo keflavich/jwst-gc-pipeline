@@ -1,0 +1,148 @@
+{
+ "tags": [
+  "e8fin",
+  "e9fin",
+  "e8nm",
+  "e9nm"
+ ],
+ "match_px": 3.0,
+ "radius_arcsec": 0.093669,
+ "min": 100.0,
+ "counts": {
+  "e8fin": {
+   "leftovers": {
+    "50": 56,
+    "100": 6,
+    "200": 2,
+    "500": 0,
+    "1000": 0
+   },
+   "craters": {
+    "50": 0,
+    "200": 0,
+    "500": 0
+   },
+   "classes_ge200": {
+    "NOT_IN_M7_CATALOG": 1,
+    "VETTED_BUT_UNSUBTRACTED": 1,
+    "VETTED_OUT": 0
+   }
+  },
+  "e9fin": {
+   "leftovers": {
+    "50": 55,
+    "100": 5,
+    "200": 1,
+    "500": 0,
+    "1000": 0
+   },
+   "craters": {
+    "50": 0,
+    "200": 0,
+    "500": 0
+   },
+   "classes_ge200": {
+    "NOT_IN_M7_CATALOG": 1,
+    "VETTED_BUT_UNSUBTRACTED": 0,
+    "VETTED_OUT": 0
+   }
+  },
+  "e8nm": {
+   "leftovers": {
+    "50": 218,
+    "100": 162,
+    "200": 152,
+    "500": 118,
+    "1000": 99
+   },
+   "craters": {
+    "50": 31,
+    "200": 26,
+    "500": 7
+   },
+   "classes_ge200": {
+    "NOT_IN_M7_CATALOG": 15,
+    "SATSTAR_NEAR": 134,
+    "VETTED_BUT_UNSUBTRACTED": 3,
+    "VETTED_OUT": 0
+   }
+  },
+  "e9nm": {
+   "leftovers": {
+    "50": 216,
+    "100": 160,
+    "200": 150,
+    "500": 118,
+    "1000": 99
+   },
+   "craters": {
+    "50": 31,
+    "200": 26,
+    "500": 7
+   },
+   "classes_ge200": {
+    "NOT_IN_M7_CATALOG": 15,
+    "SATSTAR_NEAR": 133,
+    "VETTED_BUT_UNSUBTRACTED": 2,
+    "VETTED_OUT": 0
+   }
+  }
+ },
+ "pairs": {
+  "e8fin:e9fin": {
+   "n_a": 6,
+   "n_b": 5,
+   "cleared": 1,
+   "reduced": 0,
+   "unchanged": 5,
+   "worse": 0,
+   "new": 0,
+   "cleared_ge200": 1,
+   "n_a_ge200": 2,
+   "cleared_ge500": 0,
+   "n_a_ge500": 0,
+   "cleared_ge1000": 0,
+   "n_a_ge1000": 0,
+   "cleared_by_class": {
+    "VETTED_BUT_UNSUBTRACTED": 1
+   },
+   "new_by_class": {},
+   "craters": {
+    "n_a": 0,
+    "n_b": 0,
+    "gone": 0,
+    "new": 0,
+    "gone_ge200": 0,
+    "new_ge200": 0
+   }
+  },
+  "e8nm:e9nm": {
+   "n_a": 162,
+   "n_b": 160,
+   "cleared": 2,
+   "reduced": 0,
+   "unchanged": 160,
+   "worse": 0,
+   "new": 0,
+   "cleared_ge200": 2,
+   "n_a_ge200": 152,
+   "cleared_ge500": 0,
+   "n_a_ge500": 118,
+   "cleared_ge1000": 0,
+   "n_a_ge1000": 99,
+   "cleared_by_class": {
+    "VETTED_BUT_UNSUBTRACTED": 1,
+    "SATSTAR_NEAR": 1
+   },
+   "new_by_class": {},
+   "craters": {
+    "n_a": 31,
+    "n_b": 31,
+    "gone": 0,
+    "new": 0,
+    "gone_ge200": 0,
+    "new_ge200": 0
+   }
+  }
+ }
+}

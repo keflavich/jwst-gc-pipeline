@@ -1,0 +1,9 @@
+# o045 F212N: box 13, leftover threshold 100.0, crater threshold 100.0; mosaic (4737, 11440); source sfnnm, references ['sfsnm']
+## features of sfnnm (n_left 117, n_crater 96) against the sfsnm extremum in the same box (regressions)
+  leftover: 117 features; sfsnm below the threshold and >1.5x lower (regressions): 2; sfsnm >1.5x lower but above the threshold: 0; within 1.5x: 101; sfsnm >1.5x higher: 14
+      ( 4032, 4589) sfnnm     124  sfsnm      32  cls=NOT_IN_M7_CATALOG d_sat=2.647
+      (11170, 2576) sfnnm     124  sfsnm      39  cls=SATSTAR_NEAR d_sat=0.123
+  crater  : 96 features; sfsnm below the threshold and >1.5x lower (regressions): 0; sfsnm >1.5x lower but above the threshold: 0; within 1.5x: 94; sfsnm >1.5x higher: 2
+## features of sfsnm (n_left 115, n_crater 96) against the sfnnm extremum in the same box (improvements)
+  leftover: 115 features; sfnnm below the threshold and >1.5x lower (improvements): 0; sfnnm >1.5x lower but above the threshold: 0; within 1.5x: 101; sfnnm >1.5x higher: 14
+  crater  : 96 features; sfnnm below the threshold and >1.5x lower (improvements): 0; sfnnm >1.5x lower but above the threshold: 0; within 1.5x: 94; sfnnm >1.5x higher: 2

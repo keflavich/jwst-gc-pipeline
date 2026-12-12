@@ -59,6 +59,8 @@ DEFAULT_MERGE_MODULES = 'merged'
 # with explicit booleans, matching the producer-side names).
 from jwst_gc_pipeline.frame_wcs import frame_wcs
 from jwst_gc_pipeline.photometry.dedup_catalog import flag_complementary_splits
+from jwst_gc_pipeline.photometry import merge_pair_rescue
+from jwst_gc_pipeline.photometry import merge_same_frame_split
 from jwst_gc_pipeline.photometry.frame_pixel_area import (
     PIXAREF_KEY, DEG2_PER_SR, apply_frame_pixel_area,
     apply_satstar_frame_pixel_area)
@@ -66,6 +68,8 @@ from jwst_gc_pipeline.photometry.satstar_wcs_refresh import (
     frame_path_for_satstar_catalog, refresh_satstar_skycoords,
     satstar_frame_state_signature)
 from jwst_gc_pipeline.photometry.satstar_columns import finalize_satstar_columns
+from jwst_gc_pipeline.photometry import satstar_dao_restore
+from jwst_gc_pipeline.photometry import satstar_snowball_veto
 from jwst_gc_pipeline.photometry.satstar_zf_status import (
     satstar_zf_status, satstar_zf_summary, zf_fit_fraction)
 from jwst_gc_pipeline.photometry.satstar_phase_selection import (
@@ -91,6 +95,7 @@ from jwst_gc_pipeline.photometry.naming import (
 )
 from jwst_gc_pipeline.photometry.epsf_hybrid import (
     HYBRID_TOKEN, hybrid_psf_token)
+from jwst_gc_pipeline.photometry import merge_partial_box
 from jwst_gc_pipeline.photometry.measure_offsets import (
     DenseNNMedianAstrometryError, assert_sparse_reference_for_nn_median)
 # Imported as field_registry: `fields` is a local variable in these
@@ -714,6 +719,10 @@ def combine_singleframe(tbls, max_offset=0.10 * u.arcsec, realign=False, nanaver
               f"min_offset {_min0}->{min_offset}, max_offset {_max0}->{max_offset}",
               flush=True)
 
+    # Opt-in (MERGE_PARTIAL_BOX_FRAC_MIN, MERGE_PARTIAL_BOX_ZMAX): read before any matching so a
+    # bad value stops the merge at once.  Applied where the weights are built.
+    _partial_box = merge_partial_box.settings()
+
     # set up DAO vs crowd column names
     if 'qf' in tbls[0].colnames:
         qfcn = 'qf'
@@ -733,9 +742,42 @@ def combine_singleframe(tbls, max_offset=0.10 * u.arcsec, realign=False, nanaver
         skycoord_colname = 'skycoord_centroid'
         column_names = (flux_colname, flux_error_colname, 'qfit', 'qfit_group', 'cfit', 'flux_init', 'flags', 'local_bkg', 'iter_detected', 'group_id', 'group_size', 'ra', 'dec', 'dra', 'ddec', ) + RESBKG_COLUMNS
 
+    # Opt-in (MERGE_PAIR_RESCUE_RATIO): a row far brighter than the row that seeded its
+    # nearest base row also starts a base row.  See merge_pair_rescue.
+    _pair_rescue = merge_pair_rescue.settings()
+    _pair_split_radius = split_row_radius(_filt, min_offset)
+    n_pair_rescued = 0
+    # Opt-in (MERGE_SAME_FRAME_SPLIT): a row whose nearest base row is also the
+    # nearest one of a nearer row of the same frame starts a base row.  See
+    # merge_same_frame_split.
+    _frame_split = merge_same_frame_split.settings()
+    _split_nmatch_min = (merge_same_frame_split.nmatch_min()
+                         if _frame_split is not None else 1)
+    n_frame_split = 0
+    _need_flux = _pair_rescue is not None or _frame_split is not None
+
+    def _new_rows(match_inds, sep, frame_flux):
+        """Loop 1's choice of the frame rows that start base rows, the count of
+        the pair rescue, and the rows the same-frame split started."""
+        keep = sep > min_offset
+        rescued = 0
+        split = np.zeros(len(keep), dtype=bool)
+        if _pair_rescue is not None:
+            more = merge_pair_rescue.rescue_rows(
+                sep, frame_flux, base_flux[match_inds], _pair_split_radius, *_pair_rescue) & ~keep
+            rescued = int(more.sum())
+            keep = keep | more
+        if _frame_split is not None:
+            split = merge_same_frame_split.split_rows(
+                match_inds, sep, frame_flux, _pair_split_radius, _frame_split) & ~keep
+            keep = keep | split
+        return keep, rescued, split
+
     # Loop 1: Add new sources, which are any that don't have a match in the existing catalog closer than min_offset
     # this loop _only_ adds new sources
     basecrds = None   # set by the first NON-EMPTY frame
+    base_flux = None  # flux of the row that seeded each base row (only with the pair rescue)
+    base_split = None  # True for each base row the same-frame split started
     for ii, tbl in enumerate(tbls):
         crds = tbl[skycoord_colname]
         # corner case: some fits resulted in flagged x, y that propagate
@@ -756,13 +798,22 @@ def combine_singleframe(tbls, max_offset=0.10 * u.arcsec, realign=False, nanaver
                   f"{tbl.meta.get('exposure','?')} has 0 sources; skipping",
                   flush=True)
             continue
+        _frame_flux = (np.asarray(tbl[flux_colname], dtype=float)
+                       if _need_flux else None)
         if basecrds is None:
             basecrds = crds
+            base_flux = _frame_flux if _pair_rescue is not None else None
+            base_split = np.zeros(len(crds), dtype=bool)
         else:
-            _, sep, _ = crds.match_to_catalog_sky(basecrds, nthneighbor=1)
+            match_inds, sep, _ = crds.match_to_catalog_sky(basecrds, nthneighbor=1)
 
             # add new sources to the cat iff their separation from an existing source in the catalog is >min
-            keep = sep > min_offset
+            keep, _rescued, _split = _new_rows(match_inds, sep, _frame_flux)
+            n_pair_rescued += _rescued
+            n_frame_split += int(_split.sum())
+            if _pair_rescue is not None:
+                base_flux = np.concatenate([base_flux, _frame_flux[keep]])
+            base_split = np.concatenate([base_split, _split[keep]])
 
             newcrds = crds[keep]
             basecrds = SkyCoord([basecrds, newcrds])
@@ -930,23 +981,44 @@ def combine_singleframe(tbls, max_offset=0.10 * u.arcsec, realign=False, nanaver
         print("Realigning")
         # remake base coordinates after the rematching
         basecrds = None
+        base_flux = None
+        base_split = None
+        n_pair_rescued = 0
+        n_frame_split = 0
         for ii, tbl in enumerate(tbls):
             crds = tbl[skycoord_colname]
             if len(crds) == 0:
                 continue
+            _frame_flux = (np.asarray(tbl[flux_colname], dtype=float)
+                           if _need_flux else None)
             if basecrds is None:
                 basecrds = crds
+                base_flux = _frame_flux if _pair_rescue is not None else None
+                base_split = np.zeros(len(crds), dtype=bool)
             else:
-                _, sep, _ = crds.match_to_catalog_sky(basecrds, nthneighbor=1)
+                match_inds, sep, _ = crds.match_to_catalog_sky(basecrds, nthneighbor=1)
 
                 # add new sources to the cat iff their separation from an existing source in the catalog is >min
-                keep = (sep > min_offset)
+                keep, _rescued, _split = _new_rows(match_inds, sep, _frame_flux)
+                n_pair_rescued += _rescued
+                n_frame_split += int(_split.sum())
+                if _pair_rescue is not None:
+                    base_flux = np.concatenate([base_flux, _frame_flux[keep]])
+                base_split = np.concatenate([base_split, _split[keep]])
 
                 newcrds = crds[keep]
                 basecrds = SkyCoord([basecrds, newcrds])
                 print(f"Added {len(newcrds)} new sources in exposure {tbl.meta['exposure']} {tbl.meta['MODULE'] if 'MODULE' in tbl.meta else ''}")
 
     print(f"There are a total of {len(basecrds)} sources in the base coordinate list after rematching")
+    if _pair_rescue is not None:
+        print(f"combine_singleframe: pair rescue (flux ratio >= {_pair_rescue[0]:g}, flux >= {_pair_rescue[1]:g}): "
+              f"{n_pair_rescued} base row(s) started by a row far brighter than the row that seeded its nearest base row",
+              flush=True)
+    if _frame_split is not None:
+        print(f"combine_singleframe: same-frame split (flux >= {_frame_split:g}): "
+              f"{n_frame_split} base row(s) started by a row whose frame holds a nearer row "
+              f"with the same nearest base row", flush=True)
 
     assert flux_error_colname in tbls[0].colnames
     assert flux_error_colname in column_names
@@ -1026,10 +1098,30 @@ def combine_singleframe(tbls, max_offset=0.10 * u.arcsec, realign=False, nanaver
               f"{tbl.meta['exposure']} {tbl.meta['MODULE'] if 'MODULE' in tbl.meta else ''} [total={n_src}]",
               flush=True)
 
+    # Opt-in (MERGE_SAME_FRAME_SPLIT_NMATCH_MIN): a base row the same-frame
+    # split started stays only when at least that many frames matched it.  The
+    # rows of the frames that matched a removed one are left out of the merge.
+    n_frame_split_dropped = 0
+    if _frame_split is not None and _split_nmatch_min > 1:
+        _drop = base_split & (np.isfinite(arr_flux).sum(axis=1) < _split_nmatch_min)
+        n_frame_split_dropped = int(_drop.sum())
+        if n_frame_split_dropped:
+            stacks = [arr_ra, arr_dec, arr_flux, arr_fluxerr]
+            del arr_ra, arr_dec, arr_flux, arr_fluxerr
+            stacks, saved_match_inds, saved_keep = merge_same_frame_split.drop_rows(
+                _drop, stacks, saved_match_inds, saved_keep)
+            arr_ra, arr_dec, arr_flux, arr_fluxerr = stacks
+            del stacks
+            n_src = arr_ra.shape[0]
+        del _drop
+        print(f"combine_singleframe: same-frame split: removed {n_frame_split_dropped} of "
+              f"{n_frame_split} base row(s) it started, matched in fewer than "
+              f"{_split_nmatch_min} frames [total={n_src}]", flush=True)
+
     # Rows of one star that Loop 1 split in two: their frames are disjoint and
     # their averaged positions lie within 0.75 FWHM (at most min_offset, the
     # radius Loop 1 itself calls "same star").  See split_row_owners.
-    _split_radius = split_row_radius(_filt, min_offset)
+    _split_radius = _pair_split_radius
     owner = split_row_owners(arr_ra, arr_dec, _split_radius)
     n_split = int((owner != np.arange(n_src)).sum())
     if n_split:
@@ -1096,6 +1188,35 @@ def combine_singleframe(tbls, max_offset=0.10 * u.arcsec, realign=False, nanaver
     # were silently lost this way before the fix.  Use uniform
     # (keepmask) weights for position averaging.
     pos_weights = keepmask.astype('float32')
+
+    # Opt-in (MERGE_PARTIAL_BOX_FRAC_MIN): a row fitted to a part of its pixel box does not
+    # vote on a star that a full-box row measured.  The row leaves the flux weights, the
+    # position weights and (through weights_with_fallback) every averaged column;
+    # keepmask and nmatch_good are left alone.  See merge_partial_box.
+    n_partial_box_dropped = 0
+    n_partial_box_row = None
+    if _partial_box is not None:
+        _have_npix = [ii for ii, tbl in enumerate(tbls) if 'n_pixels_fit' in tbl.colnames]
+        if len(_have_npix) < len(tbls):
+            print(f"Phase 1: MERGE_PARTIAL_BOX_FRAC_MIN is set but {len(tbls) - len(_have_npix)} of "
+                  f"{len(tbls)} frames have no n_pixels_fit column; their rows are never left out "
+                  f"and never serve as the full-box row", flush=True)
+        _arr_npix = np.full(arr_flux.shape, np.nan, dtype='float32')
+        for ii in _have_npix:
+            _keep = saved_keep[ii]
+            _arr_npix[saved_match_inds[ii][_keep], ii] = np.asarray(tbls[ii]['n_pixels_fit'], dtype='float32')[_keep]
+        _drop, _box = merge_partial_box.partial_rows(_arr_npix, keepmask, arr_flux, arr_fluxerr,
+                                                     *_partial_box)
+        del _arr_npix
+        n_partial_box_dropped = int(_drop.sum())
+        n_partial_box_row = _drop.sum(axis=1).astype('int16')
+        weights = np.where(_drop, 0.0, weights)
+        pos_weights = np.where(_drop, 0.0, pos_weights).astype('float32')
+        print(f"Phase 1: MERGE_PARTIAL_BOX_FRAC_MIN={_partial_box[0]:g}"
+              f"{'' if _partial_box[1] is None else f' MERGE_PARTIAL_BOX_ZMAX={_partial_box[1]:g}'}: "
+              f"left {n_partial_box_dropped} row(s) of {int((n_partial_box_row > 0).sum())} source(s) out of the "
+              f"averages (fit box {_box:g} pixels)", flush=True)
+        del _drop
 
     # For flux / flux_err averages we keep inverse-variance weighting
     # where it is available, but fall back to uniform (keepmask)
@@ -1174,11 +1295,24 @@ def combine_singleframe(tbls, max_offset=0.10 * u.arcsec, realign=False, nanaver
     newtbl.meta = dict(tbls[0].meta)
     newtbl.meta['offsets'] = {tbl.meta['exposure']: (tbl.meta['ra_offset'], tbl.meta['dec_offset'])
                               for tbl in tbls}
+    if _pair_rescue is not None:
+        newtbl.meta['PAIRRESC'] = n_pair_rescued
+    if _frame_split is not None:
+        newtbl.meta['FRAMESPL'] = n_frame_split
+        if _split_nmatch_min > 1:
+            newtbl.meta['FRAMESPD'] = n_frame_split_dropped
     newtbl['skycoord_avg'] = avgpos
     newtbl['std_ra'] = std_ra
     newtbl['std_dec'] = std_dec
     newtbl['nmatch'] = nmatch
     newtbl['nmatch_good'] = nmatch_good
+    if n_partial_box_row is not None:
+        # nmatch_good still counts these rows; this is how many of them the
+        # averages below leave out (merge_partial_box).  The table this function
+        # returns has the column; merge_frames_for_observation writes a fixed
+        # column list, so the written catalogues do not.
+        newtbl['n_partial_box_dropped'] = n_partial_box_row
+        newtbl.meta['PBOXDROP'] = n_partial_box_dropped
     # nmatch_good == nmatch on a fallback row, the same as on a row with no
     # clipped frame; this flag tells the two apart.
     newtbl['clip_fallback'] = _all_clipped
@@ -2177,6 +2311,9 @@ def merge_individual_frames(module='merged', suffix="", desat=False, filtername=
             "both given.  The m2 offsets were measured on the frames' BAKED "
             "positions; an offsets table re-shifts each frame first, so the "
             "registration would be applied to positions it did not measure.")
+    # A bad SATSTAR_DAO_RESTORE_* value would otherwise raise only at the
+    # replace_saturated call, after every per-frame catalog has been combined.
+    _record_dao_prior = satstar_dao_restore.enabled()
 
     desat = "_unsatstar" if desat else ""
     bgsub = _bgsub_token(bgsub, resbgsub)
@@ -2524,7 +2661,8 @@ def merge_individual_frames(module='merged', suffix="", desat=False, filtername=
                           fwhm_basepath=fwhm_basepath, basepath=basepath,
                           proposal_id=progid, field=field,
                           phase=iteration_label,
-                          frame_variants=_frame_variants)
+                          frame_variants=_frame_variants,
+                          record_daophot_prior=_record_dao_prior)
         if m2_registration_summary is not None:
             # Saturated-star rows come from the satstar catalogs, which are not
             # per-frame catalogs and have no m2 entry: their positions are not
@@ -3214,6 +3352,15 @@ def _read_satstar_catalog_on_current_frame(filename, wcs_cache):
     # _dedup_satstar_catalog, which otherwise sees a filename-free vstack.
     tbl[_SATSTAR_EXPKEY_COL] = np.full(len(tbl), satstar_exposure_key(filename))
     tbl[_SATSTAR_ITER_COL] = np.full(len(tbl), satstar_iteration_token(filename))
+    return _refresh_satstar_sky_on_current_frame(tbl, filename, wcs_cache)
+
+
+def _refresh_satstar_sky_on_current_frame(tbl, filename, wcs_cache):
+    """``tbl``, read from the per-exposure satstar catalog ``filename`` (a
+    ``*_satstar_catalog.fits`` name, which locates the frame), with its sky
+    columns re-projected through the frame's CURRENT GWCS; see
+    :func:`_read_satstar_catalog_on_current_frame`.  ``wcs_cache`` maps a frame
+    path to its WCS and is filled here."""
     frame = frame_path_for_satstar_catalog(filename)
     if frame is None:
         refresh_satstar_skycoords(tbl, catalog_path=filename)
@@ -3892,6 +4039,100 @@ def _satstar_replace_radius(filtername=None, basepath=None):
     return min(cap, _satstar_replace_radius_fwhm() * fwhm) * u.arcsec
 
 
+def _second_pass_neighbour_window():
+    """``(lo, hi)`` of ``SATSTAR_SECOND_PASS_NEIGHBOUR_FRAC_MIN`` / ``_MAX``,
+    or None when the guard is off (the default).
+
+    A second-pass (mutual-nearest) pairing whose daophot row carries between
+    ``lo`` and ``hi`` of the satstar's flux is kept as two stars
+    (:func:`_second_pass_neighbour_veto`).  ``_MIN`` unset, blank or 0 turns
+    the guard off; ``_MAX`` defaults to 0.8.  A value that is not a finite
+    number, ``_MIN`` < 0 or ``_MAX`` <= ``_MIN`` raises ``ValueError``."""
+    raw_lo = os.environ.get('SATSTAR_SECOND_PASS_NEIGHBOUR_FRAC_MIN', '')
+    if not raw_lo.strip():
+        return None
+    raw_hi = os.environ.get('SATSTAR_SECOND_PASS_NEIGHBOUR_FRAC_MAX', '')
+    vals = []
+    for name, raw, default in (
+            ('SATSTAR_SECOND_PASS_NEIGHBOUR_FRAC_MIN', raw_lo, None),
+            ('SATSTAR_SECOND_PASS_NEIGHBOUR_FRAC_MAX', raw_hi, 0.8)):
+        if default is not None and not raw.strip():
+            vals.append(default)
+            continue
+        try:
+            val = float(raw)
+        except ValueError:
+            val = np.nan
+        if not np.isfinite(val):
+            raise ValueError(f"{name}={raw!r}: expected a finite number")
+        vals.append(val)
+    lo, hi = vals
+    if lo < 0 or hi <= lo:
+        raise ValueError(
+            f"SATSTAR_SECOND_PASS_NEIGHBOUR_FRAC_MIN={lo:g}, "
+            f"SATSTAR_SECOND_PASS_NEIGHBOUR_FRAC_MAX={hi:g}: expected "
+            f"0 <= MIN < MAX")
+    return (lo, hi) if lo > 0 else None
+
+
+def _second_pass_neighbour_veto(catflux, satflux, lo, hi):
+    """True where a second-pass satstar/daophot-row pairing is a neighbour.
+
+    A satstar whose own daophot row is clipped pairs with it at a flux far
+    below the satstar's (0.5-3.6 mag too faint).  A row at ``lo`` <=
+    catflux / satflux < ``hi`` is a star in its own right: in o105 F212N
+    (gc-treasury 10678) the 59 second-pass pairs in that window at 0.2-0.8
+    have the data light centroid at the flux-weighted blend of the satstar
+    and the row, 0.04-0.2 px from it, so the row is a real neighbour at
+    0.075-0.105" and the pairing erased it (leftover 100-3000 MJy/sr beside
+    the satstar).  Non-finite fluxes and a non-positive satstar flux are
+    never vetoed."""
+    catflux = np.asarray(catflux, dtype=float)
+    satflux = np.asarray(satflux, dtype=float)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        frac = catflux / satflux
+    return np.isfinite(frac) & (satflux > 0) & (frac >= lo) & (frac < hi)
+
+
+#: Second-pass single-exposure guard (``SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD``):
+#: the least ``nmatch`` of a daophot row that the guard protects.  The merged
+#: row does not record which exposures it averaged, so the satstar's own
+#: landing exposure may be one of them; with three exposures at least two are
+#: OTHER exposures whatever the landing exposure contributed.
+_SINGLE_EXPOSURE_GUARD_NMATCH_MIN = 3
+
+
+def _single_exposure_replace_guard():
+    """``SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD``: whether the mutual-nearest
+    second pass of ``replace_saturated`` keeps a daophot row measured in at
+    least ``_SINGLE_EXPOSURE_GUARD_NMATCH_MIN`` exposures from being
+    overwritten by a satstar fitted in one exposure only.
+
+    Unset, blank, ``0``, ``false``, ``no`` or ``off``: off (the default).
+    ``1``, ``true``, ``yes`` or ``on``: on.  Any other value raises
+    ``ValueError``.  Read at call time."""
+    raw = os.environ.get('SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD', '')
+    val = raw.strip().lower()
+    if val in ('', '0', 'false', 'no', 'off'):
+        return False
+    if val in ('1', 'true', 'yes', 'on'):
+        return True
+    raise ValueError(f"SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD={raw!r}: "
+                     f"expected 0/1 (or false/true, no/yes, off/on)")
+
+
+def _single_exposure_replace_veto(sat_nframes, cat_nmatch,
+                                  nmatch_min=_SINGLE_EXPOSURE_GUARD_NMATCH_MIN):
+    """Per second-pass pair: True where the satstar was fitted in exactly one
+    exposure (``n_frames_fit`` 1) and its daophot row was measured in at least
+    ``nmatch_min`` exposures (``nmatch``).  Masked or non-finite counts never
+    veto."""
+    sat = np.ma.filled(np.ma.asarray(sat_nframes).astype(float), np.nan)
+    nm = np.ma.filled(np.ma.asarray(cat_nmatch).astype(float), np.nan)
+    with np.errstate(invalid='ignore'):
+        return (sat == 1) & (nm >= nmatch_min)
+
+
 def _satstar_dedup_radius():
     """Consolidation dedup radius for per-frame satstar fits.  Default 0.15";
     override with env SATSTAR_DEDUP_ARCSEC.  A saturated star's per-frame fit
@@ -4147,7 +4388,7 @@ def apply_pooled_wingcal(satstar_cat, filtername,
 def load_rejected_satstar_catalog(filtername, target='brick',
                                   basepath='/blue/adamginsburg/adamginsburg/jwst/brick/',
                                   proposal_id=None, field=None, phase=None,
-                                  frame_variants=None):
+                                  frame_variants=None, refresh_sky=False):
     """Table of gate-REJECTED satstar candidates for this band.
 
     The satstar channel (Phase A2, *_satstar_rejected.fits) records candidates
@@ -4180,6 +4421,14 @@ def load_rejected_satstar_catalog(filtername, target='brick',
     ``frame_variants`` is the set :func:`load_satstar_catalog` takes; it
     chooses the accepted catalogs the rejected files follow.  Like the accepted
     channel, the primary-catalog branch above ignores it.
+
+    ``refresh_sky`` (default False, which serves ``skycoord_fit`` as stored)
+    re-projects each per-exposure file's ``skycoord_fit`` from its pixel
+    centroid through its frame's current GWCS, as the accepted channel does on
+    every read (:func:`_read_satstar_catalog_on_current_frame`, issue #193); a
+    stored position can predate a re-alignment of the frame by tens of mas.  The
+    primary-catalog branch is served as stored either way, as the accepted
+    channel serves that catalog.
     """
     # The accepted channel reads the NIRCam merged_i2d primary catalog when it
     # exists; the rejected candidates then come from that same product's
@@ -4248,6 +4497,7 @@ def load_rejected_satstar_catalog(filtername, target='brick',
         return None
     parts = []
     part_frames = []
+    wcs_cache = {}
     for f in files:
         try:
             tt = Table.read(f)
@@ -4255,9 +4505,11 @@ def load_rejected_satstar_catalog(filtername, target='brick',
             print(f"WARNING: unreadable rejected-satstar file {f}: {err}")
             continue
         if len(tt) and 'skycoord_fit' in tt.colnames:
+            _cat_path = f.replace('_satstar_rejected.fits', '_satstar_catalog.fits')
+            if refresh_sky:
+                tt = _refresh_satstar_sky_on_current_frame(tt, _cat_path, wcs_cache)
             parts.append(tt)
-            part_frames.append(frame_path_for_satstar_catalog(
-                f.replace('_satstar_rejected.fits', '_satstar_catalog.fits')))
+            part_frames.append(frame_path_for_satstar_catalog(_cat_path))
     if not parts:
         return None
     # Same per-frame pixel area as the accepted channel (load_satstar_catalog):
@@ -4934,20 +5186,45 @@ def flag_near_saturated(cat, filtername, radius=None, target='brick',
     satfinite = np.isfinite(satstar_coords.ra.deg) & np.isfinite(satstar_coords.dec.deg)
     catfinite = np.isfinite(cat_coords.ra.deg) & np.isfinite(cat_coords.dec.deg)
 
+    # SNOWBALL VETO (opt-in, SATSTAR_SNOWBALL_VETO_FRAC): a satstar row that
+    # replace_saturated vetoes is not a saturated star, so it flags no
+    # neighbour either.  The verdict is the one replace_saturated reaches on the
+    # same rows (satstar_snowball_veto.veto_mask).
+    _snow, _snow_summary = satstar_snowball_veto.veto_mask(
+        satstar_cat, filtername, basepath, target=target,
+        proposal_id=proposal_id, field=field, phase=phase,
+        frame_variants=frame_variants)
+    if _snow is not None:
+        _snow = _snow[satfinite]
     satstar_cat = satstar_cat[satfinite]
     satstar_coords = satstar_coords[satfinite]
 
-    valid_cat_inds = np.where(catfinite)[0]
-    if len(valid_cat_inds) > 0 and len(satstar_cat) > 0:
-        idx_cat_sub, idx_sat, sep, _ = satstar_coords.search_around_sky(cat_coords[catfinite], radius)
-        idx_cat = valid_cat_inds[idx_cat_sub]
-    else:
-        idx_cat = np.array([], dtype=int)
-
-    near_sat = np.zeros(len(cat), dtype='bool')
-    near_sat[idx_cat] = True
+    near_sat = _near_satstar_rows(cat_coords, catfinite, satstar_coords, radius)
+    if _snow is not None:
+        _kept = _near_satstar_rows(cat_coords, catfinite,
+                                   satstar_coords[~_snow], radius)
+        print(f"flag_near_saturated: snowball veto {filtername} "
+              f"({satstar_snowball_veto.ENV_FRAC}={_snow_summary['frac']:g}): "
+              f"left out {int(_snow.sum())} vetoed satstar row(s) of "
+              f"{len(_snow)}; {int((near_sat & ~_kept).sum())} of "
+              f"{int(near_sat.sum())} flagged catalog row(s) are no longer "
+              f"near_saturated_{filtername} (within {radius} of a vetoed row "
+              f"only)", flush=True)
+        near_sat = _kept
 
     cat.add_column(near_sat, name=f'near_saturated_{filtername}')
+
+
+def _near_satstar_rows(cat_coords, catfinite, satstar_coords, radius):
+    """Rows of ``cat_coords`` (finite where ``catfinite``) within ``radius`` of a
+    position of ``satstar_coords`` (all finite)."""
+    near_sat = np.zeros(len(cat_coords), dtype='bool')
+    valid_cat_inds = np.where(catfinite)[0]
+    if len(valid_cat_inds) > 0 and len(satstar_coords) > 0:
+        idx_cat_sub, _idx_sat, _sep, _ = satstar_coords.search_around_sky(
+            cat_coords[catfinite], radius)
+        near_sat[valid_cat_inds[idx_cat_sub]] = True
+    return near_sat
 
 
 
@@ -5091,7 +5368,7 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
                       fwhm_basepath=None,
                       basepath='/blue/adamginsburg/adamginsburg/jwst/brick/',
                       proposal_id=None, field=None, phase=None,
-                      frame_variants=None):
+                      frame_variants=None, record_daophot_prior=False):
     # ``basepath`` locates the satstar catalogs (the cutout's own, for cutout
     # runs).  ``fwhm_basepath`` is unused (the fwhm_table.ecsv read it located
     # was dead compute and has been removed); retained for signature
@@ -5101,6 +5378,9 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
     # that phase's satstar catalog, not the brightest of every phase on disk.
     # ``frame_variants`` is the frame variant(s) the merge reads: only satstar
     # catalogs fit on those frames are used (load_satstar_catalog, #1194).
+    # ``record_daophot_prior`` writes the ``satstar_dao_*`` columns: the flux,
+    # flux error and position each overwritten daophot row had.  The in-field
+    # dedup reads them to put a dropped row back (satstar_dao_restore).
     satstar_cat = load_satstar_catalog(filtername, target=target, basepath=basepath,
                                        proposal_id=proposal_id, field=field,
                                        phase=phase, frame_variants=frame_variants)
@@ -5241,6 +5521,9 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
     satstar_coords = satstar_coords[satfinite]
 
     valid_cat_inds = np.where(catfinite)[0]
+    # satstar indices paired by the mutual-nearest second pass (the
+    # single-exposure guard below acts on these pairs only)
+    _second_pass_sat = np.array([], dtype=int)
     if len(valid_cat_inds) > 0 and len(satstar_cat) > 0:
         idx_cat_sub, idx_sat, sep, _ = satstar_coords.search_around_sky(cat_coords[catfinite], radius)
         idx_cat = valid_cat_inds[idx_cat_sub]
@@ -5275,12 +5558,33 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
                 if mutual and valid_cat_inds[ci] not in _already:
                     _newc.append(valid_cat_inds[ci])
                     _news.append(si)
+            _nbw = _second_pass_neighbour_window()
+            _spcol = ('flux' if 'flux' in cat.colnames
+                      else ('flux_fit' if 'flux_fit' in cat.colnames else None))
+            if _newc and _nbw is not None and _spcol is not None:
+                # a daophot row at lo-hi of the satstar flux is a neighbour,
+                # not the satstar's clipped own row: keep it and let the
+                # satstar be appended as its own row
+                _nv = _second_pass_neighbour_veto(
+                    np.asarray(cat[_spcol], dtype=float)[np.array(_newc, dtype=int)],
+                    np.asarray(satstar_cat['flux_fit'], dtype=float)[np.array(_news, dtype=int)],
+                    *_nbw)
+                if _nv.any():
+                    print(f"replace_saturated: second-pass neighbour guard "
+                          f"kept {int(_nv.sum())} of {len(_newc)} daophot "
+                          f"row(s) at {_nbw[0]:g} <= flux / satstar flux < "
+                          f"{_nbw[1]:g} (a neighbouring star, not the "
+                          f"satstar's clipped row); the satstar is appended",
+                          flush=True)
+                    _newc = [c for c, v in zip(_newc, _nv) if not v]
+                    _news = [x for x, v in zip(_news, _nv) if not v]
             if _newc:
                 print(f"replace_saturated: mutual-nearest second pass matched "
                       f"{len(_newc)} satstar(s) at {radius} < sep < {_wide} "
                       f"(clipped-daophot rows recovered)", flush=True)
                 idx_cat = np.concatenate([idx_cat, np.array(_newc, dtype=int)])
                 idx_sat = np.concatenate([idx_sat, np.array(_news, dtype=int)])
+                _second_pass_sat = np.array(_news, dtype=int)
     else:
         idx_cat = np.array([], dtype=int)
         idx_sat = np.array([], dtype=int)
@@ -5306,6 +5610,57 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
             _lost_sat = idx_sat[~_keep1]
             idx_cat = idx_cat[_keep1]
             idx_sat = idx_sat[_keep1]
+
+    # SNOWBALL VETO (opt-in, SATSTAR_SNOWBALL_VETO_FRAC; satstar_snowball_veto):
+    # a single-exposure satstar row that the other exposures of the band do
+    # not see (a cosmic-ray snowball) overwrites nothing and is not appended,
+    # so the daophot row it was paired with keeps its own photometry and goes
+    # through the m7 vetting as a daophot row.  The pairing above ran with the
+    # vetoed rows present, so every other row pairs as without the switch.
+    # A restored daophot row passes the same test at its own position and flux:
+    # one that no exposure besides the landing exposure of its vetoed row shows
+    # (at >= FRAC x 0.1 x its daophot flux) is the snowball's own detection and
+    # is removed with the duplicates below.  A row that no other exposure covers
+    # is kept and listed.
+    _snow_sat = np.array([], dtype=int)
+    _snow_cat = np.array([], dtype=int)
+    _snow_drop = np.array([], dtype=int)
+    _snow, _snow_summary = satstar_snowball_veto.veto_mask(
+        satstar_cat, filtername, basepath, target=target,
+        proposal_id=proposal_id, field=field, phase=phase,
+        frame_variants=frame_variants)
+    if _snow is not None:
+        _paired = (_snow[idx_sat] if len(idx_sat)
+                   else np.zeros(0, dtype=bool))
+        _snow_cat = idx_cat[_paired]
+        _snow_cat_sat = idx_sat[_paired]
+        _snow_sat = np.nonzero(_snow)[0]
+        idx_cat = idx_cat[~_paired]
+        idx_sat = idx_sat[~_paired]
+        _rcol = ('flux' if 'flux' in cat.colnames
+                 else ('flux_fit' if 'flux_fit' in cat.colnames else None))
+        _rflux = (np.asarray(cat[_rcol], dtype=float)[_snow_cat]
+                  if _rcol is not None else np.full(len(_snow_cat), np.nan))
+        _rkey = (np.asarray(satstar_cat['satstar_expkey']).astype(str)[_snow_cat_sat]
+                 if 'satstar_expkey' in satstar_cat.colnames
+                 else np.full(len(_snow_cat), ''))
+        _rsky = cat_coords[_snow_cat]
+        _rv = satstar_snowball_veto.evaluate_restored(
+            _rsky.ra.deg, _rsky.dec.deg, _rflux, _rkey,
+            _snow_summary['exposures'], _snow_summary['frac'])
+        _snow_drop = _snow_cat[_rv.drop]
+        _unverified = _rv.tested & (_rv.n_other_cover == 0)
+        print(satstar_snowball_veto.format_summary(
+            filtername, _snow_summary, len(_snow_cat),
+            len(_snow_sat) - len(_snow_cat), n_dropped=len(_snow_drop),
+            n_unverified=int(_unverified.sum())), flush=True)
+        if _unverified.any():
+            print(f"replace_saturated: snowball veto {filtername}: restored "
+                  f"daophot row(s) kept with no other covering exposure "
+                  f"(ra, dec, flux): "
+                  + "; ".join(f"({_rsky[k].ra.deg:.6f}, {_rsky[k].dec.deg:.6f}, "
+                              f"{_rflux[k]:.4g})"
+                              for k in np.nonzero(_unverified)[0]), flush=True)
 
     # FAINT-REPLACEMENT GUARD (2026-07-10): a satstar flux must EXCEED the
     # daophot flux it overwrites.  A truly saturated core CLIPS the daophot
@@ -5336,10 +5691,54 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
             idx_cat = idx_cat[~_fainter]
             idx_sat = idx_sat[~_fainter]
 
+    # SINGLE-EXPOSURE GUARD (opt-in, SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD):
+    # a satstar fitted in one exposure only that the mutual-nearest second
+    # pass paired with a daophot row measured in >= 3 exposures is more likely
+    # a snowball or another one-exposure event beside a real star than that
+    # star's clipped row.  gc-treasury 10678 o045 F212N: a one-exposure
+    # satstar (flux_fit 11366, landing nrca1 exposure 1) paired at 0.066" with
+    # a star of daophot flux 1765 measured in three other exposures (nmatch
+    # 4), so the star's row took the satstar's flux and the render left the
+    # star unsubtracted.  With the switch on such a pair is not written: the
+    # row keeps its own photometry and the satstar is appended as its own
+    # row.  The guard runs after the faint-replacement guard and every other
+    # veto above, so it counts only pairs that would overwrite their row, and
+    # a faint-guarded satstar stays out of the add list.  Tight-radius pairs
+    # are not touched.
+    if _single_exposure_replace_guard():
+        _sp = np.isin(idx_sat, _second_pass_sat)
+        _snf = (satstar_cat['n_frames_fit']
+                if 'n_frames_fit' in satstar_cat.colnames else None)
+        _nmc = cat['nmatch'] if 'nmatch' in cat.colnames else None
+        if _snf is None or _nmc is None:
+            _lack = [n for n, c in (('satstar n_frames_fit', _snf),
+                                    ('catalog nmatch', _nmc)) if c is None]
+            print(f"replace_saturated: single-exposure guard "
+                  f"(SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD) is on but "
+                  f"{filtername} has no {' or '.join(_lack)} column; no "
+                  f"second-pass pair is guarded", flush=True)
+        else:
+            _sev = np.zeros(len(idx_sat), dtype=bool)
+            if _sp.any():
+                _sev[_sp] = _single_exposure_replace_veto(
+                    np.ma.asarray(_snf)[idx_sat[_sp]],
+                    np.ma.asarray(_nmc)[idx_cat[_sp]])
+            print(f"replace_saturated: single-exposure guard "
+                  f"(SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD) kept "
+                  f"{int(_sev.sum())} of {int(_sp.sum())} second-pass "
+                  f"daophot row(s) in {filtername} (satstar n_frames_fit 1, "
+                  f"row nmatch >= {_SINGLE_EXPOSURE_GUARD_NMATCH_MIN}); those "
+                  f"satstars are appended", flush=True)
+            idx_cat = idx_cat[~_sev]
+            idx_sat = idx_sat[~_sev]
+    # a snowball-vetoed satstar is left out of the add list like a
+    # faint-guarded one (its daophot row, if any, stays as it is)
+    _vetoed_sat = np.concatenate([_vetoed_sat, _snow_sat]).astype(int)
+
     # rows that lost their satstar to a nearer row whose replacement goes
     # ahead: duplicates of that row, removed after every index-based write
     _dup_rows = np.setdiff1d(_lost_cat[np.isin(_lost_sat, idx_sat)],
-                             np.concatenate([idx_cat, _vetoed_cat]))
+                             np.concatenate([idx_cat, _vetoed_cat, _snow_cat]))
 
     replaced_sat = np.zeros(len(cat), dtype='bool')
     replaced_sat[idx_cat] = True
@@ -5382,6 +5781,17 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
         if 'satstar_match_sep' not in cat.colnames:
             cat['satstar_match_sep'] = np.full(len(cat), np.nan)
         cat['satstar_match_sep'][idx_cat] = _presep
+
+    # The daophot row each overwrite below replaces, kept for the in-field
+    # dedup (SATSTAR_DAO_RESTORE_FRAC_MIN).  Must precede the writes.
+    if record_daophot_prior:
+        _dao_flux_col, _dao_err_col = satstar_dao_restore.flux_columns(cat)
+        if _dao_flux_col is not None:
+            _n_rec = satstar_dao_restore.record_prior(
+                cat, idx_cat, _dao_flux_col, _dao_err_col)
+            print(f"replace_saturated: recorded the daophot flux and position "
+                  f"of {_n_rec} overwritten row(s) in the satstar_dao_* columns",
+                  flush=True)
 
     # Unambiguous per-row record of the satstar ensemble, on EVERY substituted
     # row rather than only the appended ones.  A row that overwrote a daophot
@@ -5642,7 +6052,13 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
         print(f"replace_saturated: removed {len(_dup_rows)} row(s) within "
               f"{radius} of a satstar already written to a nearer row "
               f"({filtername})", flush=True)
-        cat.remove_rows(_dup_rows)
+    if len(_snow_drop):
+        print(f"replace_saturated: removed {len(_snow_drop)} restored daophot "
+              f"row(s) that no exposure besides the snowball's own shows "
+              f"(snowball veto, {filtername})", flush=True)
+    _drop_rows = np.union1d(_dup_rows, _snow_drop).astype(int)
+    if len(_drop_rows):
+        cat.remove_rows(_drop_rows)
 
 
 def main():

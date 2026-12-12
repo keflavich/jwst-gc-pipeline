@@ -1,0 +1,68 @@
+{
+ "A": 1.5833057324864621,
+ "B": 0.18562641261622126,
+ "scatter": 0.0574200951841103,
+ "n": 33361,
+ "rows": {
+  "S1.0_det100": {
+   "n": 129,
+   "masked": 78,
+   "leak_kept": 10,
+   "unmasked": 51,
+   "unmasked_cut": 0,
+   "hit_cut": 0,
+   "J_cut": 0
+  },
+  "S1.0_det50": {
+   "n": 742,
+   "masked": 294,
+   "leak_kept": 32,
+   "unmasked": 448,
+   "unmasked_cut": 3,
+   "hit_cut": 0,
+   "J_cut": 0
+  }
+ },
+ "combo_f0.0_det100": {
+  "kept": 61,
+  "leak": 10,
+  "unmasked_cut": 0,
+  "J_cut": 0,
+  "hit_cut": 0
+ },
+ "combo_f0.5_det100": {
+  "kept": 60,
+  "leak": 9,
+  "unmasked_cut": 0,
+  "J_cut": 0,
+  "hit_cut": 0
+ },
+ "combo_f0.7_det100": {
+  "kept": 55,
+  "leak": 6,
+  "unmasked_cut": 2,
+  "J_cut": 0,
+  "hit_cut": 0
+ },
+ "combo_f0.0_det50": {
+  "kept": 477,
+  "leak": 32,
+  "unmasked_cut": 3,
+  "J_cut": 0,
+  "hit_cut": 0
+ },
+ "combo_f0.5_det50": {
+  "kept": 462,
+  "leak": 22,
+  "unmasked_cut": 8,
+  "J_cut": 0,
+  "hit_cut": 0
+ },
+ "combo_f0.7_det50": {
+  "kept": 440,
+  "leak": 15,
+  "unmasked_cut": 23,
+  "J_cut": 0,
+  "hit_cut": 0
+ }
+}

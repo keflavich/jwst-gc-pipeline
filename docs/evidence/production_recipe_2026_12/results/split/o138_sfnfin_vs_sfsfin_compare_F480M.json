@@ -1,0 +1,139 @@
+{
+ "tags": [
+  "sfsfin",
+  "sfnfin",
+  "sfsnm",
+  "sfnnm"
+ ],
+ "match_px": 3.0,
+ "radius_arcsec": 0.093669,
+ "min": 100.0,
+ "counts": {
+  "sfsfin": {
+   "leftovers": {
+    "50": 6,
+    "100": 2,
+    "200": 0,
+    "500": 0,
+    "1000": 0
+   },
+   "craters": {
+    "50": 0,
+    "200": 0,
+    "500": 0
+   },
+   "classes_ge200": {
+    "NOT_IN_M7_CATALOG": 0,
+    "VETTED_BUT_UNSUBTRACTED": 0
+   }
+  },
+  "sfnfin": {
+   "leftovers": {
+    "50": 6,
+    "100": 2,
+    "200": 0,
+    "500": 0,
+    "1000": 0
+   },
+   "craters": {
+    "50": 0,
+    "200": 0,
+    "500": 0
+   },
+   "classes_ge200": {
+    "NOT_IN_M7_CATALOG": 0,
+    "VETTED_BUT_UNSUBTRACTED": 0
+   }
+  },
+  "sfsnm": {
+   "leftovers": {
+    "50": 46,
+    "100": 40,
+    "200": 36,
+    "500": 35,
+    "1000": 32
+   },
+   "craters": {
+    "50": 0,
+    "200": 0,
+    "500": 0
+   },
+   "classes_ge200": {
+    "NOT_IN_M7_CATALOG": 0,
+    "SATSTAR_NEAR": 36,
+    "VETTED_BUT_UNSUBTRACTED": 0
+   }
+  },
+  "sfnnm": {
+   "leftovers": {
+    "50": 46,
+    "100": 40,
+    "200": 36,
+    "500": 35,
+    "1000": 32
+   },
+   "craters": {
+    "50": 0,
+    "200": 0,
+    "500": 0
+   },
+   "classes_ge200": {
+    "NOT_IN_M7_CATALOG": 0,
+    "SATSTAR_NEAR": 36,
+    "VETTED_BUT_UNSUBTRACTED": 0
+   }
+  }
+ },
+ "pairs": {
+  "sfsfin:sfnfin": {
+   "n_a": 2,
+   "n_b": 2,
+   "cleared": 0,
+   "reduced": 0,
+   "unchanged": 2,
+   "worse": 0,
+   "new": 0,
+   "cleared_ge200": 0,
+   "n_a_ge200": 0,
+   "cleared_ge500": 0,
+   "n_a_ge500": 0,
+   "cleared_ge1000": 0,
+   "n_a_ge1000": 0,
+   "cleared_by_class": {},
+   "new_by_class": {},
+   "craters": {
+    "n_a": 0,
+    "n_b": 0,
+    "gone": 0,
+    "new": 0,
+    "gone_ge200": 0,
+    "new_ge200": 0
+   }
+  },
+  "sfsnm:sfnnm": {
+   "n_a": 40,
+   "n_b": 40,
+   "cleared": 0,
+   "reduced": 0,
+   "unchanged": 40,
+   "worse": 0,
+   "new": 0,
+   "cleared_ge200": 0,
+   "n_a_ge200": 36,
+   "cleared_ge500": 0,
+   "n_a_ge500": 35,
+   "cleared_ge1000": 0,
+   "n_a_ge1000": 32,
+   "cleared_by_class": {},
+   "new_by_class": {},
+   "craters": {
+    "n_a": 0,
+    "n_b": 0,
+    "gone": 0,
+    "new": 0,
+    "gone_ge200": 0,
+    "new_ge200": 0
+   }
+  }
+ }
+}
