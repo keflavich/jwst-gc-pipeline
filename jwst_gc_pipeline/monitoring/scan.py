@@ -31,6 +31,7 @@ import json
 import os
 import re
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 
 from .. import fields as _fields
 
@@ -476,6 +477,15 @@ _LISTING_CACHE = {}
 #: the result says so (``mtime_sampled``) rather than implying it stat'd them all.
 MTIME_SAMPLE = 48
 
+#: Threads used to ``stat`` one bucket's sample.  A first ``stat`` of a file on
+#: /orange (Lustre) costs 6-15 ms because the client has to ask the servers for
+#: size and mtime; concurrent calls overlap well (see the timing below).
+#: Measured 2026-12-12 on gc-treasury/F212N/pipeline (242,738 entries): 49 cold
+#: stats took 1.8 s serially and 0.12-0.14 s on 16-32 threads.  Serial stats were
+#: ~81% of the hourly refresh's wall time, which then hit its 50-min limit before
+#: writing monitor.html.  ``MONITOR_STAT_THREADS=1`` restores the serial loop.
+STAT_THREADS = max(1, int(os.environ.get('MONITOR_STAT_THREADS', '16')))
+
 
 def listing(dirpath):
     """``(realpath, [name, ...])`` for one directory; cached.  Empty if absent."""
@@ -513,15 +523,22 @@ def _sample_mtime(dirpath, names, sample=MTIME_SAMPLE):
         chosen = [names[int(i * step)] for i in range(sample)]
         chosen.append(names[-1])
         sampled = True
-    best = None
-    for name in chosen:
-        try:
-            mtime = os.stat(os.path.join(dirpath, name)).st_mtime
-        except OSError:
-            continue
-        if best is None or mtime > best:
-            best = mtime
-    return best, sampled
+    paths = [os.path.join(dirpath, name) for name in chosen]
+    if STAT_THREADS > 1 and len(paths) > 1:
+        with ThreadPoolExecutor(max_workers=min(STAT_THREADS, len(paths))) as pool:
+            mtimes = list(pool.map(_mtime_or_none, paths))
+    else:
+        mtimes = [_mtime_or_none(p) for p in paths]
+    mtimes = [m for m in mtimes if m is not None]
+    return (max(mtimes) if mtimes else None), sampled
+
+
+def _mtime_or_none(path):
+    """``st_mtime`` of ``path``, or ``None`` if it vanished or cannot be stat'd."""
+    try:
+        return os.stat(path).st_mtime
+    except OSError:
+        return None
 
 
 def count_matching(entries, predicate, proposal=None, obsid=None):
