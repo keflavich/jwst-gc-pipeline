@@ -5,7 +5,9 @@ This folder records the m7 cataloging recipe adopted on 2026-12-04 for the gc-tr
 (per-band footprint-mask K, snowball veto, SATURATED negative-pixel mask "Fix A"), plus the
 per-band fraction floor of the bright seed window with a 3 px satstar exclusion (#1413), plus the
 single-exposure guard of the `replace_saturated` second pass (guard A, #1414). On 2026-12-11
-the F212N companion keep floor was lowered from 50 to 40 (section 3.11).
+the F212N companion keep floor was lowered from 50 to 40 (section 3.11). On 2026-12-12 the
+same-frame split of the frame merge (#1456) was added, with a least number of 2 matched frames
+(section 3.12).
 
 Every switch is opt-in and lives in an open draft PR. This PR changes no code. It records:
 - the values;
@@ -105,6 +107,8 @@ Sources: `results/env/e8_opt_o105.txt` (first eight options),
 | `MERGE_PAIR_RESCUE_FLUX_MIN` | `500` | #1365 | catalog merge |
 | `MERGE_PARTIAL_BOX_FRAC_MIN` | `0.5` | #1395 | catalog merge |
 | `MERGE_PARTIAL_BOX_ZMAX` | `3` | #1395 | catalog merge |
+| `MERGE_SAME_FRAME_SPLIT` | `1` | #1456 (since 2026-12-12) | catalog merge |
+| `MERGE_SAME_FRAME_SPLIT_NMATCH_MIN` | `2` | #1456 (since 2026-12-12) | catalog merge |
 | `MERGEDCAT_FOOTPRINT_MASK_KFAC` | `F212N=4,F480M=3` | #1361 (one value), #1406 (band pairs) | footprint mask of the residual render |
 | `MERGEDCAT_FOOTPRINT_MASK_MARGIN_PX` | `2` | #1361 | footprint mask |
 | `MERGEDCAT_FOOTPRINT_MASK_RING_FLUX_MIN` | `1e6` | #1364 | footprint mask |
@@ -114,6 +118,12 @@ Sources: `results/env/e8_opt_o105.txt` (first eight options),
 | `MERGEDCAT_FOOTPRINT_MASK_EDGE_PX` | `8` | #1373 | footprint mask |
 | `MERGEDCAT_FOOTPRINT_MASK_RING2_FLUX_MIN` | `3e4` | #1375 | footprint mask |
 | `MERGEDCAT_FOOTPRINT_MASK_RING2_RADIUS_PX` | `8` | #1375 | footprint mask |
+
+The two `MERGE_SAME_FRAME_SPLIT` rows came after e9; the runs of sections 3.2 to 3.11 leave the
+rule off. The recipe file `jwst_gc_pipeline/recipes/gc_treasury_nircam_residual.yaml` also sets
+four switches that this table does not list: `MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED` and its
+`_FLUX_MIN` and `_RADIUS_ARCSEC` values (#1418), and `STATIC_HOT_PIXEL_MASK` (#1419).
+`SATURATED_PIXEL_HANDLING.md` describes them.
 
 Run environment of the same jobs (paths and run settings):
 - `CRDS_PATH=/orange/adamginsburg/jwst/crds` and `CRDS_READONLY_CACHE=1` (on main).
@@ -838,6 +848,60 @@ The largest gain in F212N vetted rows is 0.023 % of the tile's rows (o045).
   - With the floor at 40, no box is deeper on any tile, band or render.
   - Two F212N boxes are shallower in both renders: o045 (6392, 1854), minimum −73.1 → −29.5 MJy/sr, and o105 (1577, 1416), minimum −105.2 → −55.9.
 
+### 3.12 Same-frame split in the frame merge (five tiles)
+
+Source: `results/split/`. Decided 2026-12-12 (section 5).
+
+**The rule.** `combine_singleframe` builds the merged catalog frame by frame. A frame's row starts a new merged row only when it lies more than `min_offset` (0.1″) from every merged row so far. Each merged row then takes one row per frame, the mutual nearest one. When two rows of one frame lie within 0.1″ of the same merged row, the nearer row takes it and the other row is left out: the frame holds two stars there, and the merged catalog one.
+- With `MERGE_SAME_FRAME_SPLIT=1` (#1456), the other row starts its own merged row when it lies beyond the split-row radius from that merged row and its flux is positive.
+- With `MERGE_SAME_FRAME_SPLIT_NMATCH_MIN=2`, each merged row that the rule started is dropped again after the frame matching when fewer than 2 frames match it.
+- The split-row radius is the smaller of `min_offset` and a fraction of the band's FWHM. At F480M it equals `min_offset`, so the rule does not act there.
+
+**The runs.** Finalize-only replays on copies of the e10 products of the five tiles (e10 is described in section 3.11). The code is the #1456 head 800a8482, which is the integration branch at a3b66792 plus the two #1456 commits. `CRDS_CONTEXT` is `jwst_1628.pmap`, and the F212N companion keep floor is 50, as in e10. Three arms:
+- split, with no least number of matched frames (renders `sfsfin` masked, `sfsnm` unmasked; snapshots `results/env/split_opt_<tile>.txt`);
+- split with a least number of 2 (`sfnfin`, `sfnnm`; `split_n2_<tile>.txt`). Its snapshots differ from the first arm's in the `MERGE_SAME_FRAME_SPLIT_NMATCH_MIN=2` line, paths and submit times;
+- control, o045 only, rule off (`sfcfin`, `sfcnm`; `split_ctl_o045.txt`, which lacks the `MERGE_SAME_FRAME_SPLIT=1` line). It reproduces e10: equal leftover and crater counts in both bands and both renders (`o045_sfcfin_compare_<band>.txt`), and 0 regressions in the box scans.
+
+All 33 jobs ended COMPLETED 0:0 (`split_sacct_final.txt`).
+
+**Rows the rule starts** (`split_log_lines.txt`: the finalize log lines of the rule, summed over the merge passes). The rule starts 5332, 4268, 2174, 1779 and 2980 merged rows on o045, o105, o118, o130 and o138. With the least number of 2 it drops 2932, 2529, 1492, 1256 and 1751 of them again (55 % to 71 %).
+
+**Scores, F212N** (`<tile>_sfsfin_compare_F212N.txt`, `<tile>_sfnfin_compare_F212N.txt`; whole-star leftovers ≥100 MJy/sr, big craters ≥50 MJy/sr; e10 / split / split with 2 frames):
+
+| tile | masked leftovers | unmasked leftovers | big craters, masked | big craters, unmasked |
+|---|---|---|---|---|
+| o045 | 41 / 39 / 39 | 122 / 115 / 117 | 9 / 10 / 9 | 115 / 116 / 115 |
+| o105 | 30 / 28 / 28 | 94 / 90 / 91 | 10 / 10 / 10 | 86 / 85 / 85 |
+| o118 | 8 / 7 / 7 | 15 / 14 / 14 | 5 / 5 / 5 | 51 / 51 / 51 |
+| o130 | 1 / 1 / 1 | 12 / 12 / 12 | 5 / 5 / 5 | 23 / 23 / 23 |
+| o138 | 4 / 3 / 3 | 47 / 45 / 46 | 8 / 8 / 8 | 75 / 75 / 75 |
+| sum | 84 / 78 / 78 | 290 / 276 / 280 | 37 / 38 / 37 | 350 / 350 / 349 |
+
+With the least number of 2:
+- The compare files list 6 cleared leftovers in the masked render and 10 in the unmasked one. On every tile and render they list 0 reduced, 0 worse and 0 new leftovers, and 0 new big craters.
+- The 6 masked ones are o045 (9734, 2342) and (9343, 2972), o105 (9362, 1291) and (3593, 4008), o118 (3585, 4310) and o138 (6396, 3923). By class they are 4 `NOT_IN_M7_CATALOG`, 1 `SATSTAR_NEAR` and 1 `VETTED_BUT_UNSUBTRACTED`.
+- o045 (9734, 2342) is the star that the merge lost in one run and kept in another, depending on the flux ratio of `MERGE_PAIR_RESCUE_RATIO` (the `merge_same_frame_split` module docstring describes it). Its box maximum falls 249 → 13 MJy/sr in both renders (`o045_scan_sfn*_e10*_F212N.txt`).
+- o105 (9362, 1291) is site 1 of section 4, accepted as a merge-lost row; it is cleared (201 → below 100 MJy/sr).
+- The box scans (13 px; leftovers and craters ≥100 MJy/sr) find 0 regressions in all 20 tile, band and render combinations against e10 (`<tile>_scan_sfn*_e10*_<band>.txt`). The arm without the least number also has 0 in its 20 (`<tile>_scan_sfs*_e10*_<band>.txt`).
+
+**Dips** (`dip_<tile>_<render>_<band>.txt`; same rule as in section 3.11).
+- Without the least number, 3 boxes are deeper in the masked render: o045 (6367, 3020), minimum −8.3 → −84.9 MJy/sr, o045 (7476, 2169), −35.0 → −64.3, and o105 (7805, 2674), −28.7 → −54.1. The unmasked render has these three and o045 (10634, 522), −8.4 → −151.2, o045 (8405, 2445) and o138 (8701, 652), −202.2 → −273.4.
+- With the least number of 2, one box is deeper: o045 (8405, 2445), in the unmasked render only. Its maximum falls 3435 → 765 MJy/sr and its minimum goes −692 → −1222 MJy/sr.
+  - It is a saturated star. e10 has one row there, of flux 49053, matched in 6 frames. The split arm keeps that row, matched in 3 frames, and adds a row of flux 48744, matched in 5 frames and 0.069″ away. The new row lies 0.006″ from the e10 leftover peak at (8404, 2445) (`rows_o045_n2.txt`, `pairs_n2.txt`).
+  - Whether the two rows are one star counted twice or two stars was not established.
+- o105 (9391, 3359) is shallower in the unmasked render in both arms: minimum −1995 → −143 MJy/sr, maximum 2652 → 82. e10 has rows of flux 48900 and 35165 there, and the split adds a third row of flux 45078, 0.012″ from (9394, 3359) (`rows_o105_n2.txt`).
+
+**Catalog rows** (`pairs_n2.txt`, `pairs_opt.txt`: counts in the vetted F212N tables).
+- With the least number of 2, the tables gain 666, 485, 146, 126 and 348 rows on o045, o105, o118, o130 and o138, at most 0.11 % of a tile's rows. Without it they gain 1437, 1104, 428, 351 and 770.
+- Pairs of rows closer than 0.1″ whose fainter member has a flux of 1e4 or more go 48 → 51 on o045 and 54 → 55 on o105; the other three tiles are unchanged.
+- Two of the four new bright pairs have a flux ratio of 0.8 or more: the o045 (8405, 2445) and o105 (9391, 3359) sites above. The other two are on o045, where existing rows of flux 41350 and 44989 get new neighbours of 12622 and 11221. Neither the box scans nor the dip checks list a change at those two.
+
+**Against the arm without the least number** (`<tile>_sfnfin_vs_sfsfin_compare_<band>.txt`, `<tile>_scan_sfn*_sfs*_<band>.txt`). The masked leftover counts are equal on every tile. In the unmasked render, 4 leftovers that the first arm cleared come back at their e10 values: o045 (4032, 4589) and (11170, 2576), both 124 MJy/sr, o105 (8706, 4695), 102, and o138 (4583, 25), 285. The o045 masked crater that the first arm added is gone.
+
+**F480M.** On all five tiles, the leftover and crater counts of both arms equal e10 in both renders (`<tile>_sfnfin_compare_F480M.txt`).
+
+**Not run together with the floor 40.** These replays keep the F212N companion keep floor at 50, and the floor-40 runs of section 3.11 leave the rule off. The floor acts on the m7 seed list of the fan-out, and the rule acts in the finalize merge. No run has both; the next production run of the recipe is the first.
+
 ## 4. Known accepted sites
 
 | site | band, render | value (MJy/sr) | cause | status | source |
@@ -845,7 +909,7 @@ The largest gain in F212N vetted rows is 0.023 % of the tile's rows (o045).
 | o045 (788,2389) | F212N unmasked, crater | depth 163 in e8nm; 87 in opt2nm and ctl6fin | #1395: the merge leaves out an exposure-6 row that fitted 0.40 of its box, and the larger flux deepens an existing over-subtraction | accepted 2026-12-03; all 81 pixels of its box are NaN in the masked render | e2e8 excerpt |
 | o045 (2612,2415) | F212N unmasked, leftover | residual max 146 in e8nm; 7 in opt2nm and ctl6fin | #1394 adds an exposure-1 row next to a single-exposure satstar; the merge and `replace_saturated` then lose the real star | cleared by guard A (#1414): box max 139 → 8 in the e8g replay (section 3.9) and again in e9 under the whole recipe (section 3.10) | e2e8 excerpt, `results/e2e8g/`, `results/e2e9/` |
 | o118 (220,4407), site 10 | F212N, leftover | 3×3 max 427.5 (e8) → 268.9 (e9); 13×13 max 349.4 in e9 | two-component site with one fitted row. The new row's core is over-subtracted (−85, −90). A residual of 349 remains 2.2 px away at (218,4406), where residual/data ≈ 0.59. The leftover rule does not count it. | accepted 2026-12-04 as a known two-component site | `pr1413_o118_comment.md`, `results/e2e9/sites.md` |
-| o105 (9362,1291), site 1 | F212N masked, leftover | 201 | merge-lost row; it needs a merge split of two components 0.7 FWHM apart | accepted 2026-12-03 | diag12 excerpt (table, item 3) |
+| o105 (9362,1291), site 1 | F212N masked, leftover | 201 | merge-lost row; it needs a merge split of two components 0.7 FWHM apart | accepted 2026-12-03; cleared by the same-frame split in both split replays (section 3.12) | diag12 excerpt (table, item 3), `results/split/` |
 | o105 (5368,4587), site 6 | F212N masked, leftover | 345 | real unseeded star in one exposure, with one DO_NOT_USE pixel at the core; no F480M frame covers it | accepted 2026-12-03 | diag12 excerpt |
 | o118 (330,111), site 7 | F212N masked, leftover | 939 | real unseeded star in one exposure; the F480M row lies at 0.012″ | accepted 2026-12-03 | diag12 excerpt |
 | o105 (7030,3275) and (6529,3558), sites 2 and 3 | F212N masked, leftovers | 254, 245 | F212N-only elongated knots, likely line emission | counted apart by the KNOT flag (section 3.4) | diag12 excerpt (item 2) |
@@ -864,6 +928,11 @@ The two vetted rows that e9 loses are listed under "Known side effects" in secti
 
 Nothing is pending from the runs: e9 has run, and guard A has been part of the recipe since
 2026-12-04.
+
+Decided 2026-12-12:
+- **Same-frame split on, with a least number of 2 matched frames.** The recipe sets `MERGE_SAME_FRAME_SPLIT=1` and `MERGE_SAME_FRAME_SPLIT_NMATCH_MIN=2`. #1456 is merged into the integration branch; its code defaults stay off.
+  - The evidence weighed (section 3.12): on five tiles it clears 6 masked and 10 unmasked F212N leftovers ≥100 MJy/sr, among them o045 (9734, 2342) and site 1 of section 4. It adds no leftover or big crater and leaves F480M unchanged. One unmasked box is deeper, at the saturated star o045 (8405, 2445).
+  - The combination with the floor 40 has not been run; the user chose to release the five test tiles without a combined run.
 
 Decided 2026-12-11:
 - **F212N companion keep floor 40.** The recipe sets `--manual-m7-seed-own-band-companion-keep-snr=F212N=40,F480M=0`.
@@ -910,6 +979,13 @@ The merges and the six conflict resolutions stay with the maintainer.
   - dip checks: `dip_<tile>_<floor-40 render>_<band>.txt`;
   - `seed_meta_rows.txt` (seeds kept by the exemption and vetted row counts), `f40_sacct.txt` (the 40 f40 jobs).
 - `results/env/` also holds `e10_opt_<tile>.txt`, `f40_opt_<tile>.txt`, `xseed_opt_o105.txt`, `xseed_opt_o105_finalize.txt` and `xseedG_opt_o105.txt` (section 3.11).
+- `results/split/` (the same-frame split; section 3.12):
+  - per tile and band: `<tile>_sfsfin_compare_<band>.{txt,json}` (split against e10), `<tile>_sfnfin_compare_<band>.{txt,json}` (split with 2 frames against e10), `<tile>_sfnfin_vs_sfsfin_compare_<band>.{txt,json}` (the two arms), and `o045_sfcfin_compare_<band>.{txt,json}` (control against e10);
+  - box scans: `<tile>_scan_<render>_<reference render>_<band>.txt`;
+  - dip checks: `dip_<tile>_<render>_<band>.txt`;
+  - `split_log_lines.txt` (the rule's finalize log lines), `split_sacct_final.txt` (the 33 jobs);
+  - `pairs_n2.txt`, `pairs_opt.txt` (row counts and close pairs of the vetted F212N tables), `rows_o045_n2.txt`, `rows_o105_n2.txt` (the rows near the sites of section 3.12).
+- `results/env/` also holds `split_opt_<tile>.txt`, `split_n2_<tile>.txt` and `split_ctl_o045.txt` (section 3.12).
 - `results/pair7_o105/`: `deltas.json`, `sites.json`, `newrows.json`, `brick_purity.md`.
 - `results/pair8_o118/`:
   - `deltas.json`, `sites.json`, `newrows.json`, `support.json`;

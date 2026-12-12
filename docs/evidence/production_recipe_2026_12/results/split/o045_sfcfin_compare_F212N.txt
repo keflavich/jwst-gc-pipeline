@@ -1,0 +1,26 @@
+o045 F212N: matching radius 3 px of 0.031223 arcsec = 0.094 arcsec; leftovers >= 100 MJy/sr in the pair tables
+
+tag                      L>=50    L>=100   L>=200   L>=500   L>=1000    craters >=50   >=200  >=500 
+e10fin                        623       41        2        0        0                 9      0      0
+sfcfin                        623       41        2        0        0                 9      0      0
+e10nm                         780      122       39       21       14               115     51     12
+sfcnm                         780      122       39       21       14               115     51     12
+
+e10fin                   >=200 by class: NOT_IN_M7_CATALOG 0, SATSTAR_NEAR 2, VETTED_BUT_UNSUBTRACTED 0, VETTED_OUT 0
+sfcfin                   >=200 by class: NOT_IN_M7_CATALOG 0, SATSTAR_NEAR 2, VETTED_BUT_UNSUBTRACTED 0, VETTED_OUT 0
+e10nm                    >=200 by class: NOT_IN_M7_CATALOG 4, SATSTAR_NEAR 32, VETTED_BUT_UNSUBTRACTED 0, VETTED_OUT 3
+sfcnm                    >=200 by class: NOT_IN_M7_CATALOG 4, SATSTAR_NEAR 32, VETTED_BUT_UNSUBTRACTED 0, VETTED_OUT 3
+
+=== e10fin -> sfcfin: leftovers >= 100: 41 -> 41; cleared 0, reduced <0.5x 0, unchanged 41, worse >1.5x 0; new (no counterpart in e10fin) 0
+    cleared >= 200: 0 of 2; >= 500: 0 of 0; >= 1000: 0 of 0
+    cleared by class: 
+    new by class: 
+    big craters: 9 -> 9; gone 0 (>= 200: 0), new 0 (>= 200: 0)
+
+=== e10nm -> sfcnm: leftovers >= 100: 122 -> 122; cleared 0, reduced <0.5x 0, unchanged 122, worse >1.5x 0; new (no counterpart in e10nm) 0
+    cleared >= 200: 0 of 39; >= 500: 0 of 21; >= 1000: 0 of 14
+    cleared by class: 
+    new by class: 
+    big craters: 115 -> 115; gone 0 (>= 200: 0), new 0 (>= 200: 0)
+
+wrote <scratch>/ana11/results/o045_sfcfin_compare_F212N.json

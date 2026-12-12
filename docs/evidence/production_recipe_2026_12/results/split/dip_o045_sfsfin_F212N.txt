@@ -1,0 +1,3 @@
+o045 F212N e10fin->sfsfin dips >= 50.0: deeper 2, shallower 0
+  deeper    ( 6367, 3020) min     -8.3 ->    -84.9   max    89.8 ->    76.1
+  deeper    ( 7476, 2169) min    -35.0 ->    -64.3   max    69.4 ->    26.6

@@ -1,0 +1,26 @@
+o118 F480M: matching radius 3 px of 0.031223 arcsec = 0.094 arcsec; leftovers >= 100 MJy/sr in the pair tables
+
+tag                      L>=50    L>=100   L>=200   L>=500   L>=1000    craters >=50   >=200  >=500 
+e10fin                          3        0        0        0        0                 0      0      0
+sfsfin                          3        0        0        0        0                 0      0      0
+e10nm                          63       56       50       45       36                 5      4      3
+sfsnm                          63       56       50       45       36                 5      4      3
+
+e10fin                   >=200 by class: NOT_IN_M7_CATALOG 0
+sfsfin                   >=200 by class: NOT_IN_M7_CATALOG 0
+e10nm                    >=200 by class: NOT_IN_M7_CATALOG 4, SATSTAR_NEAR 46, VETTED_BUT_UNSUBTRACTED 0
+sfsnm                    >=200 by class: NOT_IN_M7_CATALOG 4, SATSTAR_NEAR 46, VETTED_BUT_UNSUBTRACTED 0
+
+=== e10fin -> sfsfin: leftovers >= 100: 0 -> 0; cleared 0, reduced <0.5x 0, unchanged 0, worse >1.5x 0; new (no counterpart in e10fin) 0
+    cleared >= 200: 0 of 0; >= 500: 0 of 0; >= 1000: 0 of 0
+    cleared by class: 
+    new by class: 
+    big craters: 0 -> 0; gone 0 (>= 200: 0), new 0 (>= 200: 0)
+
+=== e10nm -> sfsnm: leftovers >= 100: 56 -> 56; cleared 0, reduced <0.5x 0, unchanged 56, worse >1.5x 0; new (no counterpart in e10nm) 0
+    cleared >= 200: 0 of 50; >= 500: 0 of 45; >= 1000: 0 of 36
+    cleared by class: 
+    new by class: 
+    big craters: 5 -> 5; gone 0 (>= 200: 0), new 0 (>= 200: 0)
+
+wrote <scratch>/ana11/results/o118_sfsfin_compare_F480M.json

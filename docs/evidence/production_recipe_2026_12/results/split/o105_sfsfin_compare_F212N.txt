@@ -1,0 +1,34 @@
+o105 F212N: matching radius 3 px of 0.031223 arcsec = 0.094 arcsec; leftovers >= 100 MJy/sr in the pair tables
+
+tag                      L>=50    L>=100   L>=200   L>=500   L>=1000    craters >=50   >=200  >=500 
+e10fin                        453       30        4        0        0                10      0      0
+sfsfin                        437       28        3        0        0                10      0      0
+e10nm                         577       94       32       12        7                86     39     14
+sfsnm                         559       90       30       12        7                85     38     13
+
+e10fin                   >=200 by class: NOT_IN_M7_CATALOG 2, SATSTAR_NEAR 1, VETTED_BUT_UNSUBTRACTED 1, VETTED_OUT 0
+sfsfin                   >=200 by class: NOT_IN_M7_CATALOG 2, SATSTAR_NEAR 1, VETTED_BUT_UNSUBTRACTED 0, VETTED_OUT 0
+e10nm                    >=200 by class: NOT_IN_M7_CATALOG 5, SATSTAR_NEAR 23, VETTED_BUT_UNSUBTRACTED 2, VETTED_OUT 2
+sfsnm                    >=200 by class: NOT_IN_M7_CATALOG 5, SATSTAR_NEAR 23, VETTED_BUT_UNSUBTRACTED 1, VETTED_OUT 1
+
+=== e10fin -> sfsfin: leftovers >= 100: 30 -> 28; cleared 2, reduced <0.5x 0, unchanged 28, worse >1.5x 0; new (no counterpart in e10fin) 0
+    cleared >= 200: 1 of 4; >= 500: 0 of 0; >= 1000: 0 of 0
+    cleared by class: NOT_IN_M7_CATALOG 1, VETTED_BUT_UNSUBTRACTED 1
+    new by class: 
+    cleared  ( 9362, 1291) VETTED_BUT_UNSUBTRACTED      201 ->       0
+    cleared  ( 3593, 4008) NOT_IN_M7_CATALOG            160 ->       0
+    big craters: 10 -> 10; gone 0 (>= 200: 0), new 0 (>= 200: 0)
+
+=== e10nm -> sfsnm: leftovers >= 100: 94 -> 90; cleared 4, reduced <0.5x 1, unchanged 89, worse >1.5x 0; new (no counterpart in e10nm) 0
+    cleared >= 200: 1 of 32; >= 500: 0 of 12; >= 1000: 0 of 7
+    cleared by class: NOT_IN_M7_CATALOG 2, SATSTAR_NEAR 1, VETTED_BUT_UNSUBTRACTED 1
+    new by class: 
+    cleared  ( 9362, 1291) VETTED_BUT_UNSUBTRACTED      201 ->       0
+    cleared  ( 3593, 4008) NOT_IN_M7_CATALOG            160 ->       0
+    cleared  ( 3311, 4136) SATSTAR_NEAR                 118 ->       0
+    cleared  ( 8706, 4695) NOT_IN_M7_CATALOG            102 ->       0
+    reduced  (11349, 3805) VETTED_OUT                   342 ->     154
+    big craters: 86 -> 85; gone 1 (>= 200: 1), new 0 (>= 200: 0)
+    crater gone ( 9391, 3359) depth 2003 model_peak 4230 depth_over_model 0.474 nearest vetted row 0.031"
+
+wrote <scratch>/ana11/results/o105_sfsfin_compare_F212N.json
