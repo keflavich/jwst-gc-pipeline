@@ -1,0 +1,15 @@
+# o045 F212N: box 13, leftover threshold 100.0, crater threshold 100.0; mosaic (4737, 11440); source f40fin, references ['e10fin']
+## features of f40fin (n_left 29, n_crater 0) against the e10fin extremum in the same box (regressions)
+  leftover: 29 features; e10fin below the threshold and >1.5x lower (regressions): 0; e10fin >1.5x lower but above the threshold: 0; within 1.5x: 29; e10fin >1.5x higher: 0
+## features of e10fin (n_left 41, n_crater 0) against the f40fin extremum in the same box (improvements)
+  leftover: 41 features; f40fin below the threshold and >1.5x lower (improvements): 10; f40fin >1.5x lower but above the threshold: 0; within 1.5x: 31; f40fin >1.5x higher: 0
+      ( 1437, 3326) e10fin     135  f40fin      57  cls=NOT_IN_M7_CATALOG d_sat=1.051
+      ( 2880, 1813) e10fin     121  f40fin      46  cls=SATSTAR_NEAR d_sat=0.628
+      (10229, 2498) e10fin     120  f40fin      54  cls=SATSTAR_NEAR d_sat=0.484
+      (  630, 1082) e10fin     119  f40fin      30  cls=SATSTAR_NEAR d_sat=0.443
+      (10139, 2573) e10fin     118  f40fin      61  cls=NOT_IN_M7_CATALOG d_sat=1.076
+      ( 7838, 2350) e10fin     113  f40fin      27  cls=NOT_IN_M7_CATALOG d_sat=1.025
+      ( 8921, 3749) e10fin     107  f40fin      32  cls=SATSTAR_NEAR d_sat=0.569
+      ( 2281, 1857) e10fin     104  f40fin      20  cls=NOT_IN_M7_CATALOG d_sat=1.599
+      ( 5072, 1039) e10fin     102  f40fin      66  cls=SATSTAR_NEAR d_sat=0.760
+      ( 9045, 2449) e10fin     101  f40fin      44  cls=SATSTAR_NEAR d_sat=0.691

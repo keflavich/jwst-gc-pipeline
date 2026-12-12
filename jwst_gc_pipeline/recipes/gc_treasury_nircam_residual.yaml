@@ -55,7 +55,9 @@ options:
   - --residual-bg-median-size=0
   - --residual-bg-satstar-mask-fwhm=3.75
   - --manual-seed-round-loose-max=-1
-  - --manual-m7-seed-own-band-companion-keep-snr=F212N=50,F480M=0
+  # F212N floor 40 since 2026-12-11 (was 50); five-tile test in
+  # docs/evidence/production_recipe_2026_12, section 3.11.
+  - --manual-m7-seed-own-band-companion-keep-snr=F212N=40,F480M=0
   - --manual-m7-seed-own-band-companion-keep-fwhm=1.5
   - --manual-seed-round-bright-max=1.5
   - --manual-seed-round-bright-snr-min=F212N=30,F480M=100

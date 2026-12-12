@@ -4,7 +4,8 @@ This folder records the m7 cataloging recipe adopted on 2026-12-04 for the gc-tr
 10678 tiles in F212N and F480M. It is the e2e7 recipe, plus the switches of the e2e8 run
 (per-band footprint-mask K, snowball veto, SATURATED negative-pixel mask "Fix A"), plus the
 per-band fraction floor of the bright seed window with a 3 px satstar exclusion (#1413), plus the
-single-exposure guard of the `replace_saturated` second pass (guard A, #1414).
+single-exposure guard of the `replace_saturated` second pass (guard A, #1414). On 2026-12-11
+the F212N companion keep floor was lowered from 50 to 40 (section 3.11).
 
 Every switch is opt-in and lives in an open draft PR. This PR changes no code. It records:
 - the values;
@@ -54,7 +55,7 @@ environment route.
 | `--residual-bg-median-size` | `0` | | yes |
 | `--residual-bg-satstar-mask-fwhm` | `3.75` | | yes |
 | `--manual-seed-round-loose-max` | `-1` | | yes |
-| `--manual-m7-seed-own-band-companion-keep-snr` | `F212N=50,F480M=0` | #1377 | no |
+| `--manual-m7-seed-own-band-companion-keep-snr` | `F212N=40,F480M=0` | #1377 | no |
 | `--manual-m7-seed-own-band-companion-keep-fwhm` | `1.5` | #1377 | no |
 | `--manual-seed-round-bright-max` | `1.5` | #1376 | no |
 | `--manual-seed-round-bright-snr-min` | `F212N=30,F480M=100` | #1376 | no |
@@ -62,7 +63,8 @@ environment route.
 | `--manual-seed-round-bright-satstar-excl-px` | `3` | #1413 | no |
 
 Notes:
-- The keep radius `1.5` is also the default at the head of #1377 (commit 39cfac28).
+- The F212N companion keep floor is 40 since 2026-12-11 (section 3.11). The runs of sections 3.2 to 3.10 used 50.
+- The keep radius `1.5` is also the default at the head of #1377 (commit 39cfac28). The integration branch `residual-recipe-integration` carries that commit since 2026-12-11.
   - The trees that ran e2e7 and e2e8 carry the older default, 1.75.
   - The recipe passes 1.5 explicitly, so both give the same value.
 - The code defaults of the two #1413 options stay at 0.9 and 0 (off).
@@ -326,7 +328,7 @@ Counts that are explained:
 | PR | lines absent / added | reason |
 |---|---|---|
 | #1408 | 63 / 126 | The tested Fix A commit is ba0e5f41, an earlier version. Its environment helper is `_env_threshold`, where the PR head has `_nsigma_from_env`, and its docstrings differ. |
-| #1377 | 6 / 233 | Commit 39cfac28 of the PR head changes the default keep radius from 1.75 to 1.5 and its help text. The recipe passes 1.5. |
+| #1377 | 6 / 233 | Commit 39cfac28 of the PR head changes the default keep radius from 1.75 to 1.5 and its help text. The recipe passes 1.5. The integration branch carries 39cfac28 since 2026-12-11. |
 | #1376 | 8 / 438 | All 8 are lines that #1413's own diff removes or rewrites (band-pair parsing of the fraction floor). |
 | #1366, #1394 | 1 / 371, 1 / 104 | One function signature, where the tree joins both new parameters on one line. |
 | #1368 | 8 / 42 | The environment parsing that #1369's `_fraction` helper replaces. |
@@ -359,6 +361,11 @@ The same script against the reference branch 77160018 (`results/merge/pr_lines_i
 - the same count for every PR above;
 - for #1414, 0 of its 76 added code lines absent.
 
+The same script against the integration branch at 676e6e0a, the commit that adds 39cfac28 (`results/merge/pr_lines_in_integration_branch.txt`), gives the counts of the reference branch with three changes:
+- #1377: 0 of 233 absent.
+- #1376: 10 of 438. The 2 more are the two lines of the `seed_round_bright` concatenation, which the #1420 cross-band seed rewrites.
+- #1370: 32 of 199, one fewer.
+
 ## 3. Results
 
 ### 3.1 How the counts are made
@@ -375,6 +382,9 @@ Renders:
 - `opt2nm`, `opt2fin`: o045 opt run 2 of the same stack, an older recipe.
 - `e8gnm`, `e8gfin`: the guard A replay (section 3.9).
 - `e9nm`, `e9fin`: e9, the whole recipe, unmasked and masked (section 3.10).
+- `e10nm`, `e10fin`: the five-tile run of the integration branch at c5f14dbb, F212N keep floor 50 (section 3.11).
+- `f40nm`, `f40fin`: the same run with the floor at 40 (section 3.11).
+- `xsnm`, `xsfin` and `xfnm`, `xffin`: the o105 floor pair, 50 and 40 (section 3.11).
 
 "masked %" is the share of the finite data pixels that are NaN in the masked render. A
 feature inside a masked region has no counterpart in the masked render.
@@ -782,6 +792,52 @@ each one.
   - The o045 finalize ran later on the same node (11:20–13:37) and took its e8 time. Node or file-system load is one possible cause; this is an inference, and the cause was not traced.
 - The CRDS cache was unchanged on all five tiles (`opt_<tile>_crds_diff.txt`).
 
+### 3.11 F212N companion keep floor 40 (five tiles)
+
+Source: `results/f40/`. Decided 2026-12-11 (section 5).
+
+**The setting.** `--manual-m7-seed-own-band-companion-keep-snr` (#1377) adds back to the m7 own-band seed a source that the companion cut removes, when its m6 flux / flux_err reaches the floor and every source more than 10× brighter within the cut radius is unsaturated and at least the keep radius away. The recipe value goes from `F212N=50,F480M=0` to `F212N=40,F480M=0`. The keep radius stays 1.5 FWHM, and F480M stays off.
+
+**The runs.** The two runs of each pair differ in this one value. For o045, o118, o130 and o138, the environment snapshots in `results/env/` differ in the `EXTRA_ARGS` line, where only the floor changes, and in paths and submit times.
+- o045, o118, o130 and o138: e10 is the five-tile run of the integration branch at c5f14dbb, with the floor at 50 (`e10_opt_<tile>.txt`). f40 repeats it with the floor at 40 (`f40_opt_<tile>.txt`): fan-out, finalize and renders, with `CRDS_CONTEXT=jwst_1628.pmap`. All 40 f40 jobs ended COMPLETED 0:0 (`f40_sacct.txt`).
+- o105: xseed (floor 50) and xseedG (floor 40) ran on `recipe-2026-12-reference` @ 77160018 plus the #1420 commit ff99b078. Snapshots: `xseed_opt_o105.txt` for the xseed fan-out, `xseed_opt_o105_finalize.txt` for its finalize, and `xseedG_opt_o105.txt`. The xseed fan-out snapshot has no `CRDS_CONTEXT` line; the xseed finalize and the xseedG run set `jwst_1628.pmap`.
+
+**Seeds and rows** (`seed_meta_rows.txt`: the `NCOMPKEP` header keyword of the F212N cross-band seed table, and the row counts of the vetted tables):
+
+| tile | seeds kept by the exemption, 50 → 40 | F212N vetted rows | F480M vetted rows |
+|---|---|---|---|
+| o045 | 59 → 203 | 584510 → 584647 (+137) | 145443, unchanged |
+| o105 | 51 → 159 | 523608 → 523704 (+96) | 146356, unchanged |
+| o118 | 5 → 20 | 298594 → 298605 (+11) | 140282, unchanged |
+| o130 | 4 → 21 | 252611 → 252626 (+15) | 140065, unchanged |
+| o138 | 20 → 49 | 475060 → 475086 (+26) | 160082, unchanged |
+
+The largest gain in F212N vetted rows is 0.023 % of the tile's rows (o045).
+
+**Scores, F212N** (`<tile>_compare_F212N.txt`; whole-star leftovers ≥100 MJy/sr, big craters ≥50 MJy/sr; floor 50 → 40):
+
+| tile | masked leftovers | unmasked leftovers | big craters, masked / unmasked |
+|---|---|---|---|
+| o045 | 41 → 29 | 122 → 108 | 9 / 115, unchanged |
+| o105 | 30 → 21 | 94 → 83 | 10 / 86, unchanged |
+| o118 | 8 → 7 | 15 → 14 | 5 / 51, unchanged |
+| o130 | 1 → 0 | 12 → 11 | 5 / 23, unchanged |
+| o138 | 4 → 2 | 47 → 45 | 8 / 75, unchanged |
+| sum | 84 → 59 | 290 → 261 | 37 / 350, unchanged |
+
+- The compare files list 25 cleared leftovers in the masked render and 29 in the unmasked one. On every tile they list 0 reduced, 0 worse and 0 new leftovers, and 0 new big craters.
+- Leftovers ≥200 MJy/sr are unchanged on every tile: 6 masked and 114 unmasked over the five tiles.
+- By class, the cleared leftovers are 13 `NOT_IN_M7_CATALOG` and 12 `SATSTAR_NEAR` in the masked render, and 13 and 16 in the unmasked one.
+- The improved features that the box scans list peak at 101 to 135 MJy/sr with the floor at 50 and at 14 to 66 MJy/sr with the floor at 40.
+
+**F480M.** The floor does not act in F480M (`F480M=0`). On all five tiles, the leftover and crater counts of the two runs are equal in both renders, and the vetted tables have the same number of rows.
+
+**Box scans and dips.**
+- The box scans (13 px; leftovers and craters ≥100 MJy/sr) find 0 regressions in all 20 tile, band and render combinations (`<tile>_scan_<floor-40 render>_<floor-50 render>_<band>.txt`).
+- The dip check (`dip_<tile>_<floor-40 render>_<band>.txt`) takes every listed dip of depth ≥50 MJy/sr in either render and compares the minimum of the 13 px box around it. A box counts as deeper when its minimum falls by more than 25 MJy/sr and reaches −50 MJy/sr or below.
+  - With the floor at 40, no box is deeper on any tile, band or render.
+  - Two F212N boxes are shallower in both renders: o045 (6392, 1854), minimum −73.1 → −29.5 MJy/sr, and o105 (1577, 1416), minimum −105.2 → −55.9.
+
 ## 4. Known accepted sites
 
 | site | band, render | value (MJy/sr) | cause | status | source |
@@ -808,6 +864,10 @@ The two vetted rows that e9 loses are listed under "Known side effects" in secti
 
 Nothing is pending from the runs: e9 has run, and guard A has been part of the recipe since
 2026-12-04.
+
+Decided 2026-12-11:
+- **F212N companion keep floor 40.** The recipe sets `--manual-m7-seed-own-band-companion-keep-snr=F212N=40,F480M=0`.
+  - The evidence weighed (section 3.11): on five tiles the lower floor clears 25 masked and 29 unmasked F212N leftovers ≥100 MJy/sr. It adds no leftover, big crater or deeper dip, and leaves F480M unchanged.
 
 Decided 2026-12-04:
 - **Code default of guard A: opt-in.** `SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD` stays off by default
@@ -844,6 +904,12 @@ The merges and the six conflict resolutions stay with the maintainer.
   - per tile: `<tile>_guard_log.txt` (the `replace_saturated` lines of the finalize log), `opt_<tile>_crds_diff.txt`;
   - `fanout_switch_lines.txt` (the floor and exclusion lines of the fan-out logs), `masked_fraction_lines.txt`;
   - `e9_sacct_final.txt` (all 50 jobs).
+- `results/f40/` (the F212N keep floor 40; section 3.11):
+  - per tile and band: `<tile>_compare_<band>.{txt,json}` (scores of the floor-50 and floor-40 renders);
+  - box scans: `<tile>_scan_<floor-40 render>_<floor-50 render>_<band>.txt`;
+  - dip checks: `dip_<tile>_<floor-40 render>_<band>.txt`;
+  - `seed_meta_rows.txt` (seeds kept by the exemption and vetted row counts), `f40_sacct.txt` (the 40 f40 jobs).
+- `results/env/` also holds `e10_opt_<tile>.txt`, `f40_opt_<tile>.txt`, `xseed_opt_o105.txt`, `xseed_opt_o105_finalize.txt` and `xseedG_opt_o105.txt` (section 3.11).
 - `results/pair7_o105/`: `deltas.json`, `sites.json`, `newrows.json`, `brick_purity.md`.
 - `results/pair8_o118/`:
   - `deltas.json`, `sites.json`, `newrows.json`, `support.json`;
@@ -857,7 +923,7 @@ The merges and the six conflict resolutions stay with the maintainer.
   - `pr_bases.tsv`, `scan_prs.txt`, `conflict_file_overlap.txt`, `conflict_file_overlap_1414.txt`;
   - `trial_merge_with_1414_on_72337839.txt` (order A), `trial_merge_with_1414_last_on_72337839.txt`, `trial_merge_1414_alone_on_72337839.txt`;
   - `trial_merge_on_72337839.txt`, `trial_merge_on_803d0794.txt`, `…_orderB.txt`, `…_orderC.txt` (without #1414);
-  - `pr_lines_in_recipe_tree.txt` (against 2c76082c), `pr_lines_in_reference_branch.txt` (against 77160018).
+  - `pr_lines_in_recipe_tree.txt` (against 2c76082c), `pr_lines_in_reference_branch.txt` (against 77160018), `pr_lines_in_integration_branch.txt` (against 676e6e0a).
   - `pr_lines_removed_later.txt`: for each nonzero count, which later order-A PR removes each absent line.
 - `results/runtime_sacct.txt`.
 - `scripts/`:

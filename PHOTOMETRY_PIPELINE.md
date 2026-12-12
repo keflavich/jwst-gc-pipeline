@@ -872,8 +872,9 @@ Note on the three `--manual-ext-prop-floor-*` guard switches (issue #1025):
   least 200 MJy/sr in the control m7 residual (`docs/evidence/m7_companion_keep`).
   The default separation was 1.75 FWHM when these rows were counted, and 1.5 FWHM
   returns more rows (same directory).  A source's S/N depends on the band,
-  so the option takes a value per band and the documented recipe is
-  `F212N=50,F480M=0`.  With the plain 50 for every band, at 1.75 FWHM, the F480M band seeds of the
+  so the option takes a value per band.  The documented recipe was
+  `F212N=50,F480M=0` and is `F212N=40,F480M=0` since 2026-12-11
+  (`docs/evidence/production_recipe_2026_12`, section 3.11).  With the plain 50 for every band, at 1.75 FWHM, the F480M band seeds of the
   five tiles of 10678 gain 2406 (o045), 2200 (o105), 871 (o118), 528 (o130) and 568
   (o138) rows where the F212N seeds of o045 gain 53, and 3 of those 6573 rows lie
   within 0.072″ of a whole-star leftover of at least 100 MJy/sr of the production

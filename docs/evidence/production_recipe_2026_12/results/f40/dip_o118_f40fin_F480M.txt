@@ -1,0 +1,1 @@
+o118 F480M e10fin->f40fin dips >= 50.0: deeper 0, shallower 0
