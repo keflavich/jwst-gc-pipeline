@@ -477,14 +477,33 @@ _LISTING_CACHE = {}
 #: the result says so (``mtime_sampled``) rather than implying it stat'd them all.
 MTIME_SAMPLE = 48
 
+#: Default for :data:`STAT_THREADS`.
+DEFAULT_STAT_THREADS = 16
+
+
+def _stat_threads(value):
+    """Pool size from a ``MONITOR_STAT_THREADS`` value; default if unset or not an int.
+
+    A malformed value must not stop the monitor at import time, so it falls back
+    to :data:`DEFAULT_STAT_THREADS`; values below 1 mean the serial loop.
+    """
+    if value is None or not str(value).strip():
+        return DEFAULT_STAT_THREADS
+    try:
+        return max(1, int(str(value).strip()))
+    except ValueError:
+        return DEFAULT_STAT_THREADS
+
+
 #: Threads used to ``stat`` one bucket's sample.  A first ``stat`` of a file on
-#: /orange (Lustre) costs 6-15 ms because the client has to ask the servers for
-#: size and mtime; concurrent calls overlap well (see the timing below).
-#: Measured 2026-12-12 on gc-treasury/F212N/pipeline (242,738 entries): 49 cold
-#: stats took 1.8 s serially and 0.12-0.14 s on 16-32 threads.  Serial stats were
-#: ~81% of the hourly refresh's wall time, which then hit its 50-min limit before
-#: writing monitor.html.  ``MONITOR_STAT_THREADS=1`` restores the serial loop.
-STAT_THREADS = max(1, int(os.environ.get('MONITOR_STAT_THREADS', '16')))
+#: /orange (Lustre) costs several to tens of ms because the client has to ask the
+#: servers for size and mtime; concurrent calls overlap well.  Measured
+#: 2026-12-12 on gc-treasury/F212N/pipeline (242,738 entries): 49 cold stats took
+#: 1.8 s serially (~37 ms each) and 0.12-0.14 s on 16-32 threads; single-file
+#: probes there gave 6-15 ms.  Serial stats were ~81% of the hourly refresh's wall
+#: time, which then hit its 50-min limit before writing monitor.html.
+#: ``MONITOR_STAT_THREADS=1`` restores the serial loop.
+STAT_THREADS = _stat_threads(os.environ.get('MONITOR_STAT_THREADS'))
 
 
 def listing(dirpath):

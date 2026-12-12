@@ -67,3 +67,55 @@ def test_sampled_bucket_same_answer_both_paths(tmp_path, monkeypatch):
 def test_empty_bucket(monkeypatch):
     monkeypatch.setattr(scan, 'STAT_THREADS', 16)
     assert scan._sample_mtime('/nonexistent', []) == (None, False)
+
+
+class _SpyPool:
+    """Stands in for ThreadPoolExecutor and records that it was used."""
+    created = []
+
+    def __init__(self, max_workers):
+        self.max_workers = max_workers
+        _SpyPool.created.append(max_workers)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def map(self, fn, items):
+        return map(fn, items)
+
+
+@pytest.mark.parametrize('threads, expect_pool', [(16, [10]), (4, [4]), (1, [])])
+def test_pool_used_only_when_threads_above_one(tmp_path, monkeypatch,
+                                               threads, expect_pool):
+    # Pins the speed-up itself: >1 thread must go through the pool (capped at the
+    # number of files), and 1 must stay serial.
+    _SpyPool.created = []
+    monkeypatch.setattr(scan, 'ThreadPoolExecutor', _SpyPool)
+    monkeypatch.setattr(scan, 'STAT_THREADS', threads)
+    names = _make(tmp_path, 10, newest_index=2)
+    assert scan._sample_mtime(str(tmp_path), names) == (1_010_000, False)
+    assert _SpyPool.created == expect_pool
+
+
+@pytest.mark.parametrize('value, expected', [
+    (None, scan.DEFAULT_STAT_THREADS),
+    ('', scan.DEFAULT_STAT_THREADS),
+    ('  ', scan.DEFAULT_STAT_THREADS),
+    ('8', 8),
+    (' 32 ', 32),
+    ('1', 1),
+    ('0', 1),
+    ('-3', 1),
+    ('sixteen', scan.DEFAULT_STAT_THREADS),
+    ('4.5', scan.DEFAULT_STAT_THREADS),
+])
+def test_stat_threads_env_parsing(value, expected):
+    assert scan._stat_threads(value) == expected
+
+
+def test_default_is_threaded():
+    # The cron sets no MONITOR_STAT_THREADS; the default must use the pool.
+    assert scan.DEFAULT_STAT_THREADS > 1
