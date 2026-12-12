@@ -502,7 +502,8 @@ def _stat_threads(value):
 #: 1.8 s serially (~37 ms each) and 0.12-0.14 s on 16-32 threads; single-file
 #: probes there gave 6-15 ms.  Serial stats were ~81% of the hourly refresh's wall
 #: time, which then hit its 50-min limit before writing monitor.html.
-#: ``MONITOR_STAT_THREADS=1`` restores the serial loop.
+#: ``MONITOR_STAT_THREADS=1`` restores the serial loop.  Used by
+#: :func:`_sample_mtime` and by :func:`cutout_summary` (via :func:`_stat_all`).
 STAT_THREADS = _stat_threads(os.environ.get('MONITOR_STAT_THREADS'))
 
 
@@ -543,19 +544,34 @@ def _sample_mtime(dirpath, names, sample=MTIME_SAMPLE):
         chosen.append(names[-1])
         sampled = True
     paths = [os.path.join(dirpath, name) for name in chosen]
+    mtimes = [m for m in _stat_all(_mtime_or_none, paths) if m is not None]
+    return (max(mtimes) if mtimes else None), sampled
+
+
+def _stat_all(fn, paths):
+    """``[fn(p) for p in paths]``, in order, on a thread pool when it helps.
+
+    ``fn`` is one of the ``*_or_none`` helpers below, so it never raises for a
+    file that vanished.  See :data:`STAT_THREADS` for why this is threaded.
+    """
     if STAT_THREADS > 1 and len(paths) > 1:
         with ThreadPoolExecutor(max_workers=min(STAT_THREADS, len(paths))) as pool:
-            mtimes = list(pool.map(_mtime_or_none, paths))
-    else:
-        mtimes = [_mtime_or_none(p) for p in paths]
-    mtimes = [m for m in mtimes if m is not None]
-    return (max(mtimes) if mtimes else None), sampled
+            return list(pool.map(fn, paths))
+    return [fn(p) for p in paths]
 
 
 def _mtime_or_none(path):
     """``st_mtime`` of ``path``, or ``None`` if it vanished or cannot be stat'd."""
     try:
         return os.stat(path).st_mtime
+    except OSError:
+        return None
+
+
+def _stat_or_none(path):
+    """``os.stat(path)``, or ``None`` if it vanished or cannot be stat'd."""
+    try:
+        return os.stat(path)
     except OSError:
         return None
 
@@ -1105,11 +1121,14 @@ def cutout_summary(target, label):
     # signatures only show up here: a product left at ZERO bytes, and an orphan
     # `tmp*` file -- the atomic-write temp that was never renamed because the
     # write died.  Both look like a completed run to a count-based ladder.
+    # Each tree is small, but there are many: on 2026-12-12, 2,624 labels and
+    # 123,407 frames + catalogs.  Stat'd one at a time (37-50 ms each, cold) that
+    # took the hourly refresh past its 2 h limit, so the stats share the thread
+    # pool used for the per-observation mtime samples.
     mtimes, empty = [], []
-    for path in frames + cats:
-        try:
-            stat = os.stat(path)
-        except OSError:
+    paths = frames + cats
+    for path, stat in zip(paths, _stat_all(_stat_or_none, paths)):
+        if stat is None:
             continue
         mtimes.append(stat.st_mtime)
         if stat.st_size == 0:
