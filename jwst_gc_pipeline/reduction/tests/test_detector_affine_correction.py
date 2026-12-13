@@ -646,6 +646,27 @@ def test_sw_solver_rows_are_within_band_term_plus_rigid_similarity():
     assert all(c.startswith('[10678 F212N]') for c in tbl.meta['comments'])
 
 
+def test_fit_similarity_recovers_an_injected_similarity_with_its_signs():
+    """r = t + 1e-3 [[s, -th], [th, s]] dv: an injected (t, s, th) comes back,
+    signs included, through noise and 5% gross outliers."""
+    fit = _sw_solver().fit_similarity
+    rng = np.random.default_rng(3)
+    dv = rng.uniform(-60, 60, (800, 2))                       # arcsec about the pivot
+    truth = (1.5, -0.8, -12.0, 25.0)                          # mas, mas, ppm, urad
+    t2, t3, sc, th = truth
+    r = np.c_[t2 + 1e-3 * (sc * dv[:, 0] - th * dv[:, 1]),
+              t3 + 1e-3 * (th * dv[:, 0] + sc * dv[:, 1])]
+    r += rng.normal(0, 0.05, r.shape)
+    bad = rng.choice(len(r), 40, replace=False)
+    r[bad] += rng.normal(0, 20, (40, 2))
+    x, nkeep = fit(dv, r)
+    assert x == pytest.approx(truth, abs=0.2)
+    assert len(r) - 40 - 10 <= nkeep <= len(r)
+    # the opposite rotation is a different answer, not a sign the fit ignores
+    x2, _ = fit(dv, np.c_[r[:, 0] + 2e-3 * th * dv[:, 1], r[:, 1] - 2e-3 * th * dv[:, 0]])
+    assert x2[3] == pytest.approx(-th, abs=0.3)
+
+
 def test_sw_solver_separation_only_keeps_module_centres_and_drops_inner_scale():
     """scale_on='separation': same module-centre translations (the closure), but
     no scale inside a module; the rotation still acts everywhere."""

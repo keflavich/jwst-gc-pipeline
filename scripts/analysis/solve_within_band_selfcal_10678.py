@@ -82,10 +82,11 @@ def load_frame(root, catpath):
     from astropy.io import fits
     from astropy.table import Table
     from stdatamodels.jwst import datamodels
-    m = re.search(r'_(nrc[ab][1-4]|nrc[ab]long)_o(\d{3})_visit(\d{3})_vgroup(\d{5})_exp(\d{5})_',
-                  catpath)
-    det, obs, visit, vg, ex = m.groups()
-    band = os.path.basename(catpath).split('_')[0].upper()
+    from jwst_gc_pipeline.photometry.naming import perframe_name_re
+    base = os.path.basename(catpath)
+    band, det, visit, vg, ex = perframe_name_re().search(base).groups()
+    band = band.upper()
+    obs = re.search(r'_o(\d{3})_', base).group(1)
     cal = f'{root}/{band}/pipeline/jw{PROGRAM}{obs}{visit}_{vg}_{ex}_{det}_cal.fits'
     t = Table.read(catpath)
     snr = np.asarray(t['flux_fit']) / np.asarray(t['flux_err'])

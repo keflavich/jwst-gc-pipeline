@@ -672,9 +672,15 @@ references.
      scatter is 0.08 / 0.20 mas over the 67 tiles that solve alone; o113,
      the guide-star re-acquisition tile, does not. An own windowed-centroid extraction on the stock
      `_cal` frames of o060–o069 gives −4.9 / −2.6.
-   - The same solve gives −0.6 / +0.3 for 10678 F480M and +0.6 / +0.3 for
-     program 9257 F212N (the same F212N + F480M pair, 2025-09, with the same
-     CRDS context and distortion and filteroffset references).
+   - The same solve gives −0.6 / +0.3 for 10678 F480M.
+   - Program 9257 F212N (the same F212N + F480M pair, 2025-09, with the same
+     CRDS context and distortion and filteroffset references) gives
+     +0.6 / +0.3. That number is NOT from the same solve: it comes from the
+     own windowed-centroid extraction on one pointing (o001, 3 visits, 453
+     cross-module pairs; statistical errors only). Compare it with the
+     −4.9 / −2.6 that the same extraction gives for 10678, not with the
+     PSF-catalog −3.92 / −2.48; the extractor alone moves the 10678 value by
+     about 1 mas in V2.
    - Cross-band and external checks agree. Against the LW detector of the
      same exposure, every 10678 tile gives about −5 mas along V2. Every other
      NIRCam data set checked, 2022-09 to 2026-04, gives −3 to +3 mas.
@@ -688,7 +694,8 @@ references.
    - The within-band solve cannot see one scale and one rotation of all
      eight detectors together, because each exposure's shift absorbs them.
    - Roman 1054 v4 fixes them. It uses F213 positions, is tied to Gaia, and
-     was observed 2026-09-29..10-12, three to five weeks after 10678.
+     was observed 2026-09-29..10-12, 8 to 31 days after the 10678 F212N
+     frames (2026-09-11..09-21).
    - After the within-band shift, the Roman module-centre translations of
      NRCA and NRCB still differ. Per tile, that difference over the 173.6″
      module separation is a scale and a rotation `S`. Over 67 tiles, `S` is
