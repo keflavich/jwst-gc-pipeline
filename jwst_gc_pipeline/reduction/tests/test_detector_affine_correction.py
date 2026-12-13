@@ -270,6 +270,8 @@ def test_merge_table_rows_replaces_only_its_program_filter(tmp_path):
     assert back[back['filter'] == 'F480M'][0]['t_v2_mas'] == 0.0
     notes = back.meta['comments']
     assert notes[:len(dac.TABLE_HEADER)] == dac.TABLE_HEADER
+    # three merges: the header is written once, never stacked
+    assert all(notes.count(h) == 1 for h in dac.TABLE_HEADER)
     assert '[10678 F212N] sw solve' in notes and '[10678 F480M] second solve' in notes
     assert '[10678 F480M] first solve' not in notes
     assert len(out) == 2
