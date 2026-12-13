@@ -1,0 +1,4 @@
+# finalize log (job 55536164):
+cataloging: recipe gc_treasury_nircam_residual applied at m7: 43 environment settings, 11 options
+# fan-out logs (array 55536163, 8 tasks):
+      8 cataloging: recipe gc_treasury_nircam_residual applied at m7: 43 environment settings, 11 options

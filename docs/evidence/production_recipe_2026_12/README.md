@@ -37,6 +37,10 @@ Summary:
   - crater counts unchanged in both bands, both renders and all five tiles;
   - the box scans find 0 regressions ≥100 MJy/sr against e2e8 (5 tiles × 2 bands × 2 renders) and against the guard A replay (3 tiles, F212N, 2 renders);
   - two faint vetted rows are lost, listed under "Known side effects" in section 3.10.
+- **Tile outside the tuning set, o079** (section 3.13; recipe at e5db3f2e against the production render):
+  - masked F212N leftovers ≥100 MJy/sr 250 → 19, big craters ≥50 MJy/sr 433 → 3; masked F480M 220 → 7 and 79 → 0;
+  - unmasked F212N 250 → 60 and 433 → 53; unmasked F480M 220 → 147 and 79 → 40;
+  - 0 box-scan regressions; the unmasked renders have deeper dips than production inside the regions the mask covers.
 - **Decided 2026-12-04** (section 5): guard A stays opt-in, off in code (#1414 unchanged) and set to `1` by the recipe. This PR is ready for review; the 26 code PRs stay draft.
 
 Paths under `<scratch>` are the working directories of the runs; they are outside the repository.
@@ -395,6 +399,7 @@ Renders:
 - `e10nm`, `e10fin`: the five-tile run of the integration branch at c5f14dbb, F212N keep floor 50 (section 3.11).
 - `f40nm`, `f40fin`: the same run with the floor at 40 (section 3.11).
 - `xsnm`, `xsfin` and `xfnm`, `xffin`: the o105 floor pair, 50 and 40 (section 3.11).
+- `e11cnm`, `e11cfin`, `e11prod`: o079, the recipe at e5db3f2e unmasked and masked, and the production render (section 3.13).
 
 "masked %" is the share of the finite data pixels that are NaN in the masked render. A
 feature inside a masked region has no counterpart in the masked render.
@@ -900,7 +905,51 @@ With the least number of 2:
 
 **F480M.** On all five tiles, the leftover and crater counts of both arms equal e10 in both renders (`<tile>_sfnfin_compare_F480M.txt`).
 
-**Not run together with the floor 40.** These replays keep the F212N companion keep floor at 50, and the floor-40 runs of section 3.11 leave the rule off. The floor acts on the m7 seed list of the fan-out, and the rule acts in the finalize merge. No run has both; the next production run of the recipe is the first.
+**Not run together with the floor 40.** These replays keep the F212N companion keep floor at 50, and the floor-40 runs of section 3.11 leave the rule off. The floor acts on the m7 seed list of the fan-out, and the rule acts in the finalize merge. No run has both. The o079 run of section 3.13 is the first with both.
+
+### 3.13 A tile outside the tuning set: o079 against production
+
+Source: `results/o079/`.
+
+**Why.** Every value of the recipe was chosen on o045, o105, o118, o130 and o138. Tile o079 took no part in those choices, so this run tests whether the gains carry over to another tile.
+
+**The run.**
+- Recipe m7 on a copy of the production o079 inputs, the m2 to m6 products, read only. The code is the head of this branch, e5db3f2e, so the floor 40 and the same-frame split act together here for the first time.
+- The launching environment holds no recipe switch and no recipe option; the recipe applies itself at m7 for this field. The finalize and all 8 fan-out tasks log "recipe gc_treasury_nircam_residual applied at m7: 43 environment settings, 11 options" (`recipe_log_lines.txt`).
+- `CRDS_CONTEXT` is `jwst_1596.pmap`, the context of the production 10678 frames (snapshot `results/env/e11_cur_o079.txt`).
+- The fan-out, the finalize and the post job ended COMPLETED 0:0 (`o079_sacct.txt`).
+- The shared CRDS cache files `server_config` and `bad_files.txt` were rewritten while the run was going (`o079_crds_diff.txt`). The run's jobs set `CRDS_READONLY_CACHE=1`; the writer was not identified.
+
+**Renders** (`renders_masked_fraction.txt`):
+- `e11cfin`: the finalize render, with the footprint mask. It is NaN on 11.92 % of the finite F212N data pixels and 14.65 % of the F480M ones.
+- `e11cnm`: the same render with every `MERGEDCAT_FOOTPRINT_MASK_*` switch unset.
+- `e11prod`: the production residual i2d of o079, modified 2026-11-08, scored with the same scripts. It has no footprint mask, so `e11cnm` is its like-for-like comparison.
+
+**Scores** (`o079_compare_<band>.txt`; production → recipe):
+
+| band | render | leftovers ≥100 | leftovers ≥200 | leftovers ≥1000 | big craters ≥50 | big craters ≥200 |
+|---|---|---|---|---|---|---|
+| F212N | masked | 250 → 19 | 152 → 3 | 102 → 0 | 433 → 3 | 130 → 0 |
+| F212N | unmasked | 250 → 60 | 152 → 24 | 102 → 10 | 433 → 53 | 130 → 24 |
+| F480M | masked | 220 → 7 | 169 → 1 | 81 → 0 | 79 → 0 | 41 → 0 |
+| F480M | unmasked | 220 → 147 | 169 → 130 | 81 → 87 | 79 → 40 | 41 → 37 |
+
+- F212N unmasked: the compare file lists 195 of the 250 production leftovers ≥100 MJy/sr as cleared and 4 new ones, all `SATSTAR_NEAR`; the brightest is 494 MJy/sr at (6122, 1568). It lists 9 new big craters, 2 of them with a depth of 200 MJy/sr or more.
+- F480M unmasked: 97 of the 220 production leftovers are cleared and 23 are new, 22 of them `SATSTAR_NEAR`; the brightest is 9563 MJy/sr at (739, 733). There are 18 new big craters, 16 of them ≥200 MJy/sr. Of the 130 unmasked leftovers ≥200 MJy/sr, 119 are `SATSTAR_NEAR`.
+- The box scans (13 px; leftovers and craters ≥100 MJy/sr) find 0 regressions against production in all four band and render combinations (`o079_scan_<render>_e11prod_<band>.txt`). Every feature of the recipe renders has a production feature in its box that is ≥100 MJy/sr or within a factor 1.5. In F480M unmasked, 3 leftovers and 1 crater are more than 1.5 times the production feature of their box, which is itself ≥100 MJy/sr.
+
+**Dips** (`dip_o079_<render>_<band>.txt`; the rule of section 3.11: a box is deeper when its minimum falls by more than 25 MJy/sr and reaches −50 MJy/sr or below).
+- Masked: F212N 48 deeper and 273 shallower boxes; F480M 0 deeper and 168 shallower.
+- Unmasked: F212N 2226 deeper and 1370 shallower; F480M 222 deeper and 1272 shallower.
+- Of the unmasked deeper boxes, 2188 of 2226 in F212N and all 222 in F480M touch the footprint mask: the masked render has a NaN pixel in the box (`dip_mask_share.txt`). Of the 38 F212N boxes away from the mask, 2 are deeper by more than 100 MJy/sr.
+- Outside the mask, the pixel difference of the unmasked render minus production has a median of 0.00 MJy/sr in F212N and 0.01 MJy/sr in F480M. The deeper dips are local to the regions the mask covers; the background level is unchanged.
+- The same holds on o105 for e10 against production (`dip_o105_e10nm_F212N.txt`, `dip_o105_e10fin_F212N.txt`, `dip_mask_share.txt`): F212N unmasked 2585 deeper boxes, 2549 of them touching the mask; masked 44 deeper. Sections 3.11 and 3.12 measured dips against e10 only, so this effect was first measured here.
+
+**What this shows.**
+- On a tile outside the tuning set, the masked F212N leftovers ≥100 MJy/sr fall 250 → 19. On the four tuning tiles of section 3.2 they fell 702 → 79.
+- The unmasked renders show what the fits do without the mask. In F212N, leftovers fall 250 → 60 and big craters 433 → 53. In F480M, 119 of the 130 leftovers ≥200 MJy/sr sit at saturated stars, and the count ≥1000 MJy/sr rises 81 → 87.
+- Around saturated stars, the unmasked residuals have deeper negative regions than production; the masked render covers them.
+- One tile, one run. The production render is the code of 2026-11-08, so the comparison measures the whole recipe together with every other change to the code since then.
 
 ## 4. Known accepted sites
 
@@ -986,6 +1035,12 @@ The merges and the six conflict resolutions stay with the maintainer.
   - `split_log_lines.txt` (the rule's finalize log lines), `split_sacct_final.txt` (the 33 jobs);
   - `pairs_n2.txt`, `pairs_opt.txt` (row counts and close pairs of the vetted F212N tables), `rows_o045_n2.txt`, `rows_o105_n2.txt` (the rows near the sites of section 3.12).
 - `results/env/` also holds `split_opt_<tile>.txt`, `split_n2_<tile>.txt` and `split_ctl_o045.txt` (section 3.12).
+- `results/o079/` (the tile outside the tuning set; section 3.13):
+  - `o079_compare_<band>.{txt,json}` (production against both recipe renders);
+  - box scans: `o079_scan_<render>_e11prod_<band>.txt`;
+  - dip checks: `dip_o079_<render>_<band>.txt`, and for o105 `dip_o105_e10nm_F212N.txt`, `dip_o105_e10fin_F212N.txt`; `dip_mask_share.txt` (deeper boxes touching the mask, and the pixel difference outside it);
+  - `renders_masked_fraction.txt`, `recipe_log_lines.txt`, `o079_sacct.txt`, `o079_crds_diff.txt`.
+- `results/env/` also holds `e11_cur_o079.txt` (section 3.13).
 - `results/pair7_o105/`: `deltas.json`, `sites.json`, `newrows.json`, `brick_purity.md`.
 - `results/pair8_o118/`:
   - `deltas.json`, `sites.json`, `newrows.json`, `support.json`;

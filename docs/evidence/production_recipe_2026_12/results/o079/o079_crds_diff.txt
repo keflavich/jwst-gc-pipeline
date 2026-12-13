@@ -1,0 +1,7 @@
+1,2c1,2
+< 5513 2026-12-13 07:36:54.000000000 /orange/adamginsburg/jwst/crds/config/jwst/bad_files.txt
+< 1482525 2026-12-13 07:36:54.000000000 /orange/adamginsburg/jwst/crds/config/jwst/server_config
+---
+> 5513 2026-12-13 11:58:15.000000000 /orange/adamginsburg/jwst/crds/config/jwst/bad_files.txt
+> 1482511 2026-12-13 11:58:15.000000000 /orange/adamginsburg/jwst/crds/config/jwst/server_config
+CRDS cache files differ from the snapshot before the run (see above)

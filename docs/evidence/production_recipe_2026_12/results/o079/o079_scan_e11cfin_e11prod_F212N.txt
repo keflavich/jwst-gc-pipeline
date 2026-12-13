@@ -1,0 +1,127 @@
+# o079 F212N: box 13, leftover threshold 100.0, crater threshold 100.0; mosaic (4736, 11440); source e11cfin, references ['e11prod']
+## features of e11cfin (n_left 19, n_crater 1) against the e11prod extremum in the same box (regressions)
+  leftover: 19 features; e11prod below the threshold and >1.5x lower (regressions): 0; e11prod >1.5x lower but above the threshold: 0; within 1.5x: 16; e11prod >1.5x higher: 3
+  crater  : 1 features; e11prod below the threshold and >1.5x lower (regressions): 0; e11prod >1.5x lower but above the threshold: 0; within 1.5x: 1; e11prod >1.5x higher: 0
+## features of e11prod (n_left 250, n_crater 268) against the e11cfin extremum in the same box (improvements)
+  leftover: 250 features; e11cfin below the threshold and >1.5x lower (improvements): 226; e11cfin >1.5x lower but above the threshold: 3; within 1.5x: 21; e11cfin >1.5x higher: 0
+      ( 8518, 2328) e11prod  121658  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.043
+      ( 9928, 2528) e11prod   80917  e11cfin       0  cls=NOT_IN_M7_CATALOG d_sat=2.025
+      ( 3527, 4409) e11prod   36787  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.866
+      ( 3524, 4422) e11prod   36676  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.948
+      ( 3528, 4391) e11prod   34892  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.413
+      ( 5484, 2127) e11prod   28635  e11cfin       0  cls=NOT_IN_M7_CATALOG d_sat=2.538
+      ( 5516, 2157) e11prod   26764  e11cfin       0  cls=NOT_IN_M7_CATALOG d_sat=2.032
+      ( 6180, 3063) e11prod   16035  e11cfin       0  cls=VETTED_BUT_UNSUBTRACTED d_sat=1.163
+      ( 5313, 2221) e11prod   10871  e11cfin       0  cls=NOT_IN_M7_CATALOG d_sat=1.724
+      ( 6051, 4281) e11prod   10657  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.094
+      ( 6743, 1107) e11prod    7902  e11cfin      11  cls=VETTED_BUT_UNSUBTRACTED d_sat=1.316
+      ( 3624, 3342) e11prod    7757  e11cfin       0  cls=NOT_IN_M7_CATALOG d_sat=1.900
+      ( 6292, 3588) e11prod    4757  e11cfin      28  cls=NOT_IN_M7_CATALOG d_sat=2.015
+      ( 2348, 4461) e11prod    4648  e11cfin       0  cls=NOT_IN_M7_CATALOG d_sat=2.331
+      ( 2029, 4452) e11prod    4361  e11cfin       0  cls=NOT_IN_M7_CATALOG d_sat=1.326
+      ( 5975,  701) e11prod    4149  e11cfin      15  cls=VETTED_OUT d_sat=1.144
+      ( 9893, 1504) e11prod    4144  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.101
+      ( 7468,  373) e11prod    4023  e11cfin       9  cls=VETTED_BUT_UNSUBTRACTED d_sat=2.065
+      ( 8679, 2704) e11prod    3756  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.093
+      ( 1166, 2907) e11prod    3631  e11cfin       9  cls=VETTED_OUT d_sat=2.189
+      ( 4801,  534) e11prod    3532  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.789
+      (11330, 1778) e11prod    3313  e11cfin      26  cls=VETTED_BUT_UNSUBTRACTED d_sat=1.190
+      ( 6704, 4110) e11prod    3270  e11cfin      18  cls=VETTED_OUT d_sat=2.159
+      ( 4878, 1974) e11prod    3191  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.099
+      ( 9128, 4430) e11prod    3152  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.145
+      ( 1477, 2242) e11prod    3150  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.101
+      ( 3507, 2179) e11prod    3102  e11cfin       9  cls=VETTED_OUT d_sat=2.082
+      ( 2921, 3728) e11prod    3101  e11cfin       0  cls=NOT_IN_M7_CATALOG d_sat=2.268
+      ( 8118, 4547) e11prod    3055  e11cfin      11  cls=VETTED_BUT_UNSUBTRACTED d_sat=2.606
+      ( 6953, 3279) e11prod    3018  e11cfin       0  cls=NOT_IN_M7_CATALOG d_sat=1.408
+      ( 4645,  363) e11prod    2980  e11cfin      14  cls=VETTED_BUT_UNSUBTRACTED d_sat=1.399
+      ( 8472, 1931) e11prod    2953  e11cfin      18  cls=NOT_IN_M7_CATALOG d_sat=1.644
+      (10365, 4474) e11prod    2890  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.012
+      ( 9464,  173) e11prod    2839  e11cfin      16  cls=SATSTAR_NEAR d_sat=0.517
+      ( 6408, 3277) e11prod    2830  e11cfin      15  cls=VETTED_BUT_UNSUBTRACTED d_sat=1.771
+      ( 7672, 1584) e11prod    2830  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.007
+      ( 2190, 4428) e11prod    2829  e11cfin      11  cls=SATSTAR_NEAR d_sat=0.602
+      (11229, 1372) e11prod    2787  e11cfin      13  cls=NOT_IN_M7_CATALOG d_sat=1.969
+      ( 9463, 2545) e11prod    2678  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.015
+      ( 5761, 1169) e11prod    2617  e11cfin      12  cls=SATSTAR_NEAR d_sat=0.868
+      ( 9856, 2495) e11prod    2591  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.019
+      ( 1124, 3203) e11prod    2513  e11cfin      10  cls=NOT_IN_M7_CATALOG d_sat=1.950
+      ( 2267, 3074) e11prod    2327  e11cfin       0  cls=NOT_IN_M7_CATALOG d_sat=1.375
+      (11184, 3083) e11prod    2257  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.110
+      ( 6882, 4143) e11prod    2253  e11cfin      12  cls=SATSTAR_NEAR d_sat=0.866
+      ( 1992, 1638) e11prod    2230  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.834
+      ( 1691,  679) e11prod    2122  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.110
+      ( 8296, 2609) e11prod    2062  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.111
+      ( 2901, 3530) e11prod    2056  e11cfin      15  cls=NOT_IN_M7_CATALOG d_sat=2.754
+      ( 5641, 1166) e11prod    1995  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.098
+      ( 4692, 2032) e11prod    1974  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.666
+      ( 4754, 2385) e11prod    1904  e11cfin      17  cls=NOT_IN_M7_CATALOG d_sat=1.514
+      ( 3232, 3238) e11prod    1872  e11cfin      13  cls=VETTED_OUT d_sat=1.766
+      ( 1966, 2600) e11prod    1871  e11cfin       0  cls=VETTED_OUT d_sat=1.278
+      ( 7199, 1127) e11prod    1864  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.568
+      (11069, 3076) e11prod    1858  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.089
+      ( 9610, 2021) e11prod    1854  e11cfin      14  cls=VETTED_BUT_UNSUBTRACTED d_sat=1.550
+      (  898, 1655) e11prod    1846  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.108
+      ( 9777, 3303) e11prod    1839  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.106
+      ( 4415, 2092) e11prod    1821  e11cfin       0  cls=SATSTAR_NEAR d_sat=0.112
+  crater  : 268 features; e11cfin below the threshold and >1.5x lower (improvements): 268; e11cfin >1.5x lower but above the threshold: 0; within 1.5x: 0; e11cfin >1.5x higher: 0
+      ( 3204, 2410) e11prod   10831  e11cfin      -0  d_vet1=0.034 is_sat1=True flux1=346335
+      (10086, 4709) e11prod    9253  e11cfin      -0  d_vet1=0.048 is_sat1=True flux1=335525
+      ( 6119, 1562) e11prod    7476  e11cfin      -0  d_vet1=0.116 is_sat1=True flux1=3927723
+      ( 1845, 2399) e11prod    3793  e11cfin      -0  d_vet1=0.016 is_sat1=False flux1=42823
+      ( 4863, 3853) e11prod    3426  e11cfin      -0  d_vet1=0.184 is_sat1=False flux1=89
+      ( 8514, 2326) e11prod    3374  e11cfin      -0  d_vet1=0.155 is_sat1=True flux1=1596773
+      ( 4854, 4199) e11prod    3343  e11cfin      -1  d_vet1=0.116 is_sat1=False flux1=2185
+      ( 7756,  859) e11prod    3182  e11cfin      -0  d_vet1=0.015 is_sat1=False flux1=66422
+      ( 8443,  640) e11prod    2601  e11cfin      -0  d_vet1=0.003 is_sat1=True flux1=25689
+      ( 2816, 2257) e11prod    2451  e11cfin      -0  d_vet1=0.014 is_sat1=True flux1=27904
+      ( 5060, 2230) e11prod    2191  e11cfin      -0  d_vet1=0.021 is_sat1=True flux1=72163
+      ( 9697, 2879) e11prod    2128  e11cfin      -0  d_vet1=0.007 is_sat1=False flux1=41639
+      ( 7181, 1395) e11prod    2075  e11cfin      -0  d_vet1=0.120 is_sat1=False flux1=490
+      ( 1866, 1965) e11prod    1902  e11cfin      -0  d_vet1=0.008 is_sat1=True flux1=47079
+      (10145, 1872) e11prod    1633  e11cfin      -0  d_vet1=0.015 is_sat1=False flux1=26438
+      ( 2896, 2417) e11prod    1620  e11cfin      -0  d_vet1=0.021 is_sat1=True flux1=20154
+      ( 3070,  733) e11prod    1604  e11cfin      -0  d_vet1=0.043 is_sat1=True flux1=45622
+      ( 3307, 3834) e11prod    1526  e11cfin      -3  d_vet1=0.201 is_sat1=False flux1=280
+      ( 6056,  336) e11prod    1437  e11cfin      -0  d_vet1=0.036 is_sat1=True flux1=49380
+      ( 4085, 3843) e11prod    1378  e11cfin      -4  d_vet1=0.076 is_sat1=False flux1=322
+      ( 2284, 3966) e11prod    1368  e11cfin       0  d_vet1=0.018 is_sat1=True flux1=20585
+      ( 4076, 4189) e11prod    1180  e11cfin      -4  d_vet1=0.195 is_sat1=False flux1=88
+      (11274, 3281) e11prod    1169  e11cfin      -0  d_vet1=0.013 is_sat1=False flux1=21350
+      ( 8559,  197) e11prod    1156  e11cfin      -0  d_vet1=0.018 is_sat1=False flux1=26234
+      ( 4858, 1372) e11prod    1116  e11cfin      -0  d_vet1=0.035 is_sat1=True flux1=21625
+      (  941, 3246) e11prod    1110  e11cfin      -0  d_vet1=0.493 is_sat1=True flux1=17443688
+      ( 9862,  610) e11prod    1098  e11cfin      -0  d_vet1=0.012 is_sat1=False flux1=13341
+      ( 1052, 3422) e11prod    1082  e11cfin      -0  d_vet1=0.028 is_sat1=True flux1=28269
+      ( 7793, 3381) e11prod     976  e11cfin      -0  d_vet1=0.017 is_sat1=False flux1=14519
+      ( 6730,  320) e11prod     928  e11cfin      -0  d_vet1=0.003 is_sat1=False flux1=16500
+      ( 3584, 4326) e11prod     906  e11cfin      -0  d_vet1=0.021 is_sat1=False flux1=11631
+      ( 6793, 3804) e11prod     867  e11cfin      -0  d_vet1=0.013 is_sat1=False flux1=9871
+      ( 1717, 4261) e11prod     823  e11cfin      -0  d_vet1=0.007 is_sat1=False flux1=9773
+      ( 9490, 2742) e11prod     811  e11cfin      -0  d_vet1=0.026 is_sat1=True flux1=38152
+      ( 1126, 4018) e11prod     770  e11cfin      -0  d_vet1=0.127 is_sat1=False flux1=1279
+      ( 9968, 3896) e11prod     750  e11cfin      -0  d_vet1=0.484 is_sat1=True flux1=15468734
+      ( 8780,  485) e11prod     664  e11cfin      -0  d_vet1=0.007 is_sat1=False flux1=8821
+      ( 3338, 4007) e11prod     535  e11cfin      -0  d_vet1=0.010 is_sat1=False flux1=9458
+      (10558, 4299) e11prod     526  e11cfin      -0  d_vet1=0.017 is_sat1=False flux1=5529
+      (10277, 3256) e11prod     516  e11cfin      -0  d_vet1=0.156 is_sat1=False flux1=1350
+      ( 2767, 4525) e11prod     508  e11cfin      30  d_vet1=0.011 is_sat1=False flux1=5634
+      ( 1368,   47) e11prod     507  e11cfin       9  d_vet1=0.014 is_sat1=False flux1=6248
+      ( 3347, 3989) e11prod     494  e11cfin      -0  d_vet1=0.014 is_sat1=False flux1=7199
+      ( 8774,  485) e11prod     487  e11cfin      -0  d_vet1=0.010 is_sat1=False flux1=8584
+      ( 7127, 3006) e11prod     486  e11cfin      -0  d_vet1=0.174 is_sat1=False flux1=101
+      ( 7633, 2666) e11prod     433  e11cfin      -0  d_vet1=0.004 is_sat1=False flux1=5176
+      ( 2036, 3196) e11prod     425  e11cfin      -0  d_vet1=0.014 is_sat1=False flux1=7029
+      ( 6381,  983) e11prod     418  e11cfin      -0  d_vet1=0.009 is_sat1=False flux1=4250
+      ( 8526, 2327) e11prod     406  e11cfin      -0  d_vet1=0.236 is_sat1=False flux1=809
+      ( 8399, 3471) e11prod     400  e11cfin      -0  d_vet1=0.016 is_sat1=False flux1=4688
+      ( 5030, 1149) e11prod     383  e11cfin      -0  d_vet1=0.016 is_sat1=False flux1=4340
+      (10481, 2943) e11prod     382  e11cfin      -0  d_vet1=0.121 is_sat1=False flux1=924
+      ( 3336, 3989) e11prod     371  e11cfin      -0  d_vet1=0.006 is_sat1=False flux1=5844
+      ( 5139, 2087) e11prod     367  e11cfin      -0  d_vet1=0.209 is_sat1=False flux1=8295
+      (  807, 3629) e11prod     363  e11cfin      -0  d_vet1=0.007 is_sat1=False flux1=4155
+      ( 5519, 2352) e11prod     354  e11cfin      -0  d_vet1=0.039 is_sat1=False flux1=7588
+      ( 9215,  863) e11prod     343  e11cfin      -0  d_vet1=0.020 is_sat1=False flux1=4277
+      ( 6570, 2425) e11prod     339  e11cfin      -0  d_vet1=0.398 is_sat1=False flux1=31481
+      ( 8025, 4294) e11prod     333  e11cfin      -0  d_vet1=0.282 is_sat1=False flux1=16209
+      ( 6656, 3018) e11prod     329  e11cfin      -0  d_vet1=0.277 is_sat1=False flux1=793

@@ -1,0 +1,7 @@
+# o079 renders: share of the finite data_i2d pixels that are NaN in each residual i2d; production file modification time
+F212N e11prod  NaN share 0.00 %  (production file /orange/adamginsburg/jwst/gc-treasury/F212N/pipeline/jw10678-o079_t001_nircam_clear-f212n-merged_resbgsub_hybpsf_m7_daophot_basic_mergedcat_residual_i2d.fits, modified 2026-11-08)
+F212N e11cfin  NaN share 11.92 %
+F212N e11cnm   NaN share 0.00 %
+F480M e11prod  NaN share 0.00 %  (production file /orange/adamginsburg/jwst/gc-treasury/F480M/pipeline/jw10678-o079_t001_nircam_clear-f480m-merged_resbgsub_hybpsf_m7_daophot_basic_mergedcat_residual_i2d.fits, modified 2026-11-08)
+F480M e11cfin  NaN share 14.65 %
+F480M e11cnm   NaN share 0.00 %
