@@ -11,13 +11,15 @@ from jwst_gc_pipeline.versioning import env_switches, prov_sidecar, stamping
 PACKAGE = pathlib.Path(env_switches.__file__).resolve().parents[1]
 
 #: Variables the package reads that do not change a product: scheduler and
-#: install locations, monitoring output, download retry policy, credentials.
+#: install locations, monitoring output and its thread pool, download retry
+#: policy, credentials.
 NOT_RECORDED = {
     'CONDA_PREFIX', 'CRDS_CONFIG_URI', 'CRDS_FETCH_DELAY_SECONDS',
     'CRDS_FETCH_RETRIES', 'CRDS_PATH', 'CRDS_SERVER_URL', 'GAIA_BACKENDS',
     'GAIA_TAP_BUDGET_S', 'GAIA_TAP_TIMEOUT_S', 'MAST_API_TOKEN',
-    'PCAT_JWST_LIBDIR', 'PIPE_ROOT', 'SLURM_ARRAY_JOB_ID',
-    'SLURM_ARRAY_TASK_ID', 'SLURM_JOB_ID', 'SLURM_TMPDIR',
+    'MONITOR_STAT_THREADS', 'PCAT_JWST_LIBDIR', 'PIPE_ROOT',
+    'SLURM_ARRAY_JOB_ID', 'SLURM_ARRAY_TASK_ID', 'SLURM_JOB_ID',
+    'SLURM_TMPDIR',
 }
 
 _ENV_NAME = re.compile(r'[A-Z][A-Z0-9]*(_[A-Z0-9]+)+')
