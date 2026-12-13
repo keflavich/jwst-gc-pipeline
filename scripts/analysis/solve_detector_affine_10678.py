@@ -15,8 +15,17 @@ For every tile and NIRCam module that has m7 vetted catalogs of both bands:
    ``M`` times the dither; the mean is the shift at the mean pointing).
 
 The per-tile results are averaged over tiles into one row per LW detector of
-``jwst_gc_pipeline/reduction/data/detector_affine_corrections.ecsv``.  The
-stored values are the CORRECTION to add to F480M (F212N minus F480M).
+``jwst_gc_pipeline/reduction/data/detector_affine_corrections.ecsv``.  Only
+the ROTATION part is stored: ``w = (m32 - m23) / 2`` per tile, averaged, as
+``M = [[0, -w], [w, 0]]`` with no shift.  The shift and the symmetric part
+(scale, shear) are F212N's error, not F480M's (Roman 1054, VIRAC2 and Gaia
+agree; see ``detector_affine_correction.py``), so moving F480M by them would
+copy F212N's error into F480M.  The F212N module shift is corrected on F212N
+itself (``solve_f212n_module_translation_10678.py``); the full measured
+affine is kept in the table notes.  The stored values are the CORRECTION to
+add to F480M (F212N minus F480M).  A translation of the F212N anchor does not
+change the fitted matrix, so the anchor may or may not carry its own
+``DAFFCORR`` shift.
 
 The table must be solved on UNCORRECTED F480M.  Once tiles are regenerated
 with the table applied, their catalogs and frames measure only the residual,
@@ -26,8 +35,9 @@ it still looks sane.  So a tile whose catalog or F480M frames carry
 was.  To re-solve after regeneration, reduce a scratch copy with
 ``DETECTOR_AFFINE_CORRECTION=0``.
 
-Read-only unless ``--write PATH`` is given.  ``--from-jsonl`` skips the
-measurement and aggregates a previous run's per-tile lines.
+Read-only unless ``--write PATH`` is given, which replaces this program's
+F480M rows of that table and keeps every other row.  ``--from-jsonl`` skips
+the measurement and aggregates a previous run's per-tile lines.
 
 Usage:
     python scripts/analysis/solve_detector_affine_10678.py --jsonl out.jsonl -j 12
@@ -129,6 +139,7 @@ def aggregate(lines):
                          f'({", ".join(stale[:8])}); solve on uncorrected {BAND} '
                          f'(DETECTOR_AFFINE_CORRECTION=0 in a scratch reduction)')
     good = [r for r in lines if 'error' not in r]
+    pre = f'[{PROGRAM} {BAND}]'
     rows, notes = [], []
     for mod in ('nrca', 'nrcb'):
         r = [x for x in good if x['mod'] == mod]
@@ -141,24 +152,22 @@ def aggregate(lines):
         T = np.array([x['t'] for x in r])
         Mx = np.array([x['M'] for x in r])
         n = len(r)
-        t_err = T.std(0, ddof=1) / np.sqrt(n)
-        m_err = Mx.std(0, ddof=1) / np.sqrt(n)
+        # rotation only: the antisymmetric part of each tile's matrix
+        w = (Mx[:, 1, 0] - Mx[:, 0, 1]) / 2
+        w_mean, w_err = float(w.mean()), float(w.std(ddof=1) / np.sqrt(n))
         t, m = T.mean(0), Mx.mean(0)
         rows.append((PROGRAM, f'{mod.upper()}LONG', BAND, 'CLEAR', refs.pop(), ANCHOR,
-                     round(float(t[0]), 3), round(float(t[1]), 3),
-                     round(float(m[0, 0]), 2), round(float(m[0, 1]), 2),
-                     round(float(m[1, 0]), 2), round(float(m[1, 1]), 2),
-                     round(float(t_err.max()), 3), round(float(m_err.max()), 2), n))
-        notes.append(f'{mod}: tile scatter t {T.std(0).round(2).tolist()} mas, '
-                     f'M {Mx.std(0).round(1).tolist()} ppm')
+                     0.0, 0.0, 0.0, round(-w_mean, 2), round(w_mean, 2), 0.0,
+                     0.0, round(w_err, 2), n))
+        notes.append(f'{pre} {mod}: rotation {w_mean:+.2f} +- {w_err:.2f} urad applied (tile '
+                     f'scatter {w.std(ddof=1):.1f}); NOT applied (F212N\'s error): shift '
+                     f'{t.round(2).tolist()} mas, full matrix {m.round(1).tolist()} ppm')
     tbl = Table(rows=rows, names=TABLE_COLUMNS)
     tbl.meta['comments'] = [
-        'Static detector->v2v3 affine for gc-treasury (10678) F480M onto F212N (m7 cross-filter gate).',
-        'v_corr = p + (I + M*1e-6)(v - p) + t*1e-3 arcsec, p = V2V3 of the full-frame detector centre.',
-        't_v2/t_v3 [mas], m22..m33 [ppm, rows V2, V3]: CORRECTION = F212N minus F480M, added to F480M.',
-        't_err/m_err: largest standard error of the tile mean.  n_tiles: tiles averaged.',
-        f'Solved {datetime.date.today().isoformat()} by scripts/analysis/solve_detector_affine_10678.py '
-        f'from the {STAGE} vetted catalogs; same-star pairs after a verified swept tie.',
+        f'{pre} module rotation of F480M onto F212N (m7 cross-filter gate); no shift, no scale.',
+        f'{pre} solved {datetime.date.today().isoformat()} by '
+        f'scripts/analysis/solve_detector_affine_10678.py from the {STAGE} vetted catalogs; '
+        f'same-star pairs after a verified swept tie.',
     ] + notes
     return tbl
 
@@ -168,7 +177,7 @@ def main(argv=None):
     p.add_argument('--root', default=FIELD_ROOT)
     p.add_argument('--jsonl', help='write per-tile lines here')
     p.add_argument('--from-jsonl', help='aggregate these per-tile lines instead of measuring')
-    p.add_argument('--write', help='write the aggregated ECSV table here')
+    p.add_argument('--write', help="replace this program's F480M rows of this ECSV table")
     p.add_argument('-j', '--jobs', type=int, default=8)
     a = p.parse_args(argv)
     if a.from_jsonl:
@@ -192,9 +201,11 @@ def main(argv=None):
         if 'error' in r:
             print(f"o{r['obs']} {r['mod']}: {r['error']}")
     tbl = aggregate(lines)
+    print('\n'.join(tbl.meta['comments']))
     tbl.pprint(max_width=200)
     if a.write:
-        tbl.write(a.write, format='ascii.ecsv', overwrite=True)
+        from jwst_gc_pipeline.reduction.detector_affine_correction import merge_table_rows
+        merge_table_rows(tbl, a.write)
         print('wrote', a.write)
 
 

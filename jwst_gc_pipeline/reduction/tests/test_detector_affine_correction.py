@@ -195,23 +195,74 @@ def test_lookup_refuses_other_reference_and_duplicates():
 def test_shipped_table_sanity():
     tbl = dac.load_affine_table()
     assert set(tbl['program']) == {'10678'}
-    assert sorted(tbl['detector']) == ['NRCALONG', 'NRCBLONG']
-    assert set(tbl['filter']) == {'F480M'} and set(tbl['anchor_filter']) == {'F212N'}
     assert set(tbl['pupil']) == {'CLEAR'}
-    refs = {r['detector']: r['distortion_ref'] for r in tbl}
+    assert set(tbl['filter']) == {'F480M', 'F212N'}
+    for r in tbl:
+        assert r['n_tiles'] >= 60
+
+
+def test_shipped_f480m_rows_are_rotation_only():
+    """F480M carries the module rotation; the shift and the scale are F212N's
+    error (Roman, VIRAC2 and Gaia agree), so copying them would move F480M
+    off the sky."""
+    tbl = dac.load_affine_table()
+    lw = tbl[tbl['filter'] == 'F480M']
+    assert sorted(lw['detector']) == ['NRCALONG', 'NRCBLONG']
+    assert set(lw['anchor_filter']) == {'F212N'}
+    refs = {r['detector']: r['distortion_ref'] for r in lw}
     assert refs == {'NRCALONG': 'jwst_nircam_distortion_0269.asdf',
                     'NRCBLONG': 'jwst_nircam_distortion_0314.asdf'}
-    a, b = (tbl[tbl['detector'] == d][0] for d in ('NRCALONG', 'NRCBLONG'))
-    # the module shifts point apart along V2 and nearly cancel in the mean, so
-    # the F480M visit bulk in the offsets table stays valid
-    assert a['t_v2_mas'] > 2 and b['t_v2_mas'] < -2
-    assert abs(a['t_v2_mas'] + b['t_v2_mas']) < 0.5
-    assert abs(a['t_v3_mas'] + b['t_v3_mas']) < 0.5
-    for r in tbl:
-        assert np.hypot(r['t_v2_mas'], r['t_v3_mas']) < 5
-        m = np.array([[r['m22_ppm'], r['m23_ppm']], [r['m32_ppm'], r['m33_ppm']]])
-        assert np.all(np.abs(m) < 100)
-        assert r['n_tiles'] >= 60 and r['t_err_mas'] < 0.2 and r['m_err_ppm'] < 2.5
+    for r in lw:
+        assert r['t_v2_mas'] == 0 and r['t_v3_mas'] == 0
+        assert r['m22_ppm'] == 0 and r['m33_ppm'] == 0
+        assert r['m23_ppm'] == -r['m32_ppm']
+        assert r['m_err_ppm'] < 2
+    a, b = (lw[lw['detector'] == d][0] for d in ('NRCALONG', 'NRCBLONG'))
+    # rotation w = m32: NRCALONG ~ -49 urad, NRCBLONG ~ +13 urad
+    assert -60 < a['m32_ppm'] < -40 and 5 < b['m32_ppm'] < 20
+
+
+def test_shipped_f212n_rows_are_one_antisymmetric_module_shift():
+    """F212N carries the 10678 module shift: one translation per module on
+    all four detectors, equal and opposite between modules (the common part
+    is the field tie), along the module axis (~V2), no matrix."""
+    tbl = dac.load_affine_table()
+    sw = tbl[tbl['filter'] == 'F212N']
+    assert sorted(sw['detector']) == [f'NRC{m}{i}' for m in 'AB' for i in range(1, 5)]
+    assert set(sw['anchor_filter']) == {'ROMAN_F213'}
+    assert len(set(sw['distortion_ref'])) == 8
+    for r in sw:
+        assert r['m22_ppm'] == r['m23_ppm'] == r['m32_ppm'] == r['m33_ppm'] == 0
+        assert r['t_err_mas'] < 0.3
+    ta = {(r['t_v2_mas'], r['t_v3_mas']) for r in sw if r['detector'].startswith('NRCA')}
+    tb = {(r['t_v2_mas'], r['t_v3_mas']) for r in sw if r['detector'].startswith('NRCB')}
+    assert len(ta) == 1 and len(tb) == 1
+    (a2, a3), (b2, b3) = ta.pop(), tb.pop()
+    assert a2 == -b2 and a3 == -b3
+    # NRCA moves toward -V2 (Roman minus F212N A-B = -5.2 mas along V2)
+    assert -3.5 < a2 < -1.5 and abs(a3) < 0.2 * abs(a2)
+
+
+def test_merge_table_rows_replaces_only_its_program_filter(tmp_path):
+    path = tmp_path / 'tbl.ecsv'
+    one = _table([_row(det='NRCALONG', filt='F480M'), _row(det='NRCBLONG', filt='F480M')])
+    one.meta['comments'] = ['[10678 F480M] first solve']
+    dac.merge_table_rows(one, path)
+    two = _table([_row(det='NRCA1', filt='F212N', t=(-2.6, 0.0))])
+    two.meta['comments'] = ['[10678 F212N] sw solve']
+    dac.merge_table_rows(two, path)
+    again = _table([_row(det='NRCALONG', filt='F480M', t=(0.0, 0.0))])
+    again.meta['comments'] = ['[10678 F480M] second solve']
+    out = dac.merge_table_rows(again, path)
+    back = dac.load_affine_table(path)
+    assert sorted(zip(back['filter'], back['detector'])) == [('F212N', 'NRCA1'),
+                                                           ('F480M', 'NRCALONG')]
+    assert back[back['filter'] == 'F480M'][0]['t_v2_mas'] == 0.0
+    notes = back.meta['comments']
+    assert notes[:len(dac.TABLE_HEADER)] == dac.TABLE_HEADER
+    assert '[10678 F212N] sw solve' in notes and '[10678 F480M] second solve' in notes
+    assert '[10678 F480M] first solve' not in notes
+    assert len(out) == 2
 
 
 # --- preconditions and the apply path ----------------------------------------
@@ -447,3 +498,91 @@ def test_solver_refuses_inputs_that_already_carry_the_correction(tmp_path, catal
         s.aggregate(clean + [r])
     assert len(s.aggregate(clean)) == 2
 
+
+
+def test_solver_stores_only_the_rotation():
+    """Shift and symmetric matrix part are measured and noted, not applied."""
+    s = _solver()
+    lines = [dict(obs=f'{i:03d}', mod=m, t=[3.0, -0.1], M=[[18.0, 61.0 + (i % 3)], [-37.0, 12.0]],
+                  refs=[REF]) for i in range(2, 22) for m in ('nrca', 'nrcb')]
+    tbl = s.aggregate(lines)
+    for r in tbl:
+        assert r['t_v2_mas'] == 0 and r['t_v3_mas'] == 0
+        assert r['m22_ppm'] == 0 and r['m33_ppm'] == 0
+        w = (-37.0 - (61.0 + np.mean([i % 3 for i in range(2, 22)]))) / 2
+        assert r['m32_ppm'] == pytest.approx(w, abs=0.01)
+        assert r['m23_ppm'] == -r['m32_ppm']
+    assert all(c.startswith('[10678 F480M]') for c in tbl.meta['comments'])
+
+
+# --- the F212N module-translation solver -----------------------------------
+
+def _sw_solver():
+    path = _REPO / 'scripts' / 'analysis' / 'solve_f212n_module_translation_10678.py'
+    spec = importlib.util.spec_from_file_location('solve_f212n_module_translation_10678', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _sw_line(obs, mod, t, pv2, refs=None):
+    dets = [f'{mod.upper()}{i}' for i in range(1, 5)]
+    return dict(obs=obs, mod=mod, n=500, t=list(t), sem=[0.3, 0.3], tie=[0.0, 0.0],
+                refs=refs or {d: [f'jwst_nircam_distortion_{d}.asdf'] for d in dets},
+                pivots={d: [pv2 + (i - 2.5) * 33.0, -493.0 + (i % 2) * 33.0]
+                        for i, d in enumerate(dets, 1)}, frame='x')
+
+
+def _sw_lines(n=20, ta=(-4.1, -0.9), tb=(1.1, 0.0)):
+    return [_sw_line(f'{i:03d}', 'nrca', ta, 86.0) for i in range(n)] + \
+           [_sw_line(f'{i:03d}', 'nrcb', tb, -89.0) for i in range(n)]
+
+
+def test_sw_solver_splits_the_module_difference_along_the_axis():
+    """A-B goes half to each module with opposite signs, projected on the
+    module axis; the common part (the field tie) and the across-axis part
+    are not applied."""
+    s = _sw_solver()
+    tbl = s.aggregate(_sw_lines())
+    assert sorted(tbl['detector']) == [f'NRC{m}{i}' for m in 'AB' for i in range(1, 5)]
+    a = tbl[tbl['detector'] == 'NRCA2'][0]
+    b = tbl[tbl['detector'] == 'NRCB3'][0]
+    # axis is pure +V2 here; A-B along V2 = -5.2 -> A gets -2.6, B +2.6
+    assert a['t_v2_mas'] == pytest.approx(-2.6, abs=1e-3)
+    assert b['t_v2_mas'] == pytest.approx(+2.6, abs=1e-3)
+    assert a['t_v3_mas'] == pytest.approx(0.0, abs=1e-3)
+    assert a['t_v2_mas'] + b['t_v2_mas'] == pytest.approx(0.0, abs=1e-9)
+    assert set(tbl['anchor_filter']) == {'ROMAN_F213'}
+    assert all(c.startswith('[10678 F212N]') for c in tbl.meta['comments'])
+
+
+def test_sw_solver_refuses_too_few_tiles_and_mixed_references():
+    s = _sw_solver()
+    with pytest.raises(SystemExit, match='only 5 tiles'):
+        s.aggregate(_sw_lines(n=5))
+    lines = _sw_lines()
+    lines[0]['refs'] = {f'NRCA{i}': ['other.asdf'] for i in range(1, 5)}
+    with pytest.raises(SystemExit, match='several distortion references'):
+        s.aggregate(lines)
+
+
+@pytest.mark.parametrize('catalog_marked, frame_marked', [(True, False), (False, True)])
+def test_sw_solver_refuses_inputs_that_already_carry_the_correction(tmp_path, catalog_marked,
+                                                                    frame_marked):
+    s = _sw_solver()
+    obs = '001'
+    (tmp_path / 'catalogs').mkdir()
+    t = Table({'x': [1.0]})
+    if catalog_marked:
+        t.meta[dac.MARKER] = True
+    t.write(s._catalog(str(tmp_path), 'nrca', obs))
+    pipe = tmp_path / s.BAND / 'pipeline'
+    pipe.mkdir(parents=True)
+    hdul = fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(name='SCI')])
+    if frame_marked:
+        hdul['SCI'].header[dac.MARKER] = True
+    hdul.writeto(pipe / f'jw{s.PROGRAM}{obs}001_02101_00001_nrca1_destreak_o{obs}_crf.fits')
+    r = s.measure((str(tmp_path), obs, 'nrca'))
+    assert r['daffcorr'] and dac.MARKER in r['error']
+    with pytest.raises(SystemExit, match=dac.MARKER):
+        s.aggregate(_sw_lines() + [r])

@@ -1611,12 +1611,14 @@ def fix_alignment(fn, proposal_id=None, module=None, field=None, basepath=None, 
 
     # Static per-(program, detector, filter) affine of detector->v2v3: shift
     # of the detector centre plus a 2x2 scale/rotation/shear about it.  ON BY
-    # DEFAULT for the rows of data/detector_affine_corrections.ecsv (today:
-    # 10678 F480M onto F212N, the m7 cross-filter gate failures), a no-op for
-    # every other frame; DETECTOR_AFFINE_CORRECTION=0 disables it.  Edits only
-    # the detector->v2v3 stage, before the reference shift; a frame that
-    # already carries RAOFFSET without the marker is left alone with a warning
-    # (regenerate it from _cal).  See detector_affine_correction.py.
+    # DEFAULT for the rows of data/detector_affine_corrections.ecsv (today,
+    # 10678 only: the F480M module rotation onto F212N, and the F212N
+    # per-module shift onto Roman -- the m7 cross-filter gate failures), a
+    # no-op for every other frame; DETECTOR_AFFINE_CORRECTION=0 disables it.
+    # Edits only the detector->v2v3 stage, before the reference shift; a
+    # frame that already carries RAOFFSET without the marker is left alone
+    # with a warning (regenerate it from _cal).  See
+    # detector_affine_correction.py.
     from jwst_gc_pipeline.reduction.detector_affine_correction import (
         apply_configured_detector_affine_correction)
     apply_configured_detector_affine_correction(fn)

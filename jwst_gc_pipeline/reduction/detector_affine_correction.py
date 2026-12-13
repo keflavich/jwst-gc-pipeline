@@ -15,45 +15,68 @@ detector's own V2/V3 frame about its full-frame centre:
     NRCALONG    (+2.97, -0.13) mas  [[+18.4, +61.2], [-37.1, +12.1]] ppm  -49.2    +15.3 ppm
     NRCBLONG    (-2.80, -0.18) mas  [[+19.1, -12.7], [+13.1, +35.7]] ppm  +12.9    +27.4 ppm
 
-(errors of the 68-tile mean: 0.11 mas, 1.3-1.8 ppm; tile-to-tile scatter
-0.9 mas and 11-14 ppm.)  The two shifts point away from each other along V2,
-the axis the modules are separated along: the F212N module separation is
-~33 ppm larger than the F480M one, the same sign as the within-module scale
-(+15 and +27 ppm).  The term is static for 10678 -- all 68 tiles were observed in
-2026-09 at one roll (90.2 deg), one velocity-aberration scale (1 - VA_SCALE =
-100.0 +- 0.3 ppm), one CRDS context and the same distortion references -- and
-DVA is already corrected on every frame (``DVACORR``), so it is not the
-inter-detector DVA term of ``dva_correction``.  It is the same class as the
-NIRCam per-filter scale differences of issue #1433 (g054 F070W, +60/-90 ppm
-per module).
+(errors of the 68-tile mean: 0.11 mas, 1.0-1.8 ppm; tile-to-tile scatter
+0.9 mas and 9-14 ppm.)  The shifts point apart along V2, the axis the modules
+are separated along.
+
+WHICH BAND CARRIES WHICH PART
+-----------------------------
+A relative measurement cannot say which band is wrong.  Three external
+references can, and they agree.  Roman 1054 v4 is the main one: F213 positions,
+tied to Gaia DR3, observed 2026-09-29..10-12, about two weeks after 10678.
+VIRAC2 and Gaia DR3 are the others.  Each part of the term belongs to one band:
+
+1. The module SHIFT is F212N's, and it occurs only in 10678.
+   - Against Roman, F212N's NRCA-minus-NRCB translation along the module axis
+     (V2) is -5.28 +- 0.23 mas over 67 tiles (tile scatter 1.9 mas).  F480M's is
+     +0.6 +- 0.2 mas.
+   - A reference-free check gives the same answer: match each SW detector to
+     the LW detector of the same exposure.  Every 10678 tile checked gives about
+     -5 mas (-4.0 to -7.7, one tile to the next), on the stock ``_cal`` frames as
+     well as on ours.
+   - Every other NIRCam data set checked, 2022-09 to 2026-04, gives -3 to +3 mas
+     (mostly within 1.5).  That includes program 9257, which observed the same
+     F212N + F480M pair in 2025-09 (-0.8 mas).
+   - Ruled out: the CRDS distortion and filteroffset references (9257 uses the
+     same files), DVA, the roll correction, the offsets table and the catalog
+     stage.  The cause is not known.
+2. The module ROTATION is F480M's.  Measured as reference minus JWST, in urad:
+   - F480M NRCA / NRCB: -34 / +22 vs Roman, -25 / +18 vs VIRAC2, -31 / +26 vs
+     Gaia;
+   - F212N's two modules share one small rotation (+12 / +10 vs Roman).
+3. The within-module SCALE difference is F212N's, and it is not specific to
+   10678.
+   - Every SW filter of every epoch checked places its four detectors -15 to
+     -55 ppm too far apart against Roman; F480M is about 0.
+   - This is a question for all programs, so it is NOT corrected here.  Left
+     alone it leaves <= 1.7 mas at the edge of an LW detector.
+
+WHAT THE TABLE HOLDS
+--------------------
+- F480M (NRCALONG, NRCBLONG): only the ROTATION part of the F212N-minus-F480M
+  affine above, i.e. the antisymmetric part of the matrix: -49.2 +- 1.1 and
+  +12.9 +- 1.0 urad.  No shift and no scale.  This rotates F480M onto F212N.
+- F212N (NRCA1-4, NRCB1-4): one translation per module, applied to all four of
+  its detectors: +-(A-B)/2 along the module axis, onto Roman.
+  - The two modules move by equal and opposite amounts.  The visit bulk in the
+    offsets table (one row per visit and filter, both modules) therefore moves
+    only by the star-count imbalance between the modules times 2.6 mas
+    (<~0.5 mas), and the m2 checkpoint re-measures it.
+  - The across-axis component (-0.9 +- 0.3 mas; F480M shows -0.6 +- 0.3) is
+    not applied.
+
+With both applied, the predicted F212N-minus-F480M module separation falls
+from 5.8 mas to about 0.5 mas.
 
 The offsets table holds one translation per (visit, filter) for both modules,
 so it cannot remove a per-module shift, scale or rotation.
 ``distortion_rotation_correction`` / ``distortion_scale_correction`` act per
 detector about the detector centre and cannot move it, and
 ``filter_frame_correction`` removes the module mean, which is all there is
-for a long-wave module (one detector).  For LW the detector IS the module, so
-an affine about the detector centre plus a shift of that centre is exactly a
-module-level affine -- the form of the measured term.
-
-Per SW detector, the residual left after the module-level affine is <=0.9 mas,
-so one affine per module describes the term.  (Separately, the four SW
-detectors of each module differ from each other in within-detector rotation
-against F480M; detector 1 of each module by ~45 ppm.  That is <=1.4 mas at a
-detector edge and is NOT corrected here.)
-
-WHICH BAND MOVES
-----------------
-F480M moves onto F212N, the field's reference filter and the m7 anchor, as the
-#1133 filter-frame and #1135 rotation corrections put their bands onto F212N.
-This is a relative correction.  The 68-tile comparison with VIRAC2 supports
-moving F480M for the rotation part: F212N's two modules share one rotation
-against VIRAC2 (+8.9 +- 2.6 and +10.3 +- 2.3 ppm), F480M's differ by 47 ppm
-(-26.9 +- 2.2 and +20.3 +- 2.2).  It does not separate the bands' scales (all
-within 12 ppm of VIRAC2, errors ~4 ppm), and the per-module VIRAC2 ties are
-too uncertain (~2 mas) to say which band carries the module shift.  The two
-module shifts nearly cancel (mean (+0.09, -0.16) mas), so the visit bulk the
-offsets table holds for F480M moves by <0.2 mas.
+for a long-wave module (one detector) and is exactly the SW term here.  For
+LW the detector IS the module, so an affine about the detector centre plus a
+shift of that centre is exactly a module-level affine.  For SW, one
+translation on all four detectors of a module is a module translation.
 
 WHAT THIS APPLIES
 -----------------
@@ -72,8 +95,9 @@ roll pivot (NRCALL, mapped through ``v2v3vacorr -> world``) does not read
 
 SIGN
 ----
-The stored values are the CORRECTION, ``anchor - band`` (F212N minus F480M),
-added to the band.  Applying the negative doubles the error.
+The stored values are the CORRECTION, ``anchor - band``, added to the band:
+F212N minus F480M on the F480M rows, Roman minus F212N on the F212N rows
+(``anchor_filter`` names the anchor).  Applying the negative doubles the error.
 
 KEYING
 ------
@@ -100,7 +124,9 @@ fiducial (``ABASE*``/``ATGT*``) were made without the correction, and the fix
 is to regenerate it from ``_cal``.  The catalog stamps ``DAFFCORR`` from the
 frame header, so a catalog made from uncorrected frames is identifiable.
 
-Solver: ``scripts/analysis/solve_detector_affine_10678.py``.
+Solvers: ``scripts/analysis/solve_detector_affine_10678.py`` (F480M rows) and
+``scripts/analysis/solve_f212n_module_translation_10678.py`` (F212N rows); each
+replaces only its own rows of the table (:func:`merge_table_rows`).
 """
 import copy
 import os
@@ -118,7 +144,7 @@ __all__ = ['TABLE', 'MARKER', 'PENDING', 'TABLE_COLUMNS', 'DetectorAffineError',
            'correction_enabled', 'load_affine_table', 'lookup_affine',
            'affine_about_pivot_model', 'affine_wcs', 'verify_affine',
            'check_apply_preconditions', 'apply_detector_affine_correction',
-           'apply_configured_detector_affine_correction']
+           'apply_configured_detector_affine_correction', 'merge_table_rows', 'TABLE_HEADER']
 
 MARKER = 'DAFFCORR'
 PENDING = 'DAFFPEND'
@@ -150,6 +176,46 @@ def load_affine_table(path=TABLE):
     if missing:
         raise DetectorAffineError(f"{path}: missing column(s) {missing}; expected {TABLE_COLUMNS}")
     return tbl
+
+
+TABLE_HEADER = [
+    'Static detector->v2v3 corrections (detector_affine_correction.py).',
+    'v_corr = p + (I + M*1e-6)(v - p) + t*1e-3 arcsec, p = V2V3 of the full-frame detector centre.',
+    't_v2/t_v3 [mas], m22..m33 [ppm, rows V2, V3]: CORRECTION = anchor_filter minus filter, '
+    'added to the frame.',
+    't_err/m_err: largest standard error of the tile mean.  n_tiles: tiles averaged.',
+    'Notes of each solve are prefixed [program FILTER]; each solver replaces only its own rows.',
+]
+
+
+def _note_prefix(program, filtername):
+    return f'[{_norm_program(program)} {_norm(filtername)}]'
+
+
+def merge_table_rows(new, path=TABLE):
+    """Write ``path`` with the rows of ``new`` in place of the rows of the same
+    (program, filter), keeping every other row and its prefixed notes.
+
+    ``new.meta['comments']`` carries the new rows' notes, each prefixed
+    ``[program FILTER]`` (:func:`_note_prefix`).  Returns the written table."""
+    from astropy.table import vstack
+    keys = {(_norm_program(r['program']), _norm(r['filter'])) for r in new}
+    if os.path.exists(path):
+        old = load_affine_table(path)
+        keep = [i for i, r in enumerate(old)
+                if (_norm_program(r['program']), _norm(r['filter'])) not in keys]
+        drop = tuple(_note_prefix(p, f) for p, f in keys)
+        notes = [c for c in old.meta.get('comments', [])
+                 if c not in TABLE_HEADER and not c.startswith(drop)]
+        out = vstack([old[keep], new], metadata_conflicts='silent') if keep else new.copy()
+    else:
+        notes, out = [], new.copy()
+    out = out[list(TABLE_COLUMNS)]
+    out.sort(['program', 'filter', 'detector'])
+    out.meta.clear()
+    out.meta['comments'] = TABLE_HEADER + notes + list(new.meta.get('comments', []))
+    out.write(path, format='ascii.ecsv', overwrite=True)
+    return out
 
 
 def lookup_affine(program, detector, filtername, pupil, distortion_ref, table=None):
