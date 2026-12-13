@@ -24,12 +24,13 @@ Section 3.1 gives the scoring rules.
 ## Where things stand on 2026-12-13
 
 - All changes are on the branch `residual-recipe-integration`, PR #1451, which is a draft.
-  They are on neither main nor a release. The next release waits for this branch (decided
-  2026-12-10). Merging is the maintainer's decision.
+  They are on neither main nor a release. The maintainer plans to include this branch in the
+  next release. Merging is the maintainer's decision.
 - Every change is off by default. For 10678 in F212N and F480M, the cataloging recipe turns
   them on (see "How the changes are applied" below). Other fields are meant to run as main does;
   a switches-off run against main on tile o105 checked this.
-- No production run has used the recipe yet. The rerun of the 10678 tiles waits for the merge.
+- No production run has used the recipe yet. A rerun of the 10678 tiles is planned after the
+  merge.
 
 ## Results in brief
 
@@ -128,7 +129,7 @@ given for both the masked and the unmasked residual.
 |---|---|---|
 | A disc around each saturated star, with a radius of 4 (F212N) or 3 (F480M) times the radius of its saturated area, plus 2 px | `MERGEDCAT_FOOTPRINT_MASK_KFAC=F212N=4,F480M=3`, `MERGEDCAT_FOOTPRINT_MASK_MARGIN_PX=2` | #1361, #1406 |
 | A wider disc around the brightest saturated stars, in two tiers | `MERGEDCAT_FOOTPRINT_MASK_RING_FLUX_MIN=1e6`, `MERGEDCAT_FOOTPRINT_MASK_RING_RADIUS_PX=25`, `MERGEDCAT_FOOTPRINT_MASK_RING2_FLUX_MIN=3e4`, `MERGEDCAT_FOOTPRINT_MASK_RING2_RADIUS_PX=8` | #1364, #1375 |
-| Saturated stars whose fit was rejected and that nothing models | `MERGEDCAT_FOOTPRINT_MASK_REJECTED=1`; in F212N also `MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED=F212N=1,F480M=0` with a flux floor of 5000 and a radius of 0.47″ | #1370, #1418 |
+| Saturated stars whose fit was rejected and that nothing models | `MERGEDCAT_FOOTPRINT_MASK_REJECTED=1`; in F212N also `MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED=F212N=1,F480M=0` with `MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED_FLUX_MIN=5000` and `MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED_RADIUS_ARCSEC=0.47` | #1370, #1418 |
 | A band of 4 px around every saturated pixel of the exposures | `MERGEDCAT_FOOTPRINT_MASK_DQSAT_PX=4` | #1372 |
 | A band of 8 px along the edge of the data | `MERGEDCAT_FOOTPRINT_MASK_EDGE_PX=8` | #1373 |
 
@@ -137,8 +138,15 @@ blanks 4.5 to 15.6 % of the data pixels per tile and band (section 3.2).
 
 ## How the changes are applied
 
-- **Recipe.** `jwst_gc_pipeline/recipes/gc_treasury_nircam_residual.yaml` holds every value
-  above: 43 environment settings and 11 command-line options. `jwst_gc_pipeline/fields.yaml`
+- **Recipe.** `jwst_gc_pipeline/recipes/gc_treasury_nircam_residual.yaml` holds 43 environment
+  settings and 11 command-line options: every value above, plus seven settings and four options
+  that were already on main before this work. Those are `SATSTAR_OPTIN_FILTERS=F480M`,
+  `SATSTAR_ZF_KEEP_FINITE=1`, `SATSTAR_OBS_PK_FROM_CRF=1`, `SATSTAR_QFIT_LOCAL_GATE=1`,
+  `DAOPHOT_HANDOFF_FILTERS=F480M`, `DAOPHOT_HANDOFF_PEAK_MIN_AREA=50`,
+  `DAOPHOT_HANDOFF_RESTORE_ACCEPTED_EXCL_FWHM=1.5`, `--manual-ext-star-prom-robust-min=-1`,
+  `--residual-bg-median-size=0`, `--residual-bg-satstar-mask-fwhm=3.75` and
+  `--manual-seed-round-loose-max=-1` (evidence README, sections 1.1 and 1.2).
+  `jwst_gc_pipeline/fields.yaml`
   names it for 10678 NIRCam. Cataloging applies it by itself at m7 and m8 for F212N and F480M,
   and logs one line when it does. A value set by hand keeps its value, and
   `GC_CATALOG_RECIPE=off` turns the recipe off. `docs/CATALOG_RECIPES.md` describes the
