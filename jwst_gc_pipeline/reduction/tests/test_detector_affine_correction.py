@@ -644,6 +644,30 @@ def test_sw_solver_rows_are_within_band_term_plus_rigid_similarity():
     assert all(c.startswith('[10678 F212N]') for c in tbl.meta['comments'])
 
 
+def test_sw_solver_separation_only_keeps_module_centres_and_drops_inner_scale():
+    """scale_on='separation': same module-centre translations (the closure), but
+    no scale inside a module; the rotation still acts everywhere."""
+    s = _sw_solver()
+    full = s.aggregate(_sw_lines(), _wb())
+    sep = s.aggregate(_sw_lines(), _wb(), scale_on='separation')
+    for r in sep:
+        assert r['m22_ppm'] == 0 and r['m33_ppm'] == 0
+        assert r['m32_ppm'] == pytest.approx(S_TRUE[1], abs=0.01)
+        assert r['m23_ppm'] == -r['m32_ppm']
+    for m in 'AB':
+        tf = np.mean([(r['t_v2_mas'], r['t_v3_mas']) for r in full if r['detector'][3] == m], 0)
+        ts = np.mean([(r['t_v2_mas'], r['t_v3_mas']) for r in sep if r['detector'][3] == m], 0)
+        assert ts == pytest.approx(tf, abs=2e-3)
+    # within a module the detectors differ only by the rotation now
+    a = {r['detector']: np.array([r['t_v2_mas'], r['t_v3_mas']]) for r in sep}
+    piv = {d: np.array(v) for d, v in _sw_lines()[0]['pivots'].items()}
+    th = S_TRUE[1]
+    d = piv['NRCA2'] - piv['NRCA1']
+    assert a['NRCA2'] - a['NRCA1'] == pytest.approx(1e-3 * np.array([-th * d[1], th * d[0]]), abs=2e-3)
+    with pytest.raises(ValueError, match='scale_on'):
+        s.aggregate(_sw_lines(), _wb(), scale_on='inside')
+
+
 def test_sw_solver_refuses_too_few_tiles_mixed_references_and_old_lines():
     s = _sw_solver()
     with pytest.raises(SystemExit, match='only 5 tiles'):

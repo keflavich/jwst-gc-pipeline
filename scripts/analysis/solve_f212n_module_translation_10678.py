@@ -221,9 +221,17 @@ def load_within_band(path, variant=WITHIN_BAND_VARIANT):
             wb['variants'][variant].get('per_tile_summary', {}), wb)
 
 
-def aggregate(lines, within_band):
+def aggregate(lines, within_band, scale_on='all'):
     """Eight table rows (one per SW detector) from the per-tile Roman lines and the
-    within-band module term (``load_within_band``)."""
+    within-band module term (``load_within_band``).
+
+    ``scale_on='all'``: ``S`` acts on every detector, ``t = t_module + 1e-3 S (p - C0)``,
+    ``M = S``.  ``scale_on='separation'``: ``S``'s rotation acts the same way, but its
+    scale moves only the two module centres apart, ``t = t_module + 1e-3 R (p - C0) +
+    1e-3 s (c_module - C0)``, ``M = R``; the module-centre translations, and so the
+    closure, are the same either way."""
+    if scale_on not in ('all', 'separation'):
+        raise ValueError(f'scale_on must be "all" or "separation", not {scale_on!r}')
     from astropy.table import Table
     from jwst_gc_pipeline.reduction.detector_affine_correction import MARKER, TABLE_COLUMNS
     stale = [f"o{r['obs']} {r['mod']}" for r in lines if r.get('daffcorr')]
@@ -276,16 +284,22 @@ def aggregate(lines, within_band):
                 piv.setdefault(det, []).append(v)
     piv = {d: np.mean(v, 0) for d, v in piv.items()}
     c0 = np.mean([piv[d] for d in want], 0)
+    c_mod = {m: np.mean([piv[d] for d in want if d[3] == m], 0) for m in 'AB'}
+    R = np.array([[0.0, -th_urad], [th_urad, 0.0]])
+    M = S if scale_on == 'all' else R
     rows = []
     for det in want:
         dv = piv[det] - c0
-        t = t_mod[det[3]] + 1e-3 * S @ dv
+        if scale_on == 'all':
+            t = t_mod[det[3]] + 1e-3 * S @ dv
+        else:
+            t = t_mod[det[3]] + 1e-3 * R @ dv + 1e-3 * s_ppm * (c_mod[det[3]] - c0)
         t_err = float(np.hypot(0.5 * np.hypot(*ba_err),
                                1e-3 * np.hypot(*dv) * np.hypot(s_err, th_err)))
         rows.append((PROGRAM, det, BAND, 'CLEAR', next(iter(refs[det])), ANCHOR,
                      round(float(t[0]), 3), round(float(t[1]), 3),
-                     round(float(S[0, 0]), 2), round(float(S[0, 1]), 2),
-                     round(float(S[1, 0]), 2), round(float(S[1, 1]), 2),
+                     round(float(M[0, 0]), 2), round(float(M[0, 1]), 2),
+                     round(float(M[1, 0]), 2), round(float(M[1, 1]), 2),
                      round(t_err, 3), round(float(max(s_err, th_err)), 2), n))
     tbl = Table(rows=rows, names=TABLE_COLUMNS)
     pre = f'[{PROGRAM} {BAND}]'
@@ -293,8 +307,11 @@ def aggregate(lines, within_band):
     tiles_note = {k: round(v, 3) if isinstance(v, float) else v for k, v in ba_tiles.items()}
     tbl.meta['comments'] = [
         f'{pre} within-band module term + rigid focal-plane similarity S from Roman 1054 v4 (F213 '
-        f'positions, F213 >= {F213_MIN:g}); t = t_module + 1e-3 S (p - C0), M = S; CORRECTION, '
-        f'added to F212N.',
+        f'positions, F213 >= {F213_MIN:g}); '
+        + ('t = t_module + 1e-3 S (p - C0), M = S' if scale_on == 'all' else
+           "t = t_module + 1e-3 R (p - C0) + 1e-3 s (c_module - C0), M = R (S's rotation R "
+           "everywhere, its scale s on the module separation only)")
+        + '; CORRECTION, added to F212N.',
         f'{pre} within-band ({WITHIN_BAND_VARIANT} frame) mean(D_B) - mean(D_A) = '
         f'({ba[0]:+.3f} +- {ba_err[0]:.3f}, {ba[1]:+.3f} +- {ba_err[1]:.3f}) mas; per-tile '
         f'{tiles_note}.',
@@ -323,6 +340,9 @@ def main(argv=None):
     p.add_argument('--from-jsonl', help='aggregate these per-tile lines instead of measuring')
     p.add_argument('--within-band', required=True,
                    help='JSON from solve_within_band_selfcal_10678.py solve --band F212N')
+    p.add_argument('--scale-on', choices=('all', 'separation'), default='all',
+                   help="where S's scale acts: every detector (all, default) or only the "
+                        "module separation (separation); its rotation acts everywhere")
     p.add_argument('--write', help="replace this program's F212N rows of this ECSV table")
     p.add_argument('-j', '--jobs', type=int, default=8)
     a = p.parse_args(argv)
@@ -351,7 +371,7 @@ def main(argv=None):
     for r in lines:
         if 'error' in r:
             print(f"o{r['obs']} {r['mod']}: {r['error']}")
-    tbl = aggregate(lines, load_within_band(a.within_band))
+    tbl = aggregate(lines, load_within_band(a.within_band), scale_on=a.scale_on)
     print('\n'.join(tbl.meta['comments']))
     tbl.pprint(max_width=200)
     if a.write:
