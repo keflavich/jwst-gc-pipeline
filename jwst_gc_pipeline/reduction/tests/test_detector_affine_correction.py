@@ -6,6 +6,7 @@ rotation-correction tests.
 """
 import ast
 import importlib.util
+import json
 import pathlib
 
 import numpy as np
@@ -202,9 +203,9 @@ def test_shipped_table_sanity():
 
 
 def test_shipped_f480m_rows_are_rotation_only():
-    """F480M carries the module rotation; the shift and the scale are F212N's
-    error (Roman, VIRAC2 and Gaia agree), so copying them would move F480M
-    off the sky."""
+    """F480M carries the module rotation onto the CORRECTED F212N; the shift and
+    the scale are F212N's error (Roman, VIRAC2 and Gaia agree), so copying them
+    would move F480M off the sky."""
     tbl = dac.load_affine_table()
     lw = tbl[tbl['filter'] == 'F480M']
     assert sorted(lw['detector']) == ['NRCALONG', 'NRCBLONG']
@@ -218,29 +219,38 @@ def test_shipped_f480m_rows_are_rotation_only():
         assert r['m23_ppm'] == -r['m32_ppm']
         assert r['m_err_ppm'] < 2
     a, b = (lw[lw['detector'] == d][0] for d in ('NRCALONG', 'NRCBLONG'))
-    # rotation w = m32: NRCALONG ~ -49 urad, NRCBLONG ~ +13 urad
-    assert -60 < a['m32_ppm'] < -40 and 5 < b['m32_ppm'] < 20
+    # rotation w = m32 onto the corrected F212N: NRCALONG ~ -39 urad, NRCBLONG ~ +23
+    # (onto uncorrected F212N they read -49 / +13; the F212N rows rotate by ~+10);
+    # a direct per-frame Roman fit of F480M gives -36 / +24
+    assert -45 < a['m32_ppm'] < -30 and 15 < b['m32_ppm'] < 30
+    sw = tbl[tbl['filter'] == 'F212N']
+    w_sw = np.mean((sw['m32_ppm'] - sw['m23_ppm']) / 2)
+    assert a['m32_ppm'] - w_sw == pytest.approx(-49.2, abs=3)
+    assert b['m32_ppm'] - w_sw == pytest.approx(+12.9, abs=3)
 
 
-def test_shipped_f212n_rows_are_one_antisymmetric_module_shift():
-    """F212N carries the 10678 module shift: one translation per module on
-    all four detectors, equal and opposite between modules (the common part
-    is the field tie), along the module axis (~V2), no matrix."""
+def test_shipped_f212n_rows_are_module_term_plus_one_similarity():
+    """F212N carries the 10678 within-band module term (equal and opposite
+    between the modules; the common part is the field tie) plus ONE rigid
+    similarity of the SW focal plane from Roman, about the SW centre."""
     tbl = dac.load_affine_table()
     sw = tbl[tbl['filter'] == 'F212N']
     assert sorted(sw['detector']) == [f'NRC{m}{i}' for m in 'AB' for i in range(1, 5)]
-    assert set(sw['anchor_filter']) == {'ROMAN_F213'}
+    assert set(sw['anchor_filter']) == {'SELFCAL+ROMAN_F213'}
     assert len(set(sw['distortion_ref'])) == 8
+    mats = {(r['m22_ppm'], r['m23_ppm'], r['m32_ppm'], r['m33_ppm']) for r in sw}
+    assert len(mats) == 1
+    m22, m23, m32, m33 = mats.pop()
+    assert m22 == m33 and m23 == -m32                 # a similarity
+    assert -20 < m22 < 0 and 0 < m32 < 20             # ~ -9 ppm, ~ +10 urad
     for r in sw:
-        assert r['m22_ppm'] == r['m23_ppm'] == r['m32_ppm'] == r['m33_ppm'] == 0
-        assert r['t_err_mas'] < 0.3
-    ta = {(r['t_v2_mas'], r['t_v3_mas']) for r in sw if r['detector'].startswith('NRCA')}
-    tb = {(r['t_v2_mas'], r['t_v3_mas']) for r in sw if r['detector'].startswith('NRCB')}
-    assert len(ta) == 1 and len(tb) == 1
-    (a2, a3), (b2, b3) = ta.pop(), tb.pop()
-    assert a2 == -b2 and a3 == -b3
-    # NRCA moves toward -V2 (Roman minus F212N A-B = -5.2 mas along V2)
-    assert -3.5 < a2 < -1.5 and abs(a3) < 0.2 * abs(a2)
+        assert r['t_err_mas'] < 0.3 and r['m_err_ppm'] < 3
+    ta = np.mean([(r['t_v2_mas'], r['t_v3_mas']) for r in sw if r['detector'].startswith('NRCA')], 0)
+    tb = np.mean([(r['t_v2_mas'], r['t_v3_mas']) for r in sw if r['detector'].startswith('NRCB')], 0)
+    assert ta + tb == pytest.approx([0, 0], abs=0.01)
+    # A-B: within-band (-3.9, -2.5) plus S over the ~175" module separation
+    # (-1.7, +1.7) ~ (-5.6, -0.8); Roman minus F212N reads (-5.6, -0.8)
+    assert -6.5 < ta[0] - tb[0] < -4.5 and abs(ta[1] - tb[1]) < 1.5
 
 
 def test_merge_table_rows_replaces_only_its_program_filter(tmp_path):
@@ -495,17 +505,36 @@ def test_solver_refuses_inputs_that_already_carry_the_correction(tmp_path, catal
     clean = [dict(obs=f'{i:03d}', mod=m, t=[0.0, 0.0], M=[[0.0, 0.0], [0.0, 0.0]], refs=[REF])
              for i in range(2, 22) for m in ('nrca', 'nrcb')]
     with pytest.raises(SystemExit, match=dac.MARKER):
-        s.aggregate(clean + [r])
-    assert len(s.aggregate(clean)) == 2
+        s.aggregate(clean + [r], _empty_anchor_table(tmp_path))
+    assert len(s.aggregate(clean, _empty_anchor_table(tmp_path))) == 2
+
+
+def _empty_anchor_table(tmp_path):
+    path = tmp_path / 'anchor_none.ecsv'
+    _table([_row(det='NRCALONG', filt='F480M')]).write(path, format='ascii.ecsv', overwrite=True)
+    return path
+
+
+def _anchor_table(tmp_path, th_a=10.0, th_b=10.0):
+    """A table whose F212N rows carry rotations th_a (NRCA) / th_b (NRCB), plus scale and
+    shift that must NOT reach F480M."""
+    path = tmp_path / 'anchor.ecsv'
+    rows = []
+    for m, th in (('A', th_a), ('B', th_b)):
+        for i in range(1, 5):
+            rows.append(_row(det=f'NRC{m}{i}', filt='F212N', t=(-2.0 if m == 'A' else 2.0, 0.5),
+                             m=((-9.0, -th), (th, -9.0))))
+    _table(rows).write(path, format='ascii.ecsv', overwrite=True)
+    return path
 
 
 
-def test_solver_stores_only_the_rotation():
+def test_solver_stores_only_the_rotation(tmp_path):
     """Shift and symmetric matrix part are measured and noted, not applied."""
     s = _solver()
     lines = [dict(obs=f'{i:03d}', mod=m, t=[3.0, -0.1], M=[[18.0, 61.0 + (i % 3)], [-37.0, 12.0]],
                   refs=[REF]) for i in range(2, 22) for m in ('nrca', 'nrcb')]
-    tbl = s.aggregate(lines)
+    tbl = s.aggregate(lines, _empty_anchor_table(tmp_path))
     for r in tbl:
         assert r['t_v2_mas'] == 0 and r['t_v3_mas'] == 0
         assert r['m22_ppm'] == 0 and r['m33_ppm'] == 0
@@ -515,7 +544,35 @@ def test_solver_stores_only_the_rotation():
     assert all(c.startswith('[10678 F480M]') for c in tbl.meta['comments'])
 
 
-# --- the F212N module-translation solver -----------------------------------
+def _lw_lines(anchor_daffcorr=False):
+    return [dict(obs=f'{i:03d}', mod=m, t=[0.0, 0.0], M=[[0.0, 40.0], [-40.0, 0.0]], refs=[REF],
+                 anchor_daffcorr=anchor_daffcorr) for i in range(2, 22) for m in ('nrca', 'nrcb')]
+
+
+def test_solver_adds_the_uncorrected_anchor_rotation_only(tmp_path):
+    """Measured onto UNCORRECTED F212N, the F212N rows' rotation is added (per
+    module); their scale and shift are F212N's own error and are not."""
+    s = _solver()
+    tbl = s.aggregate(_lw_lines(), _anchor_table(tmp_path, th_a=10.0, th_b=6.0))
+    a, b = (tbl[tbl['detector'] == d][0] for d in ('NRCALONG', 'NRCBLONG'))
+    assert a['m32_ppm'] == pytest.approx(-40.0 + 10.0, abs=0.01)
+    assert b['m32_ppm'] == pytest.approx(-40.0 + 6.0, abs=0.01)
+    for r in tbl:
+        assert r['m23_ppm'] == -r['m32_ppm']
+        assert r['m22_ppm'] == r['m33_ppm'] == 0
+        assert r['t_v2_mas'] == r['t_v3_mas'] == 0
+
+
+def test_solver_adds_nothing_onto_a_corrected_anchor_and_refuses_a_mix(tmp_path):
+    s = _solver()
+    tbl = s.aggregate(_lw_lines(anchor_daffcorr=True), _anchor_table(tmp_path))
+    assert all(r['m32_ppm'] == pytest.approx(-40.0, abs=0.01) for r in tbl)
+    mixed = _lw_lines() + _lw_lines(anchor_daffcorr=True)[:2]
+    with pytest.raises(SystemExit, match='some carry'):
+        s.aggregate(mixed, _anchor_table(tmp_path))
+
+
+# --- the F212N solver: within-band module term + Roman similarity ----------
 
 def _sw_solver():
     path = _REPO / 'scripts' / 'analysis' / 'solve_f212n_module_translation_10678.py'
@@ -525,45 +582,94 @@ def _sw_solver():
     return mod
 
 
-def _sw_line(obs, mod, t, pv2, refs=None):
+WB_BA = np.array([-3.9, -2.5])            # within-band mean(D_B) - mean(D_A), mas
+S_TRUE = (-9.0, 10.0)                     # rigid similarity Roman leaves: scale ppm, rotation urad
+
+
+def _sw_line(obs, mod, pv2, refs=None, s_true=S_TRUE, common=(1.0, -0.5)):
+    """One tile/module whose Roman module-centre translation is what a within-band
+    term WB_BA plus a rigid similarity s_true about the SW centre would leave."""
     dets = [f'{mod.upper()}{i}' for i in range(1, 5)]
+    pivots = {d: [pv2 + (i - 2.5) * 33.0, -493.0 + (i % 2) * 33.0] for i, d in enumerate(dets, 1)}
+    centre = np.mean(list(pivots.values()), 0)
+    c0 = np.array([-1.5, -476.5])         # mean of the A (pv2=86) and B (pv2=-89) centres
+    s_ppm, th = s_true
+    S = np.array([[s_ppm, -th], [th, s_ppm]])
+    # residual Roman - JWST = -(error); error_A = -WB_BA/2, error_B = +WB_BA/2 (D gauge),
+    # plus the rigid similarity Roman sees; the common part is the field tie
+    err = (-0.5 if mod == 'nrca' else 0.5) * WB_BA
+    t = -err + 1e-3 * S @ (centre - c0) + np.asarray(common)
     return dict(obs=obs, mod=mod, n=500, t=list(t), sem=[0.3, 0.3], tie=[0.0, 0.0],
                 refs=refs or {d: [f'jwst_nircam_distortion_{d}.asdf'] for d in dets},
-                pivots={d: [pv2 + (i - 2.5) * 33.0, -493.0 + (i % 2) * 33.0]
-                        for i, d in enumerate(dets, 1)}, frame='x')
+                pivots=pivots, frame='x',
+                sim=dict(centre=centre.tolist(), t=t.tolist(), s_ppm=s_ppm, th_urad=th, n=500))
 
 
-def _sw_lines(n=20, ta=(-4.1, -0.9), tb=(1.1, 0.0)):
-    return [_sw_line(f'{i:03d}', 'nrca', ta, 86.0) for i in range(n)] + \
-           [_sw_line(f'{i:03d}', 'nrcb', tb, -89.0) for i in range(n)]
+def _sw_lines(n=20, **kw):
+    return [_sw_line(f'{i:03d}', 'nrca', 86.0, **kw) for i in range(n)] + \
+           [_sw_line(f'{i:03d}', 'nrcb', -89.0, **kw) for i in range(n)]
 
 
-def test_sw_solver_splits_the_module_difference_along_the_axis():
-    """A-B goes half to each module with opposite signs, projected on the
-    module axis; the common part (the field tie) and the across-axis part
-    are not applied."""
+def _wb(ba=WB_BA):
+    return (np.asarray(ba, float), np.array([0.02, 0.03]), {}, {})
+
+
+def test_sw_solver_rows_are_within_band_term_plus_rigid_similarity():
+    """Rows = within-band module translation + S about the SW centre; S is what
+    closes the Roman module-centre A-B after the within-band rows; the common
+    part (field tie) is not applied."""
     s = _sw_solver()
-    tbl = s.aggregate(_sw_lines())
+    tbl = s.aggregate(_sw_lines(), _wb())
     assert sorted(tbl['detector']) == [f'NRC{m}{i}' for m in 'AB' for i in range(1, 5)]
-    a = tbl[tbl['detector'] == 'NRCA2'][0]
-    b = tbl[tbl['detector'] == 'NRCB3'][0]
-    # axis is pure +V2 here; A-B along V2 = -5.2 -> A gets -2.6, B +2.6
-    assert a['t_v2_mas'] == pytest.approx(-2.6, abs=1e-3)
-    assert b['t_v2_mas'] == pytest.approx(+2.6, abs=1e-3)
-    assert a['t_v3_mas'] == pytest.approx(0.0, abs=1e-3)
-    assert a['t_v2_mas'] + b['t_v2_mas'] == pytest.approx(0.0, abs=1e-9)
-    assert set(tbl['anchor_filter']) == {'ROMAN_F213'}
+    assert set(tbl['anchor_filter']) == {'SELFCAL+ROMAN_F213'}
+    for r in tbl:     # one similarity on every detector
+        assert r['m22_ppm'] == pytest.approx(S_TRUE[0], abs=0.01)
+        assert r['m33_ppm'] == r['m22_ppm']
+        assert r['m32_ppm'] == pytest.approx(S_TRUE[1], abs=0.01)
+        assert r['m23_ppm'] == -r['m32_ppm']
+    T = {r['detector']: np.array([r['t_v2_mas'], r['t_v3_mas']]) for r in tbl}
+    a = np.mean([T[f'NRCA{i}'] for i in range(1, 5)], 0)
+    b = np.mean([T[f'NRCB{i}'] for i in range(1, 5)], 0)
+    assert a + b == pytest.approx([0.0, 0.0], abs=2e-3)          # no field tie
+    # the A-B of the rows = within-band term + the similarity over the module separation
+    sep = np.array([86.0 + 89.0, 0.0])
+    S = np.array([[S_TRUE[0], -S_TRUE[1]], [S_TRUE[1], S_TRUE[0]]])
+    assert a - b == pytest.approx(WB_BA + 1e-3 * S @ sep, abs=2e-3)
+    # a pure within-band term (no similarity) gives a pure module translation
+    tbl0 = s.aggregate(_sw_lines(s_true=(0.0, 0.0)), _wb())
+    for r in tbl0:
+        sign = 1 if r['detector'].startswith('NRCA') else -1
+        assert (r['t_v2_mas'], r['t_v3_mas']) == pytest.approx(tuple(sign * WB_BA / 2), abs=2e-3)
+        assert r['m22_ppm'] == pytest.approx(0, abs=0.01) and r['m32_ppm'] == pytest.approx(0, abs=0.01)
     assert all(c.startswith('[10678 F212N]') for c in tbl.meta['comments'])
 
 
-def test_sw_solver_refuses_too_few_tiles_and_mixed_references():
+def test_sw_solver_refuses_too_few_tiles_mixed_references_and_old_lines():
     s = _sw_solver()
     with pytest.raises(SystemExit, match='only 5 tiles'):
-        s.aggregate(_sw_lines(n=5))
+        s.aggregate(_sw_lines(n=5), _wb())
     lines = _sw_lines()
     lines[0]['refs'] = {f'NRCA{i}': ['other.asdf'] for i in range(1, 5)}
     with pytest.raises(SystemExit, match='several distortion references'):
-        s.aggregate(lines)
+        s.aggregate(lines, _wb())
+    lines = _sw_lines()
+    del lines[3]['sim']
+    with pytest.raises(SystemExit, match='without the module similarity'):
+        s.aggregate(lines, _wb())
+
+
+def test_sw_solver_reads_the_within_band_json(tmp_path):
+    s = _sw_solver()
+    path = tmp_path / 'wb.json'
+    md = dict(V2=[-3.9, 0.02], V3=[-2.5, 0.03])
+    path.write_text(json.dumps(dict(program='10678', band='F212N',
+                                    variants=dict(dva=dict(module_B_minus_A=md)))))
+    ba, err, _, _ = s.load_within_band(path)
+    assert ba.tolist() == [-3.9, -2.5] and err.tolist() == [0.02, 0.03]
+    path.write_text(json.dumps(dict(program='10678', band='F480M',
+                                    variants=dict(dva=dict(module_B_minus_A=md)))))
+    with pytest.raises(SystemExit, match='not 10678 F212N'):
+        s.load_within_band(path)
 
 
 @pytest.mark.parametrize('catalog_marked, frame_marked', [(True, False), (False, True)])
@@ -585,4 +691,4 @@ def test_sw_solver_refuses_inputs_that_already_carry_the_correction(tmp_path, ca
     r = s.measure((str(tmp_path), obs, 'nrca'))
     assert r['daffcorr'] and dac.MARKER in r['error']
     with pytest.raises(SystemExit, match=dac.MARKER):
-        s.aggregate(_sw_lines() + [r])
+        s.aggregate(_sw_lines() + [r], _wb())

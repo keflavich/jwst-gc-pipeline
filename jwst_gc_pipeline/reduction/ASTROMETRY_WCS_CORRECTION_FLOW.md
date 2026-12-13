@@ -656,63 +656,83 @@ the shift and 1.0–1.8 ppm for the matrix.
 | NRCALONG | (+2.97, −0.13) mas | [[+18.4, +61.2], [−37.1, +12.1]] ppm |
 | NRCBLONG | (−2.80, −0.18) mas | [[+19.1, −12.7], [+13.1, +35.7]] ppm |
 
-**Which band carries which part.** A relative measurement cannot say which
-band is wrong. Three external references can, and they agree:
+**Which band carries which part.** A cross-band measurement cannot say which
+band is wrong. Two kinds of check can: the band against itself, and external
+references.
 
-- Roman 1054 v4: F213 positions, Gaia-tied, observed 2026-09-29..10-12, about
-  two weeks after 10678.
-- VIRAC2.
-- Gaia DR3.
-
-Each part of the term is carried by one band:
-
-1. **Module shift: F212N's, and only in 10678.**
-   - Against Roman, F212N's NRCA−NRCB translation along the module axis (V2)
-     is −5.28 ± 0.23 mas over 67 tiles (tile scatter 1.9 mas). F480M's is
-     +0.6 ± 0.2 mas.
-   - A reference-free check gives the same result. Each SW detector was
-     matched to the LW detector of the same exposure. Every 10678 tile checked
-     gives about −5 mas, ranging −4.0 to −7.7 from tile to tile. This holds on
-     the stock `_cal` frames as well as on ours.
-   - Every other NIRCam data set checked, 2022-09 to 2026-04, gives −3 to
-     +3 mas (mostly within ±1.5). That includes program 9257, which observed
-     the same F212N + F480M pair in 2025-09 (−0.8 mas).
-   - Ruled out: the distortion and filteroffset references (9257 uses the
-     same files), DVA, the roll correction, the offsets table and the
-     catalog stage.
+1. **Module shift: F212N's own, and only in 10678.**
+   - The decisive check is within F212N, with no other band or catalog
+     (`scripts/analysis/solve_within_band_selfcal_10678.py`). Overlapping
+     F212N frames of different exposures are tied (verified swept tie, then
+     same-star pairs), and `r = (E[exp2] + D[det2]) − (E[exp1] + D[det1])` is
+     solved over all frame pairs, with one shift `E` per exposure and one `D`
+     per detector.
+   - In the DVA-corrected V2/V3 frame the module term mean(D_B) − mean(D_A)
+     is (−3.92 ± 0.02, −2.48 ± 0.03) mas over 68 tiles. The tile-to-tile
+     scatter is 0.08 / 0.20 mas over the 67 tiles that solve alone; o113,
+     the guide-star re-acquisition tile, does not. An own windowed-centroid extraction on the stock
+     `_cal` frames of o060–o069 gives −4.9 / −2.6.
+   - The same solve gives −0.6 / +0.3 for 10678 F480M and +0.6 / +0.3 for
+     program 9257 F212N (the same F212N + F480M pair, 2025-09, with the same
+     CRDS context and distortion and filteroffset references).
+   - Cross-band and external checks agree. Against the LW detector of the
+     same exposure, every 10678 tile gives about −5 mas along V2. Every other
+     NIRCam data set checked, 2022-09 to 2026-04, gives −3 to +3 mas.
+   - Ruled out: the distortion and filteroffset references, DVA, the roll
+     correction, the offsets table and the catalog stage.
    - The cause is not known. The only observing-configuration difference
      found is NINTS=2 / NGROUPS=4 in 10678, against 1 / 5 in 9257 and
      NGC 6334.
-2. **Module rotation: F480M's.** Values are reference − JWST, in µrad:
+2. **A rigid similarity of the whole F212N focal plane, seen only against
+   Roman.**
+   - The within-band solve cannot see one scale and one rotation of all
+     eight detectors together, because each exposure's shift absorbs them.
+   - Roman 1054 v4 fixes them. It uses F213 positions, is tied to Gaia, and
+     was observed 2026-09-29..10-12, three to five weeks after 10678.
+   - After the within-band shift, the Roman module-centre translations of
+     NRCA and NRCB still differ. Per tile, that difference over the 173.6″
+     module separation is a scale and a rotation `S`. Over 67 tiles, `S` is
+     −9.8 ± 1.3 ppm and +9.7 ± 1.7 µrad (tile scatter 11 ppm, 14 µrad). An
+     independent per-tile closure on the same catalogs gave −8.9 ± 1.6 and
+     +10.4 ± 1.8.
+   - The rotation is close to F212N's own module rotation against Roman
+     (+12 / +10 µrad) and to a per-frame Roman fit (+11.5 ± 1.2).
+   - The scale belongs to F212N only, since F480M's module separation agrees
+     with Roman. A per-frame comparison with 9257 suggests that −6.5 ± 2.5 ppm
+     of it is specific to 10678.
+   - Data-qa#393 has the decomposition.
+3. **F480M module rotation: F480M's.** Values are reference − JWST, in µrad:
 
    | band | vs Roman | vs VIRAC2 | vs Gaia |
    |---|---|---|---|
    | F480M (NRCA / NRCB) | −34 / +22 | −25 / +18 | −31 / +26 |
-   | F212N (NRCA / NRCB) | +12 / +10 | | |
 
-   F212N's two modules share one small rotation.
-3. **Within-module scale: F212N's, and static.**
+   The LW−SW rotation is about the same in 9257, so this term is probably
+   static. It is applied to 10678 only, where it was measured.
+4. **Within-module scale: F212N's, and static.**
    - In every SW filter and every epoch checked, the four detectors of a
      module sit −15 to −55 ppm too far apart against Roman. F480M is about 0.
    - This affects all programs, so it is **not** corrected here.
    - It leaves ≤1.7 mas at the edge of an LW detector.
 
 **What the table holds.**
-- **F480M** (`NRCALONG`, `NRCBLONG`): the rotation part only, i.e. the
-  antisymmetric part of the matrix above.
-  - The values are −49.2 ± 1.1 and +12.9 ± 1.0 µrad.
-  - There is no shift and no scale.
-  - Anchor: F212N.
-- **F212N** (`NRCA1-4`, `NRCB1-4`): one translation per module, applied to
-  all four of its detectors.
-  - Each module moves by ±(A−B)/2 along the module axis, onto Roman
-    (anchor `ROMAN_F213`), with no matrix.
+- **F212N** (`NRCA1-4`, `NRCB1-4`), with anchor `SELFCAL+ROMAN_F213`:
+  - Each detector gets its module's within-band shift, ±(B−A)/2 (`+` on
+    NRCA), plus `S` applied about the SW focal-plane centre `C0` (the mean of
+    the eight detector centres): `t = t_module + 1e-3·S·(p − C0)`, `M = S`.
   - The common part (A+B)/2 is the field tie, which the offsets table owns.
-  - The across-axis component is not applied. It is −0.9 ± 0.3 mas, and
-    F480M shows a similar −0.6 ± 0.3 mas.
+- **F480M** (`NRCALONG`, `NRCBLONG`), with anchor F212N: the rotation part
+  only, i.e. the antisymmetric part of the F212N−F480M matrix, measured onto
+  the **corrected** F212N.
+  - The solver measures onto uncorrected F212N and adds the F212N rows'
+    rotation. That gives −49.2 + 9.7 = −39.4 µrad on NRCA and
+    +12.9 + 9.7 = +22.6 µrad on NRCB, ±1.0 each.
+  - A direct per-frame Roman fit of F480M gives −35.7 ± 2.7 and
+    +24.2 ± 2.5.
+  - There is no shift and no scale.
 
-With both applied, the predicted F212N−F480M module separation falls from
-5.8 mas to about 0.5 mas.
+With both applied, the F212N and F480M module separations both agree with
+Roman, and so with each other.
 
 **Why a new correction.** None of the existing tools can remove a per-module
 term:
@@ -734,8 +754,8 @@ instrument-frame term, measured once on all tiles, keyed on the distortion
 reference, and applied before the tie. It is the same class as
 `filter_frame_correction`. The F212N module shifts are equal and opposite.
 The visit bulk the table holds therefore moves only by the star-count
-imbalance between the modules times 2.6 mas (≲0.5 mas), and the m2 checkpoint
-re-measures it.
+imbalance between the modules times ~2.3 mas (≲0.5 mas), and the m2
+checkpoint re-measures it.
 
 **The correction.** `v' = p + (I + M·1e-6)(v − p) + t·1e-3` arcsec, applied to
 the `detector → v2v3` stage only, where `p` is the V2/V3 of pixel
@@ -764,11 +784,16 @@ the `detector → v2v3` stage only, where `p` is the V2/V3 of pixel
   without the correction. Regenerate it from `_cal`. For 10678 this now means
   **both** bands.
 
-Solvers (each replaces only its own rows via `merge_table_rows`):
-- F480M: `scripts/analysis/solve_detector_affine_10678.py`.
-- F212N: `scripts/analysis/solve_f212n_module_translation_10678.py`.
+Solvers (each replaces only its own rows via `merge_table_rows`), in order:
+1. `scripts/analysis/solve_within_band_selfcal_10678.py pairs`, then `solve
+   --json`: the within-band module term.
+2. F212N: `scripts/analysis/solve_f212n_module_translation_10678.py
+   --within-band <json>`.
+3. F480M: `scripts/analysis/solve_detector_affine_10678.py`. It reads the
+   F212N rows' rotation from the table (`--anchor-table`), so it runs after
+   step 2.
 
-Both run with `--jsonl`, then `--from-jsonl … --write`.
+Steps 2 and 3 run with `--jsonl`, then `--from-jsonl … --write`.
 
 ---
 

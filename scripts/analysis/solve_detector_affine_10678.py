@@ -23,9 +23,16 @@ agree; see ``detector_affine_correction.py``), so moving F480M by them would
 copy F212N's error into F480M.  The F212N module shift is corrected on F212N
 itself (``solve_f212n_module_translation_10678.py``); the full measured
 affine is kept in the table notes.  The stored values are the CORRECTION to
-add to F480M (F212N minus F480M).  A translation of the F212N anchor does not
-change the fitted matrix, so the anchor may or may not carry its own
-``DAFFCORR`` shift.
+add to F480M (F212N minus F480M).
+
+The anchor is the CORRECTED F212N.  Its rows (``solve_f212n_module_translation_
+10678.py``) carry a rigid focal-plane rotation as well as translations, and a
+rotation of the anchor does change the fitted matrix.  So when the F212N
+catalogs are uncorrected (no ``DAFFCORR``), the rotation of the F212N rows of
+the same module (the antisymmetric part of their matrix, read from
+``--anchor-table``) is added to the measured one; when they are all corrected
+it is already in the measurement and nothing is added; a mix is refused.  The
+F212N scale and translations are F212N's own error and are not added.
 
 The table must be solved on UNCORRECTED F480M.  Once tiles are regenerated
 with the table applied, their catalogs and frames measure only the residual,
@@ -87,6 +94,7 @@ def measure(args):
         return dict(obs=obs, mod=mod, daffcorr=corrected,
                     error=f'{len(corrected)} input(s) already carry {MARKER} (would measure the '
                           f'residual, not the term): {corrected[:3]}')
+    anchor_daffcorr = bool(at.meta.get(MARKER))
     anc = catalog_coords(at)[select_reliable_stars(at)]
     co = catalog_coords(bt)[select_reliable_stars(bt)]
     g = measure_offset(co, anc, sweep=True)
@@ -124,21 +132,41 @@ def measure(args):
     if not per:
         return dict(obs=obs, mod=mod, error=f'no {BAND} {det} frames')
     return dict(obs=obs, mod=mod, nexp=len(per), n=per[0]['n'], refs=sorted(refs),
+                anchor_daffcorr=anchor_daffcorr,
                 t=np.mean([p['t'] for p in per], 0).tolist(),
                 M=np.mean([p['M'] for p in per], 0).tolist(),
                 rms=per[0]['rms'], xc=per[0]['xc'], pivot=per[0]['pivot'])
 
 
-def aggregate(lines):
-    """One table row per LW detector from the per-tile lines."""
+def anchor_rotation(table_path, mod):
+    """Rotation (urad) of this program's F212N rows on module ``mod``: the mean
+    antisymmetric part of their matrices; 0 if there are none."""
+    from jwst_gc_pipeline.reduction.detector_affine_correction import load_affine_table
+    t = load_affine_table(table_path)
+    sel = [r for r in t if str(r['program']) == PROGRAM and r['filter'] == ANCHOR
+           and str(r['detector']).upper().startswith(mod.upper())]
+    if not sel:
+        return 0.0, 0
+    return float(np.mean([(r['m32_ppm'] - r['m23_ppm']) / 2 for r in sel])), len(sel)
+
+
+def aggregate(lines, anchor_table=None):
+    """One table row per LW detector from the per-tile lines.  ``anchor_table``: the
+    table holding the F212N rows whose rotation is added (see the module notes)."""
     from astropy.table import Table
-    from jwst_gc_pipeline.reduction.detector_affine_correction import MARKER, TABLE_COLUMNS
+    from jwst_gc_pipeline.reduction.detector_affine_correction import (
+        MARKER, TABLE, TABLE_COLUMNS)
     stale = [f"o{r['obs']} {r['mod']}" for r in lines if r.get('daffcorr')]
     if stale:
         raise SystemExit(f'{len(stale)} tile/module(s) measured inputs that already carry {MARKER} '
                          f'({", ".join(stale[:8])}); solve on uncorrected {BAND} '
                          f'(DETECTOR_AFFINE_CORRECTION=0 in a scratch reduction)')
     good = [r for r in lines if 'error' not in r]
+    states = {bool(r.get('anchor_daffcorr')) for r in good}
+    if len(states) > 1:
+        raise SystemExit(f'{ANCHOR} anchor catalogs: some carry {MARKER} and some do not; '
+                         f'solve against one state')
+    anchor_corrected = states == {True}
     pre = f'[{PROGRAM} {BAND}]'
     rows, notes = [], []
     for mod in ('nrca', 'nrcb'):
@@ -154,17 +182,23 @@ def aggregate(lines):
         n = len(r)
         # rotation only: the antisymmetric part of each tile's matrix
         w = (Mx[:, 1, 0] - Mx[:, 0, 1]) / 2
-        w_mean, w_err = float(w.mean()), float(w.std(ddof=1) / np.sqrt(n))
+        w_meas, w_err = float(w.mean()), float(w.std(ddof=1) / np.sqrt(n))
+        w_anchor, n_anchor = ((0.0, 0) if anchor_corrected
+                              else anchor_rotation(anchor_table or TABLE, mod))
+        w_mean = w_meas + w_anchor
         t, m = T.mean(0), Mx.mean(0)
         rows.append((PROGRAM, f'{mod.upper()}LONG', BAND, 'CLEAR', refs.pop(), ANCHOR,
                      0.0, 0.0, 0.0, round(-w_mean, 2), round(w_mean, 2), 0.0,
                      0.0, round(w_err, 2), n))
-        notes.append(f'{pre} {mod}: rotation {w_mean:+.2f} +- {w_err:.2f} urad applied (tile '
-                     f'scatter {w.std(ddof=1):.1f}); NOT applied (F212N\'s error): shift '
+        notes.append(f'{pre} {mod}: rotation {w_mean:+.2f} +- {w_err:.2f} urad applied = measured '
+                     f'onto {"corrected" if anchor_corrected else "uncorrected"} {ANCHOR} '
+                     f'{w_meas:+.2f} (tile scatter {w.std(ddof=1):.1f}) + {ANCHOR} row rotation '
+                     f'{w_anchor:+.2f} ({n_anchor} rows); NOT applied (F212N\'s error): shift '
                      f'{t.round(2).tolist()} mas, full matrix {m.round(1).tolist()} ppm')
     tbl = Table(rows=rows, names=TABLE_COLUMNS)
     tbl.meta['comments'] = [
-        f'{pre} module rotation of F480M onto F212N (m7 cross-filter gate); no shift, no scale.',
+        f'{pre} module rotation of F480M onto the corrected F212N (m7 cross-filter gate); no '
+        f'shift, no scale.',
         f'{pre} solved {datetime.date.today().isoformat()} by '
         f'scripts/analysis/solve_detector_affine_10678.py from the {STAGE} vetted catalogs; '
         f'same-star pairs after a verified swept tie.',
@@ -178,6 +212,8 @@ def main(argv=None):
     p.add_argument('--jsonl', help='write per-tile lines here')
     p.add_argument('--from-jsonl', help='aggregate these per-tile lines instead of measuring')
     p.add_argument('--write', help="replace this program's F480M rows of this ECSV table")
+    p.add_argument('--anchor-table', help='table holding the F212N rows whose rotation is added '
+                                          '(default: --write if given, else the in-repo table)')
     p.add_argument('-j', '--jobs', type=int, default=8)
     a = p.parse_args(argv)
     if a.from_jsonl:
@@ -200,7 +236,7 @@ def main(argv=None):
     for r in lines:
         if 'error' in r:
             print(f"o{r['obs']} {r['mod']}: {r['error']}")
-    tbl = aggregate(lines)
+    tbl = aggregate(lines, a.anchor_table or a.write)
     print('\n'.join(tbl.meta['comments']))
     tbl.pprint(max_width=200)
     if a.write:

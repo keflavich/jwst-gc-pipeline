@@ -1,36 +1,43 @@
 #!/usr/bin/env python
-"""Solve the gc-treasury (10678) F212N per-module translation against Roman.
+"""Solve the gc-treasury (10678) F212N detector rows: within-band module term + Roman similarity.
 
-In 10678 the two NIRCam short-wave modules sit ~5 mas too far apart along the
-module axis (V2), relative to the long-wave F480M modules of the same
-exposures and relative to the sky.  The same F212N+F480M pair in program 9257
-(2025-09) and NIRCam data of 2022-09..2026-04 do not show it, the stock
-``_cal`` frames carry it, and it is constant across the 2026-09 campaign
-within the tile-to-tile scatter (see ``detector_affine_correction.py``).
+In 10678 the two NIRCam short-wave modules sit ~4-6 mas too far apart, relative
+to each other's own frames (a self-consistency failure: see
+``solve_within_band_selfcal_10678.py``), relative to the long-wave F480M modules
+of the same exposures and relative to the sky.  Program 9257 (the same F212N +
+F480M pair, 2025-09) does not show it (see ``detector_affine_correction.py``).
 
-For every tile and module that has an m7 vetted F212N catalog:
+The rows come from two measurements, each used for the part it can see:
 
-1. tie F212N to the Roman 1054 v4 astrometric reference subset (F213 positions,
-   ``~confused & pos_from_astro_bands & n_astro >= 3 & f213_n >= 1 &
-   f213_mag >= 15``) with the swept offset histogram (``measure_offset``,
-   ``confirm_windows=True``) and require a verified, unswept tie under 45 mas;
-2. take same-star pairs from a one-cell ``local_residual_map`` (0.15" match
-   radius), which pairs the RIGHT star only because step 1 verified the tie;
-3. push both positions of each pair through the GWCS ``world -> v2v3`` of the
-   tile's first F212N exposure of that module;
-4. take the 3-sigma-clipped mean of Roman minus JWST in V2/V3: the module's
-   translation for that tile.
+1. WITHIN-BAND (``solve_within_band_selfcal_10678.py solve``, ``dva`` variant):
+   the module term mean(D_B) - mean(D_A) in V2 and V3, from frame-pair overlaps
+   of F212N alone.  Reference-free and measured in every tile, but blind to a
+   rigid similarity (one scale, one rotation) of the whole focal plane.
+2. ROMAN 1054 v4 fixes that similarity.  For every tile and module with an m7
+   vetted F212N catalog:
+   a. tie F212N to the Roman astrometric reference subset (F213 positions,
+      ``~confused & pos_from_astro_bands & n_astro >= 3 & f213_n >= 1 &
+      f213_mag >= 15``) with the swept offset histogram (``measure_offset``,
+      ``confirm_windows=True``) and require a verified, unswept tie under 45 mas;
+   b. take same-star pairs from a one-cell ``local_residual_map`` (0.15" match
+      radius), which pairs the RIGHT star only because step a verified the tie;
+   c. push both positions of each pair through the GWCS ``world -> v2v3`` of the
+      tile's first F212N exposure of that module, and fit Roman minus JWST with a
+      similarity (translation, scale, rotation) about the module centre (the mean
+      V2V3 of its four detector centres), 3.5-sigma clipped.
+   After the within-band translation, the module-centre translations of the two
+   modules must agree.  Per tile, the residual A-B translation ``dr`` and the
+   A-B centre separation ``dc`` give the similarity ``S`` with
+   ``dr = 1e-3 [[s, -th], [th, s]] dc``; ``S`` is averaged over tiles.
 
-The aggregate keeps tiles with both modules and averages ``d = t_A - t_B``.
-The common part ``(t_A + t_B) / 2`` is the field tie (the offsets table owns
-it) and is NOT corrected.  The correction is the projection of ``d`` on the
-module axis ``u`` (unit vector from the mean NRCB detector centre to the mean
-NRCA one, ~V2), split antisymmetrically: ``+(d.u)/2 u`` on every NRCA
-detector and ``-(d.u)/2 u`` on every NRCB detector.  The orthogonal component
-is reported, not applied: Roman measures a similar one for F480M, so it is not
-the F212N term.
+Each detector's row is the within-band translation of its module plus ``S``
+applied about the SW focal-plane centre ``C0`` (mean of the eight detector
+centres): ``t = t_module + 1e-3 S (p - C0)``, ``M = S`` (``p`` the detector
+centre).  The common part of the two modules is the field tie (the offsets table
+owns it) and is not corrected; neither is the static within-module placement of
+the four detectors (same in 9257).
 
-The stored values are the CORRECTION (Roman minus F212N), added to F212N.
+The stored values are the CORRECTION, added to F212N.
 
 The term must be solved on UNCORRECTED F212N: a tile whose catalog or F212N
 frames carry ``DAFFCORR`` is refused, and ``aggregate`` refuses the whole set
@@ -42,8 +49,12 @@ F212N rows of that table and keeps every other row.  ``--from-jsonl`` skips the
 measurement and aggregates a previous run's per-tile lines.
 
 Usage:
-    python scripts/analysis/solve_f212n_module_translation_10678.py --jsonl out.jsonl -j 12
+    python scripts/analysis/solve_within_band_selfcal_10678.py solve --band F212N \\
+        --outdir DIR --json within_band_F212N.json
+    python scripts/analysis/solve_f212n_module_translation_10678.py --jsonl out.jsonl -j 12 \\
+        --within-band within_band_F212N.json
     python scripts/analysis/solve_f212n_module_translation_10678.py --from-jsonl out.jsonl \\
+        --within-band within_band_F212N.json \\
         --write jwst_gc_pipeline/reduction/data/detector_affine_corrections.ecsv
 """
 import argparse
@@ -61,7 +72,8 @@ FIELD_ROOT = '/orange/adamginsburg/jwst/gc-treasury'
 ROMAN = '/orange/adamginsburg/roman/gc_astrometry/v4/roman1054_gc_jwstgc_bandmerged_v4.parquet'
 PROGRAM = '10678'
 BAND = 'F212N'
-ANCHOR = 'ROMAN_F213'
+ANCHOR = 'SELFCAL+ROMAN_F213'
+WITHIN_BAND_VARIANT = 'dva'
 STAGE = 'resbgsub_m7'
 F213_MIN = 15.0
 
@@ -90,6 +102,30 @@ def load_roman(path=ROMAN):
     dec = R.dec.values + R.f213_ddec_mas.values / 3.6e6
     ra = R.ra.values + R.f213_dra_mas.values / 3.6e6 / np.cos(np.radians(R.dec.values))
     return ra, dec
+
+
+def fit_similarity(dv, r, nit=6, nsig=3.5):
+    """Clipped least-squares ``r = t + 1e-3 [[s, -th], [th, s]] dv``.
+
+    ``dv`` (N, 2) arcsec about the pivot, ``r`` (N, 2) mas.  Returns
+    ``(t2, t3, s, th)`` in mas, mas, ppm, urad and the number of stars kept."""
+    n = len(dv)
+    A = np.zeros((2 * n, 4))
+    A[0::2, 0] = 1
+    A[1::2, 1] = 1
+    A[0::2, 2] = 1e-3 * dv[:, 0]
+    A[0::2, 3] = -1e-3 * dv[:, 1]
+    A[1::2, 2] = 1e-3 * dv[:, 1]
+    A[1::2, 3] = 1e-3 * dv[:, 0]
+    y = np.asarray(r, float).ravel()
+    keep = np.ones(n, bool)
+    for _ in range(nit):
+        k2 = np.repeat(keep, 2)
+        x, *_ = np.linalg.lstsq(A[k2], y[k2], rcond=None)
+        res = (y - A @ x).reshape(-1, 2)
+        sig = 1.4826 * np.median(np.abs(res[keep]), 0)
+        keep = (np.abs(res) < nsig * sig).all(1)
+    return x, int(keep.sum())
 
 
 def _init(roman):
@@ -162,15 +198,32 @@ def measure(args):
     n = int(keep.sum())
     if n < 30:
         return dict(obs=obs, mod=mod, error=f'only {n} same-star pairs')
+    centre = np.mean(list(pivots.values()), 0)
+    sim, nsim = fit_similarity(np.c_[a2[ok], a3[ok]] - centre, np.c_[d2, d3])
     return dict(obs=obs, mod=mod, n=n, t=[float(d2[keep].mean()), float(d3[keep].mean())],
                 sem=[float(d2[keep].std() / np.sqrt(n)), float(d3[keep].std() / np.sqrt(n))],
+                sim=dict(centre=centre.tolist(), t=[float(sim[0]), float(sim[1])],
+                         s_ppm=float(sim[2]), th_urad=float(sim[3]), n=nsim),
                 tie=[float(g['dra']), float(g['ddec'])],
                 refs={k: sorted(v) for k, v in refs.items()}, pivots=pivots,
                 frame=os.path.basename(first[0]))
 
 
-def aggregate(lines):
-    """Eight table rows (one per SW detector) from the per-tile lines."""
+def load_within_band(path, variant=WITHIN_BAND_VARIANT):
+    """Module term mean(D_B) - mean(D_A) (mas, V2V3) and its error from the within-band solve."""
+    with open(path) as fh:
+        wb = json.load(fh)
+    if wb.get('band') != BAND or str(wb.get('program')) != PROGRAM:
+        raise SystemExit(f"{path}: within-band solve is for {wb.get('program')} {wb.get('band')}, "
+                         f"not {PROGRAM} {BAND}")
+    md = wb['variants'][variant]['module_B_minus_A']
+    return (np.array([md['V2'][0], md['V3'][0]]), np.array([md['V2'][1], md['V3'][1]]),
+            wb['variants'][variant].get('per_tile_summary', {}), wb)
+
+
+def aggregate(lines, within_band):
+    """Eight table rows (one per SW detector) from the per-tile Roman lines and the
+    within-band module term (``load_within_band``)."""
     from astropy.table import Table
     from jwst_gc_pipeline.reduction.detector_affine_correction import MARKER, TABLE_COLUMNS
     stale = [f"o{r['obs']} {r['mod']}" for r in lines if r.get('daffcorr')]
@@ -178,10 +231,15 @@ def aggregate(lines):
         raise SystemExit(f'{len(stale)} tile/module(s) measured inputs that already carry {MARKER} '
                          f'({", ".join(stale[:8])}); solve on uncorrected {BAND} '
                          f'(DETECTOR_AFFINE_CORRECTION=0 in a scratch reduction)')
+    ba, ba_err, ba_tiles, _ = within_band
     good = {(r['obs'], r['mod']): r for r in lines if 'error' not in r}
     tiles = sorted({o for o, _ in good if (o, 'nrca') in good and (o, 'nrcb') in good})
     if len(tiles) < 10:
         raise SystemExit(f'only {len(tiles)} tiles with a verified tie in both modules')
+    missing = [o for o in tiles if 'sim' not in good[(o, 'nrca')] or 'sim' not in good[(o, 'nrcb')]]
+    if missing:
+        raise SystemExit(f'{len(missing)} tiles were measured without the module similarity '
+                         f'(older per-tile lines?): {missing[:5]}; re-measure')
     refs = {}
     for r in good.values():
         for det, rr in r['refs'].items():
@@ -193,40 +251,66 @@ def aggregate(lines):
     if sorted(refs) != want:
         raise SystemExit(f'expected detectors {want}, found {sorted(refs)}')
 
-    def centre(mod):
-        p = [v for o in tiles for det, v in good[(o, mod)]['pivots'].items()]
-        return np.mean(p, 0)
-
-    axis = centre('nrca') - centre('nrcb')
-    u = axis / np.hypot(*axis)
-    perp = np.array([-u[1], u[0]])
-    D = np.array([np.subtract(good[(o, 'nrca')]['t'], good[(o, 'nrcb')]['t']) for o in tiles])
+    # within-band correction per module: D is the error, the correction is -D;
+    # gauge D_A = -D_B, so the NRCA correction is +(B-A)/2 and the NRCB one -(B-A)/2
+    t_mod = {'A': 0.5 * ba, 'B': -0.5 * ba}
+    raw, S_tile = [], []
+    for o in tiles:
+        sa, sb = good[(o, 'nrca')]['sim'], good[(o, 'nrcb')]['sim']
+        dc = np.subtract(sa['centre'], sb['centre'])                  # arcsec
+        d_raw = np.subtract(sa['t'], sb['t'])                         # Roman - JWST, A - B, mas
+        dr = d_raw - (t_mod['A'] - t_mod['B'])                        # left after the within-band rows
+        A = np.array([[dc[0], -dc[1]], [dc[1], dc[0]]])
+        S_tile.append(np.linalg.solve(A, 1e3 * dr))                   # (s ppm, th urad)
+        raw.append(np.r_[d_raw, sa['s_ppm'], sa['th_urad'], sb['s_ppm'], sb['th_urad']])
+    S_tile, raw = np.array(S_tile), np.array(raw)
     n = len(tiles)
-    along, across = D @ u, D @ perp
-    a_mean, a_err = float(along.mean()), float(along.std(ddof=1) / np.sqrt(n))
-    x_mean, x_err = float(across.mean()), float(across.std(ddof=1) / np.sqrt(n))
-    c = 0.5 * a_mean * u
+    s_ppm, th_urad = S_tile.mean(0)
+    s_err, th_err = S_tile.std(0, ddof=1) / np.sqrt(n)
+    S = np.array([[s_ppm, -th_urad], [th_urad, s_ppm]])
+
+    piv = {}
+    for o in tiles:
+        for mod in ('nrca', 'nrcb'):
+            for det, v in good[(o, mod)]['pivots'].items():
+                piv.setdefault(det, []).append(v)
+    piv = {d: np.mean(v, 0) for d, v in piv.items()}
+    c0 = np.mean([piv[d] for d in want], 0)
     rows = []
     for det in want:
-        sign = 1.0 if det[3] == 'A' else -1.0
+        dv = piv[det] - c0
+        t = t_mod[det[3]] + 1e-3 * S @ dv
+        t_err = float(np.hypot(0.5 * np.hypot(*ba_err),
+                               1e-3 * np.hypot(*dv) * np.hypot(s_err, th_err)))
         rows.append((PROGRAM, det, BAND, 'CLEAR', next(iter(refs[det])), ANCHOR,
-                     round(float(sign * c[0]), 3), round(float(sign * c[1]), 3),
-                     0.0, 0.0, 0.0, 0.0, round(0.5 * a_err, 3), 0.0, n))
-    common = np.array([0.5 * np.add(good[(o, 'nrca')]['t'], good[(o, 'nrcb')]['t']) for o in tiles])
+                     round(float(t[0]), 3), round(float(t[1]), 3),
+                     round(float(S[0, 0]), 2), round(float(S[0, 1]), 2),
+                     round(float(S[1, 0]), 2), round(float(S[1, 1]), 2),
+                     round(t_err, 3), round(float(max(s_err, th_err)), 2), n))
     tbl = Table(rows=rows, names=TABLE_COLUMNS)
     pre = f'[{PROGRAM} {BAND}]'
+    rm, re_ = raw.mean(0), raw.std(0, ddof=1) / np.sqrt(n)
+    tiles_note = {k: round(v, 3) if isinstance(v, float) else v for k, v in ba_tiles.items()}
     tbl.meta['comments'] = [
-        f'{pre} per-module translation onto Roman 1054 v4 (F213 positions, F213 >= {F213_MIN:g}); '
-        f'CORRECTION = Roman minus F212N, +/- along the module axis, no matrix.',
-        f'{pre} module axis u (NRCB -> NRCA detector-centre mean, V2V3) = '
-        f'({u[0]:+.4f}, {u[1]:+.4f}); A-B (Roman - JWST) along u {a_mean:+.2f} +- {a_err:.2f} mas, '
-        f'across u {x_mean:+.2f} +- {x_err:.2f} mas (NOT applied; F480M shows a similar one).',
-        f'{pre} tile scatter of A-B along u {along.std(ddof=1):.2f} mas over {n} tiles; '
-        f'common (A+B)/2 = ({common[:, 0].mean():+.2f}, {common[:, 1].mean():+.2f}) mas is the '
-        f'field tie, left to the offsets table.',
+        f'{pre} within-band module term + rigid focal-plane similarity S from Roman 1054 v4 (F213 '
+        f'positions, F213 >= {F213_MIN:g}); t = t_module + 1e-3 S (p - C0), M = S; CORRECTION, '
+        f'added to F212N.',
+        f'{pre} within-band ({WITHIN_BAND_VARIANT} frame) mean(D_B) - mean(D_A) = '
+        f'({ba[0]:+.3f} +- {ba_err[0]:.3f}, {ba[1]:+.3f} +- {ba_err[1]:.3f}) mas; per-tile '
+        f'{tiles_note}.',
+        f'{pre} Roman - JWST before correction, {n} tiles: A-B module-centre translation '
+        f'({rm[0]:+.2f} +- {re_[0]:.2f}, {rm[1]:+.2f} +- {re_[1]:.2f}) mas; module similarity '
+        f'A scale {rm[2]:+.1f} rot {rm[3]:+.1f}, B scale {rm[4]:+.1f} rot {rm[5]:+.1f} (ppm, urad).',
+        f'{pre} S from the A-B closure after the within-band rows: scale {s_ppm:+.2f} +- '
+        f'{s_err:.2f} ppm, rotation {th_urad:+.2f} +- {th_err:.2f} urad (tile scatter '
+        f'{S_tile[:, 0].std(ddof=1):.1f} ppm, {S_tile[:, 1].std(ddof=1):.1f} urad), about C0 = '
+        f'({c0[0]:+.3f}, {c0[1]:+.3f}) arcsec V2V3.',
+        f'{pre} not corrected: the common (A+B)/2 translation (field tie, offsets table) and the '
+        f'static within-module placement of the four detectors (same in 9257).',
         f'{pre} solved {datetime.date.today().isoformat()} by '
         f'scripts/analysis/solve_f212n_module_translation_10678.py from the {STAGE} vetted '
-        f'catalogs; same-star pairs after a verified swept tie.',
+        f'catalogs (same-star pairs after a verified swept tie) and '
+        f'scripts/analysis/solve_within_band_selfcal_10678.py.',
     ]
     return tbl
 
@@ -237,6 +321,8 @@ def main(argv=None):
     p.add_argument('--roman', default=ROMAN)
     p.add_argument('--jsonl', help='write per-tile lines here')
     p.add_argument('--from-jsonl', help='aggregate these per-tile lines instead of measuring')
+    p.add_argument('--within-band', required=True,
+                   help='JSON from solve_within_band_selfcal_10678.py solve --band F212N')
     p.add_argument('--write', help="replace this program's F212N rows of this ECSV table")
     p.add_argument('-j', '--jobs', type=int, default=8)
     a = p.parse_args(argv)
@@ -265,7 +351,7 @@ def main(argv=None):
     for r in lines:
         if 'error' in r:
             print(f"o{r['obs']} {r['mod']}: {r['error']}")
-    tbl = aggregate(lines)
+    tbl = aggregate(lines, load_within_band(a.within_band))
     print('\n'.join(tbl.meta['comments']))
     tbl.pprint(max_width=200)
     if a.write:
