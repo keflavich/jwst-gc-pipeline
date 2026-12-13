@@ -1,0 +1,22 @@
+== o045: rows e10 584510, opt 585947
+  e10: pairs<0.1" 63891; fainter>=1e+03: 1073 (ratio>=0.8: 251); fainter>=1e+04: 48 (ratio>=0.8: 9)
+  opt: pairs<0.1" 65424; fainter>=1e+03: 1191 (ratio>=0.8: 260); fainter>=1e+04: 53 (ratio>=0.8: 10)
+  new bright pair: sep 0.084" flux 45415 n=3 / 11169 n=1  ra,dec 266.223054,-29.037034
+  new bright pair: sep 0.069" flux 48744 n=5 / 49053 n=3  ra,dec 266.215790,-29.033715
+  new bright pair: sep 0.081" flux 41350 n=4 / 12622 n=2  ra,dec 266.219986,-29.046705
+  new bright pair: sep 0.088" flux 60871 n=2 / 17604 n=1  ra,dec 266.212666,-29.054079
+  new bright pair: sep 0.086" flux 44989 n=5 / 11221 n=3  ra,dec 266.229630,-29.087028
+== o105: rows e10 523608, opt 524712
+  e10: pairs<0.1" 48642; fainter>=1e+03: 916 (ratio>=0.8: 197); fainter>=1e+04: 54 (ratio>=0.8: 4)
+  opt: pairs<0.1" 49815; fainter>=1e+03: 992 (ratio>=0.8: 202); fainter>=1e+04: 56 (ratio>=0.8: 5)
+  new bright pair: sep 0.055" flux 45078 n=5 / 48900 n=3  ra,dec 266.672191,-28.590637
+  new bright pair: sep 0.087" flux 46688 n=3 / 11638 n=1  ra,dec 266.645230,-28.612992
+== o118: rows e10 298594, opt 299022
+  e10: pairs<0.1" 15039; fainter>=1e+03: 168 (ratio>=0.8: 34); fainter>=1e+04: 9 (ratio>=0.8: 4)
+  opt: pairs<0.1" 15495; fainter>=1e+03: 190 (ratio>=0.8: 35); fainter>=1e+04: 9 (ratio>=0.8: 4)
+== o130: rows e10 252611, opt 252962
+  e10: pairs<0.1" 10331; fainter>=1e+03: 111 (ratio>=0.8: 27); fainter>=1e+04: 7 (ratio>=0.8: 1)
+  opt: pairs<0.1" 10723; fainter>=1e+03: 136 (ratio>=0.8: 27); fainter>=1e+04: 7 (ratio>=0.8: 1)
+== o138: rows e10 475060, opt 475830
+  e10: pairs<0.1" 38342; fainter>=1e+03: 467 (ratio>=0.8: 117); fainter>=1e+04: 11 (ratio>=0.8: 3)
+  opt: pairs<0.1" 39156; fainter>=1e+03: 520 (ratio>=0.8: 124); fainter>=1e+04: 11 (ratio>=0.8: 3)

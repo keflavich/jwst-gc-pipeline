@@ -29,6 +29,7 @@ import copy
 import functools
 import glob
 import json
+import sys
 
 import numpy as np
 import yaml.representer
@@ -53,6 +54,7 @@ from jwst_gc_pipeline.photometry.observation_merge import (
     merge_frames_for_observation)
 from jwst_gc_pipeline.photometry.manual_defaults import (
     MANUAL_DEFAULTS, manual_group_fit_enabled, mopt)
+from jwst_gc_pipeline.photometry.band_option import band_mopt
 from jwst_gc_pipeline.photometry.perframe_write_guard import (
     recorded_source_exposure)
 from jwst_gc_pipeline.photometry.requested_filters import (
@@ -97,6 +99,7 @@ from jwst_gc_pipeline.astrometry_utils import pick_refcat as _au_pick_refcat
 from jwst_gc_pipeline.photometry.epsf_hybrid import hybrid_psf_token
 from jwst_gc_pipeline.photometry.m2_correction_floors import (
     m2_correction_floor)
+from jwst_gc_pipeline.photometry import satstar_dao_restore as _dao_restore
 import types
 import uuid
 import traceback
@@ -381,6 +384,29 @@ def _seeded_companion_kwargs(ctx, prev_seed_catalog, is_miri):
     return dict(companion_seed_xy=np.column_stack([px[ok], py[ok]]),
                 companion_seed_radius_pix=_SEEDED_COMPANION_RADIUS_PIX,
                 companion_restored_mask=np.asarray(restored, dtype=bool))
+
+
+def _near_sat_continuous_enabled(is_miri):
+    """``NEARSAT_CONTINUOUS_DIST`` (default off): measure the near-saturation
+    filter's distance from the unrounded fitted position instead of the pixel
+    it rounds to (``_L._filter_near_saturation(continuous_dist=True)``).
+
+    The default reads the distance transform at ``np.rint(x_fit), np.rint(y_fit)``
+    and drops a fit at 1.0 px or less from a SATURATED pixel, so a fit 0.001 px
+    either side of a half-pixel boundary can be kept or dropped
+    (o105 F480M nrcalong exposure 1: x_fit 1834.500295 is kept, 1834.499118 is
+    dropped, 1.27 px from the saturated pixel (1834, 1632) in both cases).  The
+    continuous rule drops at ``near_sat_dist_pix`` (1.0) from the nearest
+    SATURATED pixel centre.  NIRCam only: MIRI's threshold is 1.5 FWHM, where
+    the rounding is a small part of the distance, and stays as it was.
+
+    An unrecognised on/off value raises (``_handoff_env_flag``).
+    """
+    on = _handoff_env_flag('NEARSAT_CONTINUOUS_DIST', False)
+    if on and not is_miri:
+        print("[manual] NEARSAT_CONTINUOUS_DIST: near-saturation filter uses the "
+              "unrounded fitted position", flush=True)
+    return bool(on and not is_miri)
 
 
 def _bright_presub_select(seed, data, peak_noise):
@@ -1485,6 +1511,274 @@ def _daophot_refit_nbrsub():
     return _handoff_env_flag('DAOPHOT_REFIT_NBRSUB', True)
 
 
+def _dedup_nonpositive_refit():
+    """On/off switch (env ``DAOPHOT_DEDUP_NONPOSITIVE``, default off) of the
+    non-positive-flux handling in the post-fit dedup of ``_manual_phot_pass``.
+
+    On, a fit with ``flux <= 0`` never wins a dedup cluster against a
+    positive-flux fit (``_dedup_close_sources(nonpositive_loses=True)``), the
+    survivor that absorbed one is re-fit by the overshoot refit pinned at the
+    flux-weighted position of its cluster (``_dedup_net_positions``; its seed
+    when that position is undefined), and an absorbed non-positive row whose
+    own seed is a separate source stays as its own row and is re-fit at that
+    seed (``_dedup_nonpositive_cluster_rows``).  The rescued row takes the
+    refit's ``qfit`` and ``cfit``: the free fit's are those of a negative
+    flux.  The
+    refit exists only with ``overshoot_action='refit'``; with another action
+    only the winner rule applies.  The m7 pass passes 0.75 FWHM as
+    ``dedup_recovery_min_sep_pix`` of ``_manual_phot_pass``: two seeds closer
+    than that are one source to the fit, so such an absorbed row is not
+    rescued and a cancelling survivor beside a stronger row is dropped
+    (``_dedup_nonpositive_duplicate_survivors``).  Parsed like the hand-off
+    switches: a malformed value raises ``ValueError`` naming the variable.
+
+    Validation scope: unit tests and one-frame replays of the gc-treasury
+    10678 o130 F212N m7 fit (see the pull request); not yet validated on a
+    full tile.
+    """
+    return _handoff_env_flag('DAOPHOT_DEDUP_NONPOSITIVE', False)
+
+
+def _dedup_nonpositive_cluster_rows(xfit, yfit, flux, xinit, yinit, keep, owner,
+                                    min_sep_pix=1.0, rescue_min_sep_pix=None):
+    """Rows of the post-fit dedup that a non-positive-flux fit touched.
+
+    A seed a few px from a bright star can converge onto the star in the
+    grouped fit and take a negative flux: the two rows split a light total that
+    the data constrain, not the split, so the positive row carries the
+    negative row's magnitude as extra flux (gc-treasury o130 F212N nrca2: a
+    4.4e4 star read 5.5e4 beside a -1.0e4 row 0.2 px away).  With the
+    non-positive row dropped from the cluster the survivor still has the
+    inflated flux, and the neighbour seed, a source in its own right, has no
+    row in the frame.
+
+    Parameters
+    ----------
+    xfit, yfit, flux : array, shape (N,)
+        Fitted position and flux of every row before the dedup.
+    xinit, yinit : array, shape (N,)
+        Seed of every row, after the survivors took the seed nearest their
+        fit (``_seed_nearest_fit``).
+    keep, owner : array, shape (N,)
+        From ``_dedup_close_sources(..., return_owner=True)``; ``keep`` is
+        the rows that stay in the table.
+    min_sep_pix : float, optional
+        The dedup separation.
+    rescue_min_sep_pix : float, optional
+        Separation from the survivor's seed that a rescued row's seed needs
+        (default ``min_sep_pix``; never below it).  Two seeds closer than
+        about a FWHM are not two sources to the fit: on a bright star the
+        grouped fit splits the one flux into a positive and a negative row,
+        and a rescue turns that split into two rows whose refits each take
+        the star's light (gc-treasury 10678 o045 F212N nrcb4 exposure 2:
+        seeds 1.27 px apart on a 4e4 star, rows of 3.5e4 + 1.7e4 where the
+        single fit gave 3.8e4).  The caller passes a fraction of the FWHM.
+
+    Returns
+    -------
+    refit : ndarray of bool, shape (N,)
+        Survivors with a positive flux that absorbed a non-positive-flux row,
+        and the rescued rows.  The overshoot refit solves these at their seed.
+    rescue : ndarray of bool, shape (N,)
+        Absorbed non-positive rows to keep as their own row: the seed is at
+        least ``rescue_min_sep_pix`` from the survivor's seed and at least
+        ``min_sep_pix`` from every kept row (fit position or seed) and from
+        the seed of each rescued row before it, so the seed is not a
+        duplicate.
+    """
+    from scipy.spatial import cKDTree
+    rescue_sep = (min_sep_pix if rescue_min_sep_pix is None
+                  else max(float(rescue_min_sep_pix), min_sep_pix))
+    keep = np.asarray(keep, dtype=bool)
+    owner = np.asarray(owner, dtype=np.int64)
+    flux = np.asarray(flux, dtype=float)
+    xfit = np.asarray(xfit, dtype=float)
+    yfit = np.asarray(yfit, dtype=float)
+    xinit = np.asarray(xinit, dtype=float)
+    yinit = np.asarray(yinit, dtype=float)
+    refit = np.zeros(keep.size, dtype=bool)
+    rescue = np.zeros(keep.size, dtype=bool)
+    with np.errstate(invalid='ignore'):
+        gone = ~keep & np.isfinite(flux) & (flux <= 0) & (flux[owner] > 0)
+    if not np.any(gone):
+        return refit, rescue
+    refit[owner[gone]] = True
+    b = np.flatnonzero(gone)
+    d_surv = np.hypot(xinit[b] - xinit[owner[b]], yinit[b] - yinit[owner[b]])
+    ok = np.isfinite(d_surv) & (d_surv >= rescue_sep)
+    pos = np.vstack([np.column_stack([xfit[keep], yfit[keep]]),
+                     np.column_stack([xinit[keep], yinit[keep]])])
+    pos = pos[np.all(np.isfinite(pos), axis=1)]
+    if pos.size and np.any(ok):
+        dist, _ = cKDTree(pos).query(
+            np.column_stack([xinit[b[ok]], yinit[b[ok]]]), k=1)
+        ok[np.flatnonzero(ok)[dist < min_sep_pix]] = False
+    # two absorbed rows seeded on the same source give one row, not two
+    taken = []
+    for i in b[ok]:
+        if all(np.hypot(xinit[i] - xinit[j], yinit[i] - yinit[j]) >= min_sep_pix
+               for j in taken):
+            taken.append(i)
+    if taken:
+        rescue[np.asarray(taken, dtype=np.int64)] = True
+    refit |= rescue
+    return refit, rescue
+
+
+def _dedup_nonpositive_duplicate_survivors(xfit, yfit, flux, xinit, yinit,
+                                           keep, owner, sep_pix):
+    """Survivors of the non-positive dedup that lie on a stronger row.
+
+    A survivor whose absorbed partner has the opposite sign has a net flux of
+    about zero: the pair is a dipole that the data do not place
+    (:func:`_dedup_net_positions`).  Refit at its seed, the row takes light
+    from a kept row within about a FWHM and splits one star into two rows
+    (gc-treasury 10678 o045 F212N nrcb4 exposure 2: a +1.07e5 and a -1.06e5
+    fit 0.2 px apart, 1.27 px from a 3.8e4 star, give a refit row of 1.7e4
+    and cut the star to 3.5e4).  Without the non-positive dedup the dipole is
+    dropped and the star keeps its row; such a survivor is a duplicate of the
+    stronger row.
+
+    Only the fitted position of the stronger row counts: the seed of a row
+    that the grouped fit moved does not mark where its light lies.  In
+    gc-treasury 10678 o045 F212N nrcb1 exposure 4 the seed of a 3.2e4 row lay
+    1.3 px from the seed of a survivor with a net flux of 1.4e4 (a 2.6e4 fit
+    that had absorbed a -1.2e4 row), but the grouped fit had put that row 4 px
+    from the survivor's seed.  Counting the seed made the survivor a duplicate
+    and the star was left without a row in the frame.
+
+    Parameters
+    ----------
+    xfit, yfit, flux : array, shape (N,)
+        Fitted position and flux of every row before the dedup.
+    xinit, yinit : array, shape (N,)
+        Seed position of every row.
+    keep, owner : array, shape (N,)
+        From ``_dedup_close_sources(..., return_owner=True)``.
+    sep_pix : float
+        Separation (px) from the survivor's seed to the fit of a stronger
+        kept row inside which the survivor is a duplicate.
+
+    Returns
+    -------
+    duplicate : ndarray of bool, shape (N,)
+        The survivors to drop.  The strength of a survivor is its net flux
+        (its own flux plus the non-positive fluxes it absorbed), that of any
+        other kept row its fitted flux.  Survivors are judged in order of
+        decreasing strength and a dropped survivor does not count as a
+        stronger row.
+    """
+    from scipy.spatial import cKDTree
+    keep = np.asarray(keep, dtype=bool)
+    owner = np.asarray(owner, dtype=np.int64)
+    flux = np.asarray(flux, dtype=float)
+    xfit = np.asarray(xfit, dtype=float)
+    yfit = np.asarray(yfit, dtype=float)
+    xinit = np.asarray(xinit, dtype=float)
+    yinit = np.asarray(yinit, dtype=float)
+    duplicate = np.zeros(keep.size, dtype=bool)
+    with np.errstate(invalid='ignore'):
+        gone = ~keep & np.isfinite(flux) & (flux <= 0) & (flux[owner] > 0)
+    if not np.any(gone):
+        return duplicate
+    strength = np.where(np.isfinite(flux), flux, -np.inf)
+    np.add.at(strength, owner[gone], flux[gone])
+    survivors = np.unique(owner[gone])
+    cand = np.flatnonzero(keep & (strength > 0))
+    pts = np.column_stack([xfit[cand], yfit[cand]])
+    finite = np.all(np.isfinite(pts), axis=1)
+    if not np.any(finite):
+        return duplicate
+    tree = cKDTree(pts[finite])
+    who = cand[finite]
+    for s in survivors[np.argsort(-strength[survivors])]:
+        if not (np.isfinite(xinit[s]) and np.isfinite(yinit[s])):
+            continue
+        near = np.unique(who[tree.query_ball_point([xinit[s], yinit[s]],
+                                                   sep_pix)])
+        near = near[(near != s) & ~duplicate[near]]
+        if np.any(strength[near] >= strength[s]):
+            duplicate[s] = True
+    return duplicate
+
+
+def _dedup_net_positions(xfit, yfit, flux, keep, owner, survivors,
+                         max_shift_pix=1.0, min_net_frac=0.5):
+    """Flux-weighted position of a survivor with the non-positive rows it
+    absorbed.
+
+    The grouped fit of a star and a partner that converged onto it models one
+    star as ``f1 PSF(p1) + f2 PSF(p2)`` with ``f2 < 0``.  To first order in
+    ``p2 - p1`` this equals a single source of flux ``f1 + f2`` at the
+    flux-weighted centroid ``(f1 p1 + f2 p2) / (f1 + f2)``: the data fix that
+    flux and position and do not fix the split between the two rows.  The
+    survivor's own fitted position differs from the centroid by
+    ``|f2| / (f1 + f2)`` times the separation, toward the partner (0.04 px for
+    the o130 F212N nrca2 exposure-4 pair).  A seed is a catalog position;
+    pinning the survivor at it leaves a dipole in the residual (in the o130
+    F212N mosaic the model centroids of two stars recovered that way lie 0.12
+    and 0.40 px from the data's, with dipoles of 11 and 22 % of the data
+    peak).
+
+    Parameters
+    ----------
+    xfit, yfit, flux : array, shape (N,)
+        Fitted position and flux of every row before the dedup.
+    keep, owner : array, shape (N,)
+        From ``_dedup_close_sources(..., return_owner=True)``.
+    survivors : array of bool, shape (N,)
+        The survivors to place (the non-rescued rows of
+        ``_dedup_nonpositive_cluster_rows``' ``refit``).
+    max_shift_pix : float, optional
+        A net position farther than this from the survivor's own fit is not
+        used (the first-order argument holds for a partner within the dedup
+        separation).
+    min_net_frac : float, optional
+        A net flux at or below this fraction of the survivor's flux is not
+        used: the centroid of a near-zero total is not defined by the data.
+
+    Returns
+    -------
+    xnet, ynet : ndarray, shape (N,)
+        The net position of each survivor with at least one absorbed
+        non-positive row, NaN elsewhere and where a limit above is not met.
+    """
+    keep = np.asarray(keep, dtype=bool)
+    owner = np.asarray(owner, dtype=np.int64)
+    flux = np.asarray(flux, dtype=float)
+    xfit = np.asarray(xfit, dtype=float)
+    yfit = np.asarray(yfit, dtype=float)
+    survivors = np.asarray(survivors, dtype=bool)
+    n = keep.size
+    xnet = np.full(n, np.nan)
+    ynet = np.full(n, np.nan)
+    with np.errstate(invalid='ignore'):
+        gone = (~keep & np.isfinite(flux) & (flux <= 0) & (flux[owner] > 0)
+                & np.isfinite(xfit) & np.isfinite(yfit))
+    b = np.flatnonzero(gone & survivors[owner])
+    if not b.size:
+        return xnet, ynet
+    s = owner[b]
+    uniq = np.unique(s)
+    ok = np.isfinite(xfit[uniq]) & np.isfinite(yfit[uniq])
+    uniq = uniq[ok]
+    total = flux.copy()
+    wx = flux * xfit
+    wy = flux * yfit
+    sel = np.isin(s, uniq)
+    np.add.at(total, s[sel], flux[b[sel]])
+    np.add.at(wx, s[sel], flux[b[sel]] * xfit[b[sel]])
+    np.add.at(wy, s[sel], flux[b[sel]] * yfit[b[sel]])
+    good = total[uniq] > min_net_frac * flux[uniq]
+    uniq = uniq[good]
+    px = wx[uniq] / total[uniq]
+    py = wy[uniq] / total[uniq]
+    near = np.hypot(px - xfit[uniq], py - yfit[uniq]) <= max_shift_pix
+    xnet[uniq[near]] = px[near]
+    ynet[uniq[near]] = py[near]
+    return xnet, ynet
+
+
 # The model images here render each row on a 21x21 stamp and the overshoot
 # refit solves a 5x5 box, so a row within 10 + 2 px can put light in the box.
 _REFIT_TIER_RADIUS_PIX = 12.0
@@ -1612,7 +1906,8 @@ def _manual_phot_pass(*, data, mask, err, bad, dao_psf_model, init_params,
                       frame_ww=None, protect_xy=None, protect_radius_pix=0.0,
                       handoff_xy=None, handoff_radius_pix=0.0,
                       companion_seed_xy=None, companion_seed_radius_pix=0.0,
-                      companion_restored_mask=None):
+                      companion_restored_mask=None,
+                      dedup_recovery_min_sep_pix=None, near_sat_continuous=False):
     """One single-pass ``PSFPhotometry`` fit seeded by ``init_params``, followed
     by the standard post-fit cleanup chain (mirrors the legacy BASIC block):
 
@@ -1627,6 +1922,20 @@ def _manual_phot_pass(*, data, mask, err, bad, dao_psf_model, init_params,
     ``companion_restored_mask`` likewise exempt seeded companions next to a
     handed-off star's restored footprint (``_seeded_companion_mask``, env
     ``SATPROX_SEEDED_COMPANION``); ``None`` leaves the chain unchanged.
+    ``near_sat_continuous`` (env ``NEARSAT_CONTINUOUS_DIST``,
+    ``_near_sat_continuous_enabled``) makes the near-saturation filter measure
+    the distance from the unrounded fitted position; ``False`` leaves the chain
+    unchanged.
+
+    ``dedup_recovery_min_sep_pix`` (px) acts only with the non-positive dedup
+    (``DAOPHOT_DEDUP_NONPOSITIVE``, see ``_dedup_nonpositive_refit``) and
+    ``overshoot_action='refit'``.  An absorbed non-positive row is rescued
+    only when its seed is at least this far from the survivor's seed, and a
+    survivor whose net flux is not above that of a kept row fitted within
+    this distance of the survivor's seed is dropped
+    (``_dedup_nonpositive_duplicate_survivors``; the seed of the stronger row
+    does not count, and a ``keep_in_fit`` survivor stays).  ``None`` leaves
+    the rescue separation at the 1.0 px of the dedup.
 
     ``init_params`` rows with ``keep_in_fit`` True (cross-epoch seeds, see
     ``_build_manual_seed``) stay in the fit through the post-fit dedup, the
@@ -1701,9 +2010,11 @@ def _manual_phot_pass(*, data, mask, err, bad, dao_psf_model, init_params,
     flux = np.asarray(result['flux_fit'], dtype=float)
     qfit = (np.asarray(result['qfit'], dtype=float)
             if 'qfit' in result.colnames else None)
+    nonpos_on = _dedup_nonpositive_refit()
     keep, n_disagree, owner = _dedup_close_sources(
         xy=np.column_stack([xfit, yfit]), flux=flux,
-        min_sep_pix=1.0, quality=qfit, return_owner=True)
+        min_sep_pix=1.0, quality=qfit, return_owner=True,
+        nonpositive_loses=nonpos_on)
     keep_fit = keep
     if kif:
         prot = np.asarray(result['keep_in_fit'], dtype=bool)
@@ -1727,6 +2038,63 @@ def _manual_phot_pass(*, data, mask, err, bad, dao_psf_model, init_params,
                 print(f"[{label}] post-fit dedup seed hand-over: "
                       f"{moved.size} survivor(s) took an absorbed row's seed "
                       f"(nearer their fit)", flush=True)
+            if nonpos_on and overshoot_action == 'refit':
+                # keep_fit, not keep: a keep_in_fit row stays a row of the
+                # fit and is not an absorbed row to rescue
+                refit_np, rescue_np = _dedup_nonpositive_cluster_rows(
+                    xfit, yfit, flux, res['x_init'], res['y_init'], keep_fit,
+                    owner, min_sep_pix=1.0,
+                    rescue_min_sep_pix=dedup_recovery_min_sep_pix)
+                if dedup_recovery_min_sep_pix is not None:
+                    dup_np = _dedup_nonpositive_duplicate_survivors(
+                        xfit, yfit, flux, res['x_init'], res['y_init'],
+                        keep_fit, owner, dedup_recovery_min_sep_pix)
+                    if kif:
+                        # a keep_in_fit row stays in the fit
+                        dup_np = dup_np & ~prot
+                    if np.any(dup_np):
+                        keep_fit = keep_fit & ~dup_np
+                        refit_np = refit_np & ~dup_np
+                        rescue_np = rescue_np & ~dup_np
+                        print(f"[{label}] post-fit dedup: {int(np.sum(dup_np))} "
+                              f"survivor(s) of a cancelling non-positive-flux "
+                              f"pair within {dedup_recovery_min_sep_pix:.2f} px "
+                              f"of a stronger row dropped", flush=True)
+                if np.any(refit_np):
+                    # A survivor is refit pinned at the flux-weighted position
+                    # of its cluster (_dedup_net_positions), the position the
+                    # data constrain; its seed would leave a dipole in the
+                    # residual.  Taken before the rescued rows are reset
+                    # below: xfit, yfit and flux are views of the table
+                    # columns, and the partner's free fit is what places the
+                    # net position.
+                    xnet, ynet = _dedup_net_positions(
+                        xfit, yfit, flux, keep_fit, owner,
+                        refit_np & ~rescue_np)
+                    placed = np.isfinite(xnet) & np.isfinite(ynet)
+                    if np.any(placed):
+                        res['x_init'][placed] = xnet[placed]
+                        res['y_init'][placed] = ynet[placed]
+                    # A rescued row is its own source again: back at its seed
+                    # with no flux, so the model images ignore it until the
+                    # overshoot refit below solves it.  Flag bit 4 (flux <= 0)
+                    # described the free fit that the refit replaces.
+                    res['x_fit'][rescue_np] = np.asarray(res['x_init'])[rescue_np]
+                    res['y_fit'][rescue_np] = np.asarray(res['y_init'])[rescue_np]
+                    res['flux_fit'][rescue_np] = 0.0
+                    if 'flags' in res.colnames:
+                        res['flags'][rescue_np] = (
+                            np.asarray(res['flags'])[rescue_np] & ~4)
+                    res['dedup_refit'] = (refit_np.astype(np.int8)
+                                          + rescue_np.astype(np.int8))
+                    keep_fit = keep_fit | rescue_np
+                    print(f"[{label}] post-fit dedup: {int(np.sum(refit_np & ~rescue_np))} "
+                          f"survivor(s) absorbed a non-positive-flux fit "
+                          f"({int(np.sum(placed))} pinned at the net position "
+                          f"of the cluster) and "
+                          f"{int(np.sum(rescue_np))} such row(s) with their own "
+                          f"seed stay as rows; all go to the refit",
+                          flush=True)
         phot.results = phot.results[keep_fit]
         # phot.init_params keeps each survivor's ORIGINAL seed, so after a
         # hand-over it no longer matches phot.results' x_init/y_init.  Nothing
@@ -1747,7 +2115,8 @@ def _manual_phot_pass(*, data, mask, err, bad, dao_psf_model, init_params,
                             handoff_radius_pix=handoff_radius_pix,
                             companion_seed_xy=companion_seed_xy,
                             companion_seed_radius_pix=companion_seed_radius_pix,
-                            companion_restored_mask=companion_restored_mask)
+                            companion_restored_mask=companion_restored_mask,
+                            continuous_dist=near_sat_continuous)
     _filter_satstar_artifacts(phot, satstar_model_subtracted, err,
                               sig_K=float(options.satstar_artifact_sigK),
                               ratio_cut=float(options.satstar_artifact_ratio),
@@ -1893,6 +2262,8 @@ def _manual_phot_pass(*, data, mask, err, bad, dao_psf_model, init_params,
         phot, modsky, data, ratio=overshoot_ratio,
         action=('flag' if overshoot_action == 'refit' else overshoot_action),
         label=label, flag_nonpositive_data=miri_dpk_guard)
+    if 'dedup_refit' in phot.results.colnames:
+        over = over | (np.asarray(phot.results['dedup_refit']) > 0)
 
     if overshoot_action == 'refit' and np.any(over):
         # Re-fit the overshooting sources as forced photometry at their SEED
@@ -1904,7 +2275,9 @@ def _manual_phot_pass(*, data, mask, err, bad, dao_psf_model, init_params,
         # and snap x_fit/y_fit back to the seed.  After the post-fit dedup the
         # seed is the one nearest the fit among the rows the dedup merged
         # (#1239), so a neighbour that converged onto this star does not pull
-        # the refit to its own seed.
+        # the refit to its own seed.  A survivor that absorbed a non-positive
+        # row is pinned at the net position of its cluster (DAOPHOT_DEDUP_
+        # NONPOSITIVE).
         res = phot.results
         xseed = (np.asarray(res['x_init'], dtype=float) if 'x_init' in res.colnames
                  else np.asarray(res['x_fit'], dtype=float))
@@ -1933,6 +2306,8 @@ def _manual_phot_pass(*, data, mask, err, bad, dao_psf_model, init_params,
         if 'forced_refit' not in res.colnames:
             res['forced_refit'] = np.zeros(len(res), dtype=bool)
         ntier = int(tier.max()) + 1 if len(idx) else 0
+        rescued_any = ('dedup_refit' in res.colnames
+                       and bool(np.any(np.asarray(res['dedup_refit']) == 2)))
         for t in range(ntier):
             if t > 0:
                 prev = np.zeros(len(res), dtype=bool)
@@ -1946,13 +2321,21 @@ def _manual_phot_pass(*, data, mask, err, bad, dao_psf_model, init_params,
             forced = forced_psf_photometry(refit_img, dao_psf_model, seed,
                                            error=np.where(bad, 1e10, err),
                                            mask=mask, fit_shape=(5, 5),
-                                           nonnegative=True)
+                                           nonnegative=True,
+                                           return_fit_quality=rescued_any)
             for j, gi in enumerate(gis):
                 res['flux_fit'][gi] = forced['flux_fit'][j]
                 res['x_fit'][gi] = xseed[gi]
                 res['y_fit'][gi] = yseed[gi]
                 if 'flux_err' in res.colnames:
                     res['flux_err'][gi] = forced['flux_err'][j]
+                if rescued_any and res['dedup_refit'][gi] == 2:
+                    # The free fit's qfit and cfit are those of a negative
+                    # flux (qfit < 0 reads as a perfect fit); replace them
+                    # with the refit's.
+                    for col in ('qfit', 'cfit'):
+                        if col in res.colnames:
+                            res[col][gi] = forced[col][j]
                 # The source is now corrected (forced at the trusted seed
                 # position); clear the overshoot flag so downstream vetting
                 # does not drop a real star, but record that it was force-refit
@@ -1965,6 +2348,8 @@ def _manual_phot_pass(*, data, mask, err, bad, dao_psf_model, init_params,
               flush=True)
         modsky = _make_model_image(phot, data.shape, psf_shape=(21, 21),
                                    include_local_bkg=False)
+    if 'dedup_refit' in phot.results.colnames:
+        del phot.results['dedup_refit']
 
     # --- HARD CAP residual overshoot (2026-06-23, MIRI) ---
     # Even after the seed refit, a mildly EXTENDED source (low concentration --
@@ -5468,6 +5853,7 @@ def do_photometry_step_manual(options, filtername, module, detector, field, base
     _handoff_xy = None if _is_miri else getattr(ctx, 'handoff_xy', None)
     _handoff_radius = getattr(ctx, 'handoff_radius', 0.0)
     _companion_kw = _seeded_companion_kwargs(ctx, prev_seed_catalog, _is_miri)
+    _near_sat_continuous = _near_sat_continuous_enabled(_is_miri)
 
     def _pass(seed, label, prom_snr=None):
         # prom_snr: per-pass prominence-reject threshold.  None -> default
@@ -5498,6 +5884,8 @@ def do_photometry_step_manual(options, filtername, module, detector, field, base
             frame_ww=ctx.ww, protect_xy=_protect_xy,
             protect_radius_pix=_protect_radius,
             handoff_xy=_handoff_xy, handoff_radius_pix=_handoff_radius,
+            dedup_recovery_min_sep_pix=0.75 * ctx.fwhm_pix,
+            near_sat_continuous=_near_sat_continuous,
             **_companion_kw)
 
     if manual_phase == 'm12':
@@ -6448,10 +6836,42 @@ def _dedup_m7_band_seed(xsc, osc, oflux, *, match_mas, dedup_mas):
     return xflux, ~donor & ~dropped, int(dropped.sum())
 
 
+def _flag_array(col):
+    """Boolean array of a flag column stored as bool, integer or 'True' /
+    'False' text; masked values are False."""
+    arr = np.asarray(np.ma.filled(np.ma.asarray(col), False))
+    if arr.dtype.kind in 'US':
+        return np.char.lower(arr.astype(str)) == 'true'
+    return arr.astype(bool)
+
+
+def _own_band_snr_and_saturation(own, flux):
+    """Per-row ``flux / flux_err`` (0 where ``flux_err`` is not a positive
+    finite number) and saturation flag (``is_saturated`` or
+    ``replaced_saturated``) of an own-band m6 vetted catalog, for the
+    far-companion exemption of :func:`_build_m7_band_seed`."""
+    flags = [c for c in ('is_saturated', 'replaced_saturated') if c in own.colnames]
+    if 'flux_err' not in own.colnames or not flags:
+        raise ValueError(
+            "the far-companion exemption needs the own-band catalog's flux_err "
+            "and is_saturated / replaced_saturated columns; it has "
+            f"{sorted(own.colnames)}")
+    ferr = np.asarray(own['flux_err'], dtype=float)
+    ok = np.isfinite(ferr) & (ferr > 0)
+    snr = np.zeros(len(own))
+    snr[ok] = flux[ok] / ferr[ok]
+    sat = np.zeros(len(own), dtype=bool)
+    for c in flags:
+        sat |= _flag_array(own[c])
+    return snr, sat
+
+
 def _build_m7_band_seed(crossband_seed_path, own_vetted_path, filtername, module, *,
                         max_sep_mas=MANUAL_DEFAULTS['manual_crossband_seed_max_sep_mas'],
                         companion_fwhm=MANUAL_DEFAULTS['manual_m7_seed_own_band_companion_fwhm'],
                         companion_max_ratio=MANUAL_DEFAULTS['manual_m7_seed_own_band_companion_max_ratio'],
+                        companion_keep_snr=MANUAL_DEFAULTS['manual_m7_seed_own_band_companion_keep_snr'],
+                        companion_keep_fwhm=MANUAL_DEFAULTS['manual_m7_seed_own_band_companion_keep_fwhm'],
                         dedup_fwhm=MANUAL_DEFAULTS['manual_m7_seed_dedup_fwhm'],
                         fwhm_arcsec=None, label=''):
     """m7 seed of ONE filter: the cross-band seed UNION this filter's own m6
@@ -6488,6 +6908,24 @@ def _build_m7_band_seed(crossband_seed_path, own_vetted_path, filtername, module
     residual (the image m7 detects on) no longer shows it and m7 does not
     find it again; it stays whole in the final m7 residual.
 
+    Far-companion exemption (``companion_keep_snr``,
+    ``manual_m7_seed_own_band_companion_keep_snr``): with
+    ``companion_keep_snr`` > 0 an own-band source the cut would leave out is
+    added when its own m6 ``flux / flux_err`` is at least
+    ``companion_keep_snr`` and every seed source that triggers the cut for it
+    lies at least ``companion_keep_fwhm`` FWHM away and is not saturated
+    (``is_saturated`` or ``replaced_saturated`` in its m6 row; a cross-band
+    position without an own-band m6 row within the match radius counts as
+    saturated).  Gc-treasury 10678 F212N, tiles o045 and o105 (both modules):
+    the cut leaves out 24,669 and 23,651 own-band rows, and the exemption at
+    S/N 50 and 1.75 FWHM returns 53 and 42 of them
+    (docs/evidence/m7_companion_keep).  The default 0 leaves the cut as
+    described above; the exemption needs the own-band catalog's ``flux_err``
+    and saturation columns.  The S/N of a source depends on the band, so the
+    option takes a value per band (``--manual-m7-seed-own-band-companion-keep-snr
+    F212N=50,F480M=0``; see :func:`band_option.parse_band_values`) and the
+    caller passes this function the value of ``filtername``.
+
     Seed dedup (``dedup_fwhm``, ``manual_m7_seed_dedup_fwhm``): a cross-band
     position and the own-band m6 position of the same star can differ by more
     than ``max_sep_mas`` in the red bands (31 / 41 / 61 mas at p10 / 50 / 90
@@ -6520,6 +6958,9 @@ def _build_m7_band_seed(crossband_seed_path, own_vetted_path, filtername, module
     # above 1 every candidate would cut itself (the pool holds the candidates)
     if not 0 <= companion_max_ratio <= 1:
         raise ValueError(f"companion_max_ratio must be in [0, 1], got {companion_max_ratio}")
+    if companion_keep_snr < 0 or companion_keep_fwhm < 0:
+        raise ValueError("companion_keep_snr and companion_keep_fwhm must be >= 0, got "
+                         f"{companion_keep_snr} and {companion_keep_fwhm}")
     xb = Table.read(crossband_seed_path)
     xsc = xb['skycoord'] if isinstance(xb['skycoord'], SkyCoord) else SkyCoord(xb['skycoord'])
     own = _L._resolve_seed_skycoords(Table.read(own_vetted_path))
@@ -6540,6 +6981,10 @@ def _build_m7_band_seed(crossband_seed_path, own_vetted_path, filtername, module
         if oflux is None:
             oflux = np.ones(len(own))
     good = np.isfinite(oflux) & (oflux > 0)
+    osnr = osat = None
+    if companion_keep_snr > 0 and companion_fwhm > 0 and len(own):
+        osnr, osat = _own_band_snr_and_saturation(own, oflux)
+        osnr, osat = osnr[good], osat[good]
     osc, oflux = osc[good], oflux[good]
 
     if dedup_fwhm < 0:
@@ -6572,21 +7017,41 @@ def _build_m7_band_seed(crossband_seed_path, own_vetted_path, filtername, module
         xflux[hit] = oflux[idx[hit]]
         _, sep_o, _ = osc.match_to_catalog_sky(xsc)
         own_new = sep_o.to_value(u.mas) >= max_sep_mas
-    n_companion = 0
+    n_companion = n_keep = 0
     if companion_fwhm > 0 and own_new.any():
         fwhm_arcsec = _fwhm()
         cand = np.flatnonzero(own_new)
         pool_sc = SkyCoord([xsc, osc[cand]]) if len(xsc) else osc[cand]
         pool_flux = np.concatenate([xflux, oflux[cand]])
-        ic, ip, _, _ = search_around_sky(osc[cand], pool_sc,
-                                         companion_fwhm * fwhm_arcsec * u.arcsec)
+        ic, ip, sep2d, _ = search_around_sky(osc[cand], pool_sc,
+                                             companion_fwhm * fwhm_arcsec * u.arcsec)
         # a flux-less cross-band position (flux 1.0) counts with that flux,
         # as SeededFinder gives it
         dominant = oflux[cand][ic] < companion_max_ratio * pool_flux[ip]
+        cut = dominant
+        if osnr is not None:
+            # far-companion exemption: a pair does not cut a candidate whose
+            # own S/N reaches the floor when the brighter source is far
+            # enough away and unsaturated.  A cross-band position takes the
+            # flag of the own-band row it took its flux from; one without a
+            # row counts as saturated.
+            pool_sat = np.ones(len(pool_flux), dtype=bool)
+            if len(xsc):
+                idx, sep, _ = xsc.match_to_catalog_sky(osc)
+                hit = sep.to_value(u.mas) < match_mas
+                pool_sat[:len(xsc)][hit] = osat[idx[hit]]
+            pool_sat[len(xsc):] = osat[cand]
+            keep = ((osnr[cand][ic] >= companion_keep_snr)
+                    & (sep2d.to_value(u.arcsec) >= companion_keep_fwhm * fwhm_arcsec)
+                    & ~pool_sat[ip])
+            cut = dominant & ~keep
         companion = np.zeros(len(cand), dtype=bool)
-        companion[ic[dominant]] = True
+        companion[ic[cut]] = True
+        dominated = np.zeros(len(cand), dtype=bool)
+        dominated[ic[dominant]] = True
         own_new[cand[companion]] = False
         n_companion = int(companion.sum())
+        n_keep = int((dominated & ~companion).sum())
     n_own = int(own_new.sum())
     out = Table()
     out['skycoord'] = (SkyCoord([xsc, osc[own_new]]) if n_own and len(xsc)
@@ -6596,6 +7061,9 @@ def _build_m7_band_seed(crossband_seed_path, own_vetted_path, filtername, module
     out.meta['COMPFWHM'] = float(companion_fwhm)
     out.meta['COMPRAT'] = float(companion_max_ratio)
     out.meta['NCOMPAN'] = n_companion
+    out.meta['COMPKSNR'] = float(companion_keep_snr)
+    out.meta['COMPKFWH'] = float(companion_keep_fwhm)
+    out.meta['NCOMPKEP'] = n_keep
     out.meta['DEDUPFWH'] = float(dedup_fwhm)
     out.meta['NDEDUP'] = n_dedup
     outpath = m7_band_seed_path(crossband_seed_path, module, filtername)
@@ -6603,11 +7071,15 @@ def _build_m7_band_seed(crossband_seed_path, own_vetted_path, filtername, module
     dedup_msg = (f"{n_dedup} within {dedup_fwhm:g} FWHM ({dedup_mas:g} mas) of a seed "
                  f"position or a brighter own-band source left out, "
                  if dedup_fwhm > 0 else "")
+    keep_msg = (f", {n_keep} of the {n_keep + n_companion} sources there kept "
+                f"(S/N >= {companion_keep_snr:g}, >= {companion_keep_fwhm:g} FWHM from "
+                f"every brighter unsaturated neighbour)"
+                if osnr is not None else "")
     print(f"[{label}] m7 band seed: {len(xsc)} cross-band + {n_own} own-band m6 "
           f"vetted (not within {match_mas:g} mas of a cross-band position; "
           f"{dedup_msg}"
           f"{n_companion} more within {companion_fwhm:g} FWHM of a seed source "
-          f">{1 / companion_max_ratio:g}x brighter left out) -> {len(out)} "
+          f">{1 / companion_max_ratio:g}x brighter left out{keep_msg}) -> {len(out)} "
           f"({os.path.basename(outpath)})", flush=True)
     return outpath
 
@@ -7073,6 +7545,275 @@ def _annulus_prominence(image, x, y, *, half=10, core_r=1.5, ann_in=4):
     return out
 
 
+def _peak_fraction(resid, data, x, y):
+    """3x3 maximum of ``resid`` over the 3x3 maximum of ``data`` at each (x, y)
+    (two images on one grid, NaN ignored): the part of a source's peak that is
+    still in the residual.  NaN when either maximum is not finite, when the
+    data maximum is not positive, or off the image."""
+    ny, nx = resid.shape
+    out = np.full(len(x), np.nan)
+    for i, (xi, yi) in enumerate(zip(x, y)):
+        if not (np.isfinite(xi) and np.isfinite(yi)):
+            continue
+        ix, iy = int(round(float(xi))), int(round(float(yi)))
+        if not (0 <= ix < nx and 0 <= iy < ny):
+            continue
+        sl = (slice(max(iy - 1, 0), iy + 2), slice(max(ix - 1, 0), ix + 2))
+        r, d = resid[sl], data[sl]
+        if not (np.isfinite(r).any() and np.isfinite(d).any()):
+            continue
+        dmax = np.nanmax(d)
+        if dmax > 0:
+            out[i] = np.nanmax(r) / dmax
+    return out
+
+
+# the bright roundness window keeps no detection within this many pixels of a
+# hole of at least this many masked pixels: the rim of a saturated core or the
+# edge of the data, where the previous catalog subtracted nothing
+_BRIGHT_HOLE_MIN_AREA = 20
+_BRIGHT_HOLE_RADIUS_PX = 4.0
+
+
+def _near_large_hole(mask, x, y, min_area=_BRIGHT_HOLE_MIN_AREA,
+                     radius=_BRIGHT_HOLE_RADIUS_PX):
+    """Whether each (x, y) (pixel coordinates) lies within ``radius`` pixels of
+    a pixel of a hole: an 8-connected blob of at least ``min_area`` True pixels
+    of ``mask``.  False for a position that is not finite or lies off the image."""
+    from scipy import ndimage
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    out = np.zeros(len(x), dtype=bool)
+    lab, n = ndimage.label(np.asarray(mask, dtype=bool), structure=np.ones((3, 3), dtype=int))
+    if n == 0:
+        return out
+    big = np.bincount(lab.ravel(), minlength=n + 1) >= int(min_area)
+    big[0] = False
+    holes = big[lab]
+    if not holes.any():
+        return out
+    ny, nx = holes.shape
+    r = int(np.ceil(radius))
+    gy, gx = np.mgrid[-r:r + 1, -r:r + 1]
+    disk = np.hypot(gx, gy) < radius
+    for i, (xi, yi) in enumerate(zip(x, y)):
+        if not (np.isfinite(xi) and np.isfinite(yi)):
+            continue
+        ix, iy = int(round(float(xi))), int(round(float(yi)))
+        y0, y1 = max(iy - r, 0), min(iy + r + 1, ny)
+        x0, x1 = max(ix - r, 0), min(ix + r + 1, nx)
+        if y0 >= y1 or x0 >= x1:
+            continue
+        out[i] = bool((holes[y0:y1, x0:x1]
+                       & disk[y0 - (iy - r):y1 - (iy - r), x0 - (ix - r):x1 - (ix - r)]).any())
+    return out
+
+
+def _minor_axis_sigma(img, x, y, half=7, level=0.25):
+    """Width across the short axis of the source at each (x, y), in pixels of
+    ``img``: the square root of the smaller eigenvalue of the covariance of the
+    pixel positions, weighted by the pixel values, of the 8-connected pixels at
+    or above ``level`` of the 3x3 maximum around (x, y), inside the
+    (2 ``half`` + 1)-pixel square window centred there.  A star of the PSF
+    width has 0.65-0.9 of its PSF standard deviation (Gaussian stars, peak S/N
+    30 to noiseless); a streak one pixel wide, a pair of
+    adjacent hot pixels and a single-pixel spike have a smaller one (0 when the
+    component has at most two pixels).  NaN when the window is not inside the
+    image, or the 3x3 maximum is not finite and positive."""
+    from scipy import ndimage
+    ny, nx = img.shape
+    out = np.full(len(x), np.nan)
+    for i, (xi, yi) in enumerate(zip(x, y)):
+        if not (np.isfinite(xi) and np.isfinite(yi)):
+            continue
+        ix, iy = int(round(float(xi))), int(round(float(yi)))
+        if ix - half < 0 or iy - half < 0 or ix + half >= nx or iy + half >= ny:
+            continue
+        cut = img[iy - half:iy + half + 1, ix - half:ix + half + 1]
+        core = cut[half - 1:half + 2, half - 1:half + 2]
+        if not np.isfinite(core).any():
+            continue
+        peak = np.nanmax(core)
+        if not peak > 0:
+            continue
+        py, px = np.unravel_index(np.nanargmax(core), core.shape)
+        lab, _ = ndimage.label(cut >= level * peak, structure=np.ones((3, 3), dtype=int))
+        sel = lab == lab[py + half - 1, px + half - 1]
+        if sel.sum() <= 2:
+            out[i] = 0.0
+            continue
+        yy, xx = np.nonzero(sel)
+        cov = np.cov(np.vstack([xx, yy]), aweights=cut[sel])
+        out[i] = np.sqrt(max(np.linalg.eigvalsh(cov)[0], 0.0))
+    return out
+
+
+def _replaced_saturated_sky(path):
+    """``(SkyCoord, None)`` of the rows of catalog ``path`` whose
+    ``replaced_saturated`` is True (empty when there are none), or
+    ``(None, reason)`` when ``path`` is not given, does not exist, or has no
+    ``replaced_saturated`` column.  A masked entry counts as False."""
+    from astropy.coordinates import SkyCoord
+    if not path:
+        return None, 'no reference catalog'
+    if not os.path.exists(path):
+        return None, f'{os.path.basename(path)} is missing'
+    ref = Table.read(path)
+    if 'replaced_saturated' not in ref.colnames:
+        return None, f'{os.path.basename(path)} has no replaced_saturated column'
+    rs = np.asarray(np.ma.filled(ref['replaced_saturated'], False), dtype=bool)
+    ref = ref[rs]
+    if not len(ref):
+        return SkyCoord([], [], unit='deg'), None
+    sky = _L._resolve_seed_skycoords(ref)['skycoord']
+    return (sky if isinstance(sky, SkyCoord) else SkyCoord(sky)), None
+# Cross-band forced seed (opt-in, m7 seed only; see _crossband_forced_seeds).
+# The residual footprint mask blanks a disc around each saturated star whose
+# radius follows from the star's saturated area (KFAC 4 sqrt(sat_area / pi)
+# native pixels + 2 mosaic pixels, at least 8 px from flux_fit 3e4 and 25 px
+# from 1e6: the 2026-12 recipe).  The m7 seed is built before the run's satstar
+# catalog is consolidated, so the forced seed predicts the disc from the flux of
+# the saturated rows of the own-band m6 vetted catalog: radius = A flux^B +
+# margin, and at least the radius of each flux tier the row reaches, in arcsec.
+# A and B are a log-log least-squares fit of KFAC 4 sqrt(sat_area / pi) native
+# pixels against flux_fit over the 33361 rows with a positive sat_area and
+# flux_fit of the F212N consolidated satstar catalogs of GC Treasury (10678)
+# tiles o045, o105, o118, o130 and o138 (A = 1.583 mosaic px of 0.0315", B = 0.186, scatter
+# 0.057 dex).  Only bands with a fit can take the forced seed.
+_XBAND_FORCED_SATDISC_AB = {'F212N': (1.583 * 0.0315, 0.186)}
+_XBAND_FORCED_SATDISC_MARGIN_AS = 2 * 0.0315
+_XBAND_FORCED_SATDISC_TIERS_AS = ((3e4, 8 * 0.0315), (1e6, 25 * 0.0315))
+
+
+def _max3(img, x, y):
+    """3x3 maximum of ``img`` (NaN ignored) at each (x, y); NaN off the image or
+    where the 3x3 box has no finite pixel."""
+    ny, nx = img.shape
+    out = np.full(len(x), np.nan)
+    for i, (xi, yi) in enumerate(zip(x, y)):
+        if not (np.isfinite(xi) and np.isfinite(yi)):
+            continue
+        ix, iy = int(round(float(xi))), int(round(float(yi)))
+        if not (0 <= ix < nx and 0 <= iy < ny):
+            continue
+        box = img[max(iy - 1, 0):iy + 2, max(ix - 1, 0):ix + 2]
+        if np.isfinite(box).any():
+            out[i] = np.nanmax(box)
+    return out
+
+
+def _saturated_disc_radius_as(flux, filtername):
+    """Predicted radius (arcsec) of the residual-footprint-mask disc of a
+    saturated star of fitted ``flux`` in ``filtername`` (see
+    ``_XBAND_FORCED_SATDISC_AB``); the margin alone for a flux that is not
+    positive and finite.  ``ValueError`` for a band without a fit."""
+    band = str(filtername).upper()
+    if band not in _XBAND_FORCED_SATDISC_AB:
+        raise ValueError(f"cross-band forced seed: no saturated-disc fit for {band} "
+                         f"(bands with one: {', '.join(sorted(_XBAND_FORCED_SATDISC_AB))})")
+    a, b = _XBAND_FORCED_SATDISC_AB[band]
+    flux = np.asarray(flux, dtype=float)
+    good = np.isfinite(flux) & (flux > 0)
+    radius = np.full(flux.shape, _XBAND_FORCED_SATDISC_MARGIN_AS)
+    radius[good] += a * flux[good] ** b
+    for flux_min, r_as in _XBAND_FORCED_SATDISC_TIERS_AS:
+        radius = np.where(good & (flux >= flux_min), np.maximum(radius, r_as), radius)
+    return radius
+
+
+def _crossband_forced_seeds(img, mask, ww, filtername, fwhm_pix, pixscale_as,
+                            det_min, other_paths, seed_sky, satref_path, label=''):
+    """Positions of other-band catalog rows that the band's m7 seed misses but
+    its detection image shows: the cross-band forced seed.
+
+    ``img`` is the detection image (the m6 residual minus its smoothed
+    background), ``mask`` its masked pixels, ``ww`` its WCS.  A row of a catalog
+    in ``other_paths`` (the other bands' m6 vetted catalogs) becomes a seed when
+      * no row of ``seed_sky`` (the seed built so far: cross-band, own-band and
+        i2d rows) lies within one FWHM of the band (``fwhm_pix`` pixels),
+      * the 3x3 maximum of ``img`` there is at least ``det_min``,
+      * it lies at least 4 pixels from a hole of 20 or more masked pixels
+        (``_near_large_hole``, the bright window's rule), and
+      * it lies outside the predicted footprint-mask disc of every saturated row
+        (``replaced_saturated`` or ``is_saturated``) of ``satref_path``, the
+        band's own m6 vetted catalog (``_saturated_disc_radius_as``).
+    Rows of different other bands within one FWHM of each other give one seed,
+    the one with the higher 3x3 maximum.  The seed flux is that maximum times
+    2 pi (FWHM / 2.355)^2, the volume of a Gaussian of the PSF width.
+
+    Returns ``(SkyCoord, flux, counts)``; ``counts`` holds the number of rows
+    left after each step.  With no ``satref_path`` that exists the disc gate
+    cannot be applied, and no row is returned.
+    """
+    from astropy.coordinates import SkyCoord
+    _saturated_disc_radius_as(np.zeros(0), filtername)  # ValueError for a band without a fit
+    counts = dict(rows=0, far=0, on_image=0, det=0, hole=0, disc=0, kept=0)
+    none = (SkyCoord(np.zeros(0), np.zeros(0), unit='deg'), np.zeros(0), counts)
+    cats = []
+    for p in other_paths:
+        t = _L._resolve_seed_skycoords(Table.read(p))
+        if len(t) == 0:
+            continue
+        sc = t['skycoord'] if isinstance(t['skycoord'], SkyCoord) else SkyCoord(t['skycoord'])
+        cats.append(sc.icrs)
+    if not cats:
+        return none
+    cand = SkyCoord(cats) if len(cats) > 1 else cats[0]
+    counts['rows'] = len(cand)
+    match_as = float(fwhm_pix) * float(pixscale_as)
+    if len(seed_sky):
+        _, sep, _ = cand.match_to_catalog_sky(seed_sky)
+        cand = cand[sep.arcsec > match_as]
+    counts['far'] = len(cand)
+    if len(cand) == 0:
+        return none
+    x, y = (np.asarray(v, dtype=float) for v in ww.world_to_pixel(cand))
+    ny, nx = img.shape
+    ix, iy = np.round(x), np.round(y)
+    on = np.isfinite(x) & np.isfinite(y) & (ix >= 0) & (iy >= 0) & (ix < nx) & (iy < ny)
+    cand, x, y = cand[on], x[on], y[on]
+    counts['on_image'] = len(cand)
+    peak = _max3(np.where(mask, np.nan, img), x, y)
+    keep = np.isfinite(peak) & (peak >= float(det_min))
+    counts['det'] = int(keep.sum())
+    if keep.any():
+        keep[keep] = ~_near_large_hole(mask, x[keep], y[keep])
+    counts['hole'] = int(keep.sum())
+    if not (satref_path and os.path.exists(satref_path)):
+        print(f"[{label}] cross-band forced seed: no own-band catalog for the "
+              f"saturated-star discs ({satref_path}); none added", flush=True)
+        return none
+    ref = _L._resolve_seed_skycoords(Table.read(satref_path))
+    sat = np.zeros(len(ref), dtype=bool)
+    for col in ('replaced_saturated', 'is_saturated'):
+        if col in ref.colnames:
+            sat |= np.asarray(ref[col], dtype=bool)
+    if sat.any() and keep.any():
+        rsc = ref['skycoord'] if isinstance(ref['skycoord'], SkyCoord) else SkyCoord(ref['skycoord'])
+        rsc = rsc[sat]
+        rflux = (np.asarray(ref['flux'], dtype=float)[sat] if 'flux' in ref.colnames
+                 else np.full(int(sat.sum()), np.nan))
+        r_as = _saturated_disc_radius_as(rflux, filtername)
+        # every saturated row within the largest radius, then its own radius
+        # (search_around_sky returns indices into its argument first)
+        idx_s, idx_c, sep, _ = cand[keep].search_around_sky(rsc, float(r_as.max()) * u.arcsec)
+        inside = np.zeros(int(keep.sum()), dtype=bool)
+        hit = sep.arcsec <= r_as[idx_s]
+        inside[np.unique(idx_c[hit])] = True
+        keep[np.where(keep)[0][inside]] = False
+    counts['disc'] = int(keep.sum())
+    cand, x, y, peak = cand[keep], x[keep], y[keep], peak[keep]
+    # one seed per star seen in several other bands: the higher peak wins
+    taken = []
+    for i in np.argsort(-peak, kind='stable'):
+        if not taken or np.min(np.hypot(x[taken] - x[i], y[taken] - y[i])) > float(fwhm_pix):
+            taken.append(int(i))
+    sel = np.sort(np.asarray(taken, dtype=int))
+    counts['kept'] = len(sel)
+    flux = peak[sel] * 2 * np.pi * (float(fwhm_pix) / 2.355) ** 2
+    return cand[sel], flux, counts
+
+
 def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, *,
                               local_snr_min=5.0, roundlo=-0.5, roundhi=0.5,
                               sharplo=0.4, sharphi=1.2, bg_subtract_path=None,
@@ -7080,6 +7821,15 @@ def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, 
                               coarse_bg_box=0, seed_struct_protect_snr=8.0,
                               noise_floor_box=0, noise_floor_k=5.0,
                               round_loose_max=0.0, round_loose_prom_min=5.0,
+                              round_bright_max=0.0, round_bright_snr_min=100.0,
+                              round_bright_prom_min=50.0, round_bright_frac_min=0.9,
+                              round_bright_width_min=0.60,
+                              round_bright_satstar_excl_px=0.0,
+                              satstar_ref_path=None,
+                              data_i2d_path=None,
+                              crossband_forced_det_min=0.0,
+                              crossband_forced_paths=(),
+                              crossband_forced_satref_path=None,
                               label=''):
     """daofind on the merged i2d co-add, unioned with the previous vetted merged
     catalog, written as a seed catalog (``skycoord`` + ``flux``) for the next
@@ -7120,6 +7870,86 @@ def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, 
     ``seed_round_loose`` = True in the seed catalog; rows carried over from
     ``prev_vetted_path`` are False.
 
+    ``round_bright_max`` > the outer edge of the tight and loose windows
+    (opt-in; default 0 = off): also admit detections with roundness beyond that
+    edge, up to +-``round_bright_max``, when they are bright and prominent:
+    ERR S/N (peak / i2d ERR at the detection) >= ``round_bright_snr_min``,
+    annulus prominence >= ``round_bright_prom_min`` and unsubtracted fraction
+    >= ``round_bright_frac_min``: the 3x3 maximum of the detection image over
+    the 3x3 maximum of ``data_i2d_path`` (the data co-add on the same grid),
+    both after the same background subtraction, which is the part of the
+    source's peak that the previous catalog left in the residual.  The S/N and
+    prominence floors alone pass the residual lobes of subtracted stars and the
+    lumps around saturated cores; the fraction separates them.  In the Brick
+    o045 F480M m6 residual (the m7 detection image), 114 detections have
+    roundness <= 1.5, ERR S/N >= 100 and prominence >= 50: 4 have a fraction of
+    0.94-1.00 and 110 have 0.12-0.84 (median 0.47).  The rim of a hole of the
+    detection image (the edge of a saturated core, the edge of the data) is
+    unsubtracted as well, so a detection within 4 pixels of a hole of 20 or
+    more masked pixels (8-connected) is dropped too: Brick o138 F480M nrcb
+    (5614, 412) has a fraction of 0.98 and a peak of 2163 MJy/sr 1.0 pixel from
+    a hole of 156 pixels.  A single masked pixel beside a star does not count
+    (Brick o045 F480M nrcb (5332, 2213) has one 1.4 pixels from its peak).  A
+    thin streak or a single-pixel spike passes the other tests and is not a star:
+    the width across the short axis of the detection (``_minor_axis_sigma``)
+    must be >= ``round_bright_width_min`` times the PSF standard deviation
+    (FWHM / 2.355; 0 = no cut).  A Gaussian star of the PSF width measures
+    0.65-0.9 of its standard deviation at peak S/N 30-100 (400 sub-pixel
+    positions each); a compact source narrower than the PSF measures less.  Of
+    the Brick candidates that reach the width gate (five tiles, every ERR S/N),
+    6 of 37 (F480M) and 11 of 160 (F212N) measure 0-0.57 and 0-0.58 of the PSF
+    standard deviation; the others measure 0.70-1.25 and 0.63-1.87.  In the
+    cutouts most of those 17 are single pixels, or lines and bars one or two
+    pixels wide; the few compact blobs among them look like the candidates
+    just above the cut, so the cut cannot separate a compact source from a faint
+    star.  The S/N and prominence floors are far above the ones of the
+    loose window (5 and 5), and the sharpness bounds stay as for the other
+    windows.  The ERR S/N floor acts as a flux floor and the ERR differs between
+    the bands: of the Brick candidates that pass the other tests 27 of 31
+    (F480M) and 3 of 149 (F212N) pass 100, and 31 and 132 pass 30, so F212N
+    wants ``round_bright_snr_min`` = 30.  The option takes a value per band
+    (``--manual-seed-round-bright-snr-min F212N=30,F480M=100``; see
+    :func:`band_option.parse_band_values`) and the caller passes this function
+    the value of ``filtername``; the seed catalog records it as ``RBSNRMIN``
+    when the window is on.  The fraction floor takes a value per band in the
+    same way (``F212N=0.7,F480M=0.9``) and is recorded as ``RBFRACMN``.
+
+    ``round_bright_satstar_excl_px`` > 0 (opt-in; default 0 = off) drops a
+    bright-window detection within that many pixels of this grid of a row of
+    ``satstar_ref_path`` (the band's own m6 vetted catalog at m7) whose
+    ``replaced_saturated`` is True.  Beside a saturated star the satstar fit
+    fixes the host flux, and a misfit of its core leaves a residual peak that
+    passes the bright gates like a companion would: on o105 F212N the
+    fraction floor 0.7 added two rows 2.4-2.5 px from replaced-saturated
+    hosts at 52-65 % of the host flux, which the tile test cannot tell from
+    real companions.  The distance is measured on the sky and divided by the
+    pixel scale of the detection co-add.  The loose and tight windows are not
+    affected.  With the exclusion on, a reference that is missing or has no
+    ``replaced_saturated`` column cannot be applied, so the bright class is
+    dropped (as for a missing ERR plane); the value is recorded as
+    ``RBSATEXC``.  A run without an ERR plane, without a
+    ``data_i2d_path`` that exists, or with a data co-add of another shape gets
+    no bright detection (a gate cannot be applied, so the class is dropped).
+    Admitted detections carry ``seed_round_bright`` = True in the seed catalog,
+    a column that exists only when the window is on; ``seed_round_loose`` is
+    then True only for the detections inside the loose window.  Measurements
+    per tile and band: docs/evidence/bright_seed_roundness/README.md.
+
+    ``crossband_forced_det_min`` > 0 (opt-in; default 0 = off; the m7 seed
+    only): after the i2d detections, also seed the rows of the catalogs in
+    ``crossband_forced_paths`` (the other bands' m6 vetted catalogs) that no
+    seed row lies within one FWHM of and where the detection image peaks at
+    ``crossband_forced_det_min`` or more, outside the predicted footprint-mask
+    discs of the saturated rows of ``crossband_forced_satref_path`` (the band's
+    own m6 vetted catalog) and away from holes: see ``_crossband_forced_seeds``.
+    Such rows carry ``seed_origin`` = 'xband' and the seed catalog records the
+    floor as ``XBDETMIN``.  ``annotate_independent_detection`` does not count
+    them as detections of the band (it reads the 'i2d' rows only).  In five
+    GC Treasury (10678) tiles at F212N, 40 of the 53 sites where a whole star
+    with no seed row and no bright neighbour is left in the masked m7 residual
+    have an F480M m6 vetted row that this rule seeds at 100 MJy/sr:
+    docs/evidence/crossband_forced_seed/README.md.
+
     The i2d cutouts are drizzled at the native detector scale (0.063"/px), so the
     per-frame pixel FWHM applies unchanged.  Returns the seed-catalog path.
     """
@@ -7145,6 +7975,9 @@ def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, 
     mask = ~np.isfinite(data)
     if wht is not None:
         mask |= ~np.isfinite(wht) | (wht <= 0)
+    # the detection image before any background subtraction: the data co-add of
+    # the bright roundness window gets the same subtraction
+    data_before = data.copy() if (float(round_bright_max) > 0 and data_i2d_path) else None
     # iter5: also subtract the diffuse background so faint sources sitting on
     # nebulosity become local maxima (same grid as the residual i2d)
     if bg_subtract_path and os.path.exists(bg_subtract_path):
@@ -7169,6 +8002,22 @@ def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, 
         print(f"[{label}] coarse-bg detection: subtracted {int(coarse_bg_box)}px median",
               flush=True)
     pixscale_as = float(np.sqrt(np.abs(np.linalg.det(ww_i2d.pixel_scale_matrix))) * 3600.0)
+    data_ref = None
+    if data_before is not None:
+        if not os.path.exists(data_i2d_path):
+            print(f"[{label}] bright roundness: data co-add {os.path.basename(data_i2d_path)} "
+                  f"is missing", flush=True)
+        else:
+            with fits.open(data_i2d_path) as rh:
+                rn = [h.name for h in rh]
+                dref = np.asarray((rh['SCI'] if 'SCI' in rn else rh[0]).data, dtype=float)
+            if dref.shape == data.shape:
+                data_ref = dref - (data_before - data)
+            else:
+                print(f"[{label}] bright roundness: data co-add shape {dref.shape} != "
+                      f"{data.shape}", flush=True)
+            del dref
+        del data_before
 
     # Detection threshold from the local-noise floor (as _build_manual_seed),
     # but the S/N CUT uses the i2d's propagated ERR -- not the empirical
@@ -7180,31 +8029,92 @@ def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, 
     finite = np.isfinite(noise_map) & (noise_map > 0)
     if not np.any(finite):
         raise ValueError(f"[{label}] i2d local noise map has no positive finite values")
-    _loose = float(round_loose_max) > max(abs(roundlo), abs(roundhi))
+    _tight = max(abs(roundlo), abs(roundhi))
+    _loose = float(round_loose_max) > _tight
+    # the outer edge of the windows whose only extra gate is the prominence
+    _inner = float(round_loose_max) if _loose else _tight
+    _bright = float(round_bright_max) > _inner
+    if _bright:
+        _wide = float(round_bright_max)
+    elif _loose:
+        _wide = float(round_loose_max)
+    else:
+        _wide = None
     det = _daofind_emission_floor(
         np.where(mask, 0.0, data), noise_map, mask, fwhm_pix,
-        roundlo=-float(round_loose_max) if _loose else roundlo,
-        roundhi=float(round_loose_max) if _loose else roundhi,
+        roundlo=roundlo if _wide is None else -_wide,
+        roundhi=roundhi if _wide is None else _wide,
         sharplo=sharplo, sharphi=sharphi,
         noise_floor_box=noise_floor_box, noise_floor_k=noise_floor_k, label=label)
-    if _loose and len(det):
+    if _wide is not None and len(det):
         # the detections outside the tight bound must rise above local structure
         _rc = [c for c in ('roundness1', 'roundness2') if c in det.colnames]
         _r1 = (np.asarray(det[_rc[0]], dtype=float) if _rc else np.zeros(len(det)))
         _r2 = (np.asarray(det[_rc[1]], dtype=float) if len(_rc) > 1 else _r1)
         outside = ((_r1 < roundlo) | (_r1 > roundhi) | (_r2 < roundlo) | (_r2 > roundhi))
+        # beyond the loose window: the bright class, which also needs the ERR S/N
+        # gate below (its prominence floor is higher)
+        beyond = (outside & ((np.abs(_r1) > _inner) | (np.abs(_r2) > _inner))
+                  if _bright else np.zeros(len(det), dtype=bool))
+        loose_only = outside & ~beyond
         if np.any(outside):
             xo, yo = _L._best_available_xy(det[outside])
             prom = _annulus_prominence(np.where(mask, np.nan, data),
                                        np.asarray(xo, float), np.asarray(yo, float))
+            prom_floor = np.where(beyond[outside], float(round_bright_prom_min),
+                                  float(round_loose_prom_min))
             ok = np.ones(len(det), dtype=bool)
-            ok[np.where(outside)[0]] = np.isfinite(prom) & (prom >= float(round_loose_prom_min))
-            print(f"[{label}] i2d daofind loose roundness: {int(outside.sum())} "
-                  f"detection(s) with roundness in ({roundhi:g},{float(round_loose_max):g}], "
-                  f"{int(ok[outside].sum())} kept at prominence >= "
-                  f"{float(round_loose_prom_min):g}", flush=True)
-            det['seed_round_loose'] = outside
+            ok[np.where(outside)[0]] = np.isfinite(prom) & (prom >= prom_floor)
+            n_prom = n_hole = int(ok[beyond].sum())
+            if _bright and np.any(beyond):
+                # only a source that the previous catalog left in the residual
+                if data_ref is None:
+                    ok[beyond] = False
+                else:
+                    xb, yb = _L._best_available_xy(det[beyond])
+                    frac = _peak_fraction(data, data_ref, np.asarray(xb, float),
+                                          np.asarray(yb, float))
+                    ok[np.where(beyond)[0]] &= (np.isfinite(frac)
+                                                & (frac >= float(round_bright_frac_min)))
+                    # the unsubtracted rim of a hole (saturated core, edge of the
+                    # data) has a fraction near 1 as well
+                    _keep = np.where(beyond)[0]
+                    _keep = _keep[ok[_keep]]
+                    if len(_keep):
+                        xk, yk = _L._best_available_xy(det[_keep])
+                        ok[_keep] &= ~_near_large_hole(mask, xk, yk)
+                    n_hole = int(ok[beyond].sum())
+                    # a streak or a single-pixel spike is thinner than any star
+                    _keep = _keep[ok[_keep]]
+                    if len(_keep) and float(round_bright_width_min) > 0:
+                        xk, yk = _L._best_available_xy(det[_keep])
+                        width = _minor_axis_sigma(data, np.asarray(xk, float),
+                                                  np.asarray(yk, float))
+                        ok[_keep] &= (np.isfinite(width)
+                                      & (width >= float(round_bright_width_min)
+                                         * fwhm_pix / 2.355))
+            if _loose:
+                print(f"[{label}] i2d daofind loose roundness: {int(loose_only.sum())} "
+                      f"detection(s) with roundness in ({roundhi:g},{_inner:g}], "
+                      f"{int(ok[loose_only].sum())} kept at prominence >= "
+                      f"{float(round_loose_prom_min):g}", flush=True)
+            if _bright:
+                print(f"[{label}] i2d daofind bright roundness: {int(beyond.sum())} "
+                      f"detection(s) with roundness in ({_inner:g},{_wide:g}], "
+                      f"{n_prom} kept at prominence >= {float(round_bright_prom_min):g}, "
+                      f"{n_hole} at unsubtracted fraction >= "
+                      f"{float(round_bright_frac_min):g} and >= {_BRIGHT_HOLE_RADIUS_PX:g} px "
+                      f"from a hole of {_BRIGHT_HOLE_MIN_AREA} masked px, "
+                      f"{int(ok[beyond].sum())} at width >= "
+                      f"{float(round_bright_width_min):g} PSF sigma"
+                      + ('' if data_ref is not None else ' (no data co-add: none kept)'),
+                      flush=True)
+                det['seed_round_bright'] = beyond
+            det['seed_round_loose'] = loose_only
             det = det[ok]
+        elif _bright:
+            det['seed_round_bright'] = beyond
+            det['seed_round_loose'] = loose_only
     n_raw = len(det)
     if len(det):
         if err is not None:
@@ -7213,11 +8123,52 @@ def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, 
             det, _ = annotate_and_filter_by_local_snr(
                 det, snr_map, snr_threshold=local_snr_min)
             snr_basis = f'ERR S/N>={local_snr_min}'
+            if _bright and len(det):
+                # the bright class is admitted at the higher ERR S/N only
+                _b = np.asarray(det['seed_round_bright'], dtype=bool)
+                _hi = np.asarray(det['local_snr'], dtype=float) >= float(round_bright_snr_min)
+                print(f"[{label}] i2d daofind bright roundness: {int(_b.sum())} "
+                      f"detection(s) at ERR S/N >= {local_snr_min:g}, "
+                      f"{int((_b & _hi).sum())} kept at ERR S/N >= "
+                      f"{float(round_bright_snr_min):g}", flush=True)
+                det = det[~_b | _hi]
         else:
+            if _bright and len(det):
+                # no ERR plane: the S/N gate cannot be applied, so the class is dropped
+                _b = np.asarray(det['seed_round_bright'], dtype=bool)
+                print(f"[{label}] i2d daofind bright roundness: no ERR plane, "
+                      f"{int(_b.sum())} detection(s) dropped", flush=True)
+                det = det[~_b]
             det, _ = annotate_and_filter_by_local_snr(det, noise_map, snr_threshold=0.0)
             snr_basis = 'no ERR -> no S/N cut'
     else:
         snr_basis = '(none)'
+    if _bright and float(round_bright_satstar_excl_px) > 0 and len(det):
+        # beside a replaced-saturated star a satstar misfit and a companion leave
+        # the same residual peak, so the bright class keeps neither
+        _b = np.asarray(det['seed_round_bright'], dtype=bool)
+        if np.any(_b):
+            _ref, _why = _replaced_saturated_sky(satstar_ref_path)
+            drop = np.zeros(len(det), dtype=bool)
+            if _ref is None:
+                drop = _b
+                print(f"[{label}] i2d daofind bright roundness: satstar exclusion "
+                      f"{float(round_bright_satstar_excl_px):g} px cannot be applied ({_why}), "
+                      f"{int(_b.sum())} detection(s) dropped", flush=True)
+            else:
+                if len(_ref):
+                    xb, yb = _L._best_available_xy(det[_b])
+                    bsky = ww_i2d.pixel_to_world(np.asarray(xb, dtype=float),
+                                                 np.asarray(yb, dtype=float))
+                    _, sep, _ = bsky.match_to_catalog_sky(_ref)
+                    drop[np.where(_b)[0]] = (sep.arcsec
+                                             <= float(round_bright_satstar_excl_px) * pixscale_as)
+                print(f"[{label}] i2d daofind bright roundness: {int(_b.sum())} detection(s), "
+                      f"{int(drop.sum())} dropped within "
+                      f"{float(round_bright_satstar_excl_px):g} px of the {len(_ref)} "
+                      f"replaced_saturated row(s) of {os.path.basename(satstar_ref_path)}",
+                      flush=True)
+            det = det[~drop]
     print(f"[{label}] i2d daofind: {n_raw} -> {len(det)} after {snr_basis}",
           flush=True)
 
@@ -7304,22 +8255,63 @@ def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, 
     else:
         all_sky, all_flux = prev_sky, prev_flux
 
+    # cross-band forced seed (opt-in): other-band rows the seed misses where the
+    # detection image shows a source
+    n_xb = 0
+    _xband = float(crossband_forced_det_min) > 0
+    if _xband:
+        xb_sky, xb_flux, xb_counts = _crossband_forced_seeds(
+            data, mask, ww_i2d, filtername, fwhm_pix, pixscale_as,
+            float(crossband_forced_det_min), crossband_forced_paths, all_sky,
+            crossband_forced_satref_path, label=label)
+        n_xb = len(xb_flux)
+        print(f"[{label}] cross-band forced seed: {xb_counts['rows']} other-band row(s), "
+              f"{xb_counts['far']} beyond 1 FWHM of a seed row, {xb_counts['on_image']} on the "
+              f"detection image, {xb_counts['det']} at a 3x3 peak >= "
+              f"{float(crossband_forced_det_min):g}, {xb_counts['hole']} away from holes, "
+              f"{xb_counts['disc']} outside the saturated-star discs, {n_xb} after merging "
+              f"the bands", flush=True)
+        if n_xb:
+            all_sky = (SkyCoord([all_sky, xb_sky.transform_to(all_sky)]) if len(all_sky)
+                       else xb_sky)
+            all_flux = np.concatenate([all_flux, xb_flux])
+
+    n_prev = len(prev_origin)
     out = Table()
     out['skycoord'] = all_sky
     out['flux'] = all_flux
-    out['seed_origin'] = np.concatenate([prev_origin, np.full(n_new, 'i2d')]).astype(str)
+    out['seed_origin'] = np.concatenate([prev_origin, np.full(n_new, 'i2d'),
+                                         np.full(n_xb, 'xband')]).astype(str)
     _det_loose = (np.asarray(det['seed_round_loose'], dtype=bool)[fresh]
                   if n_new and 'seed_round_loose' in det.colnames
                   else np.zeros(n_new, dtype=bool))
-    out['seed_round_loose'] = np.concatenate([np.zeros(len(all_flux) - n_new, dtype=bool),
-                                              _det_loose])
+    out['seed_round_loose'] = np.concatenate([np.zeros(n_prev, dtype=bool), _det_loose,
+                                              np.zeros(n_xb, dtype=bool)])
+    if _bright:
+        # only written with the window on, so the default seed table is unchanged
+        _det_bright = (np.asarray(det['seed_round_bright'], dtype=bool)[fresh]
+                       if n_new and 'seed_round_bright' in det.colnames
+                       else np.zeros(n_new, dtype=bool))
+        out['seed_round_bright'] = np.concatenate([np.zeros(n_prev, dtype=bool), _det_bright,
+                                                   np.zeros(n_xb, dtype=bool)])
     # every 'i2d' row is at least this far from every prev seed
     # (annotate_independent_detection matches them back at this radius)
     out.meta['DEDUPMAS'] = float(match_as * 1e3)
+    if _bright:
+        # the ERR S/N and fraction floors of this band, only with the window on
+        # (see seed_round_bright)
+        out.meta['RBSNRMIN'] = float(round_bright_snr_min)
+        out.meta['RBFRACMN'] = float(round_bright_frac_min)
+        if float(round_bright_satstar_excl_px) > 0:
+            out.meta['RBSATEXC'] = float(round_bright_satstar_excl_px)
+    if _xband:
+        # the detection floor of the cross-band forced seed, only with it on
+        out.meta['XBDETMIN'] = float(crossband_forced_det_min)
     # keyed by (filter, module), not by shard -- see write_table_atomic
     write_table_atomic(out, outpath)
     print(f"[{label}] i2d-augmented seed: {len(prev_sky)} prev + {n_new} new i2d "
-          f"-> {len(out)} ({os.path.basename(outpath)})", flush=True)
+          + (f"+ {n_xb} cross-band forced " if _xband else '')
+          + f"-> {len(out)} ({os.path.basename(outpath)})", flush=True)
     return outpath
 
 
@@ -8029,7 +9021,11 @@ def _clean_offfov_dups_and_offfield(merged, filt, data_i2d_path, basepath, *,
        frame that fit only the other is kept as two stars, and a member
        whose every fit is within 10 px of the science area, i.e. 14 px of
        the array edge (:func:`_satstar_edge_only_rows`), is not chosen as a
-       set's survivor while another member is not.
+       set's survivor while another member is not.  With
+       ``SATSTAR_DAO_RESTORE_FRAC_MIN`` above 0 (:mod:`satstar_dao_restore`),
+       an in-field row this step would drop whose merge-time daophot row (the
+       ``satstar_dao_*`` columns) lies within the satstar's flux ratio and
+       separation window is kept as that daophot row instead.
     B) Drop NON-satstar rows projecting > ``fov_pad_psf`` PSF widths OUTSIDE this
        filter's data FOV.  These are m7 cross-band-seed artifacts: the shared
        seed unions positions from ALL filters, so positions covered only by other
@@ -8091,6 +9087,8 @@ def _clean_offfov_dups_and_offfield(merged, filt, data_i2d_path, basepath, *,
     # collapse to off-FOV rows; in-field replaced_saturated rows (already deduped
     # at 0.15" in satstar consolidation) are left untouched.
     n_infield = 0
+    dao_rows = np.zeros(0, dtype=int)
+    _dao_cfg = _dao_restore.settings()
     if rs.any() and fcol is not None:
         elig = rs.copy()
         if dedup_offfov_only and have_fov:
@@ -8126,6 +9124,10 @@ def _clean_offfov_dups_and_offfield(merged, filt, data_i2d_path, basepath, *,
                     cofit_positions, dedup_arcsec=dedup_arcsec,
                     match_arcsec=cofit_match_arcsec,
                     distinct_pairs=_distinct, demote=_demote)
+                if _dao_cfg is not None and _inf_drop.any():
+                    dao_rows = _dao_restore.select(
+                        merged, inf_idx, _inf_drop, fcol, _dao_cfg)
+                    _inf_drop[np.isin(inf_idx, dao_rows)] = False
                 drop[inf_idx[_inf_drop]] = True
                 n_infield = int(_inf_drop.sum())
                 if _rstats is not None:
@@ -8181,7 +9183,11 @@ def _clean_offfov_dups_and_offfield(merged, filt, data_i2d_path, basepath, *,
         offfield = outside & (~rs) & (~drop)
         drop |= offfield
         n_off = int(offfield.sum())
-    return merged[~drop], n_dedup, n_off
+    out = merged[~drop]
+    if _dao_cfg is not None and fcol is not None:
+        _dao_restore.restore(out, (np.cumsum(~drop) - 1)[dao_rows], fcol,
+                             _dao_restore.flux_columns(out)[1])
+    return out, n_dedup, n_off
 
 
 #: Values of ``SATSTAR_INFIELD_DEDUP`` and its per-instrument variants; see
@@ -10862,8 +11868,8 @@ def _run_astrometry_stage_checkpoint(merge_label, module, filt, cut_bp, basepath
 def _stamp_catalog_provenance(path, stage, options, parent_paths=None):
     """Best-effort provenance sidecar for a merged/combined catalog product.
 
-    Records the pipeline tag, stage, code + params fingerprints, the output facet
-    hashes, and -- when ``parent_paths`` is given -- the UPSTREAM output facets
+    Records the pipeline tag, stage, code + params fingerprints, the environment
+    switches and command line of this process, the output facet hashes, and -- when ``parent_paths`` is given -- the UPSTREAM output facets
     read from the parent products' sidecars (``{parent_stage: path | [paths]}``),
     which is what drives the rerun-skip cascade.  Written next to ``path``
     (``<path>.prov.json``) with the compact keys mirrored into the FITS.
@@ -10879,6 +11885,7 @@ def _stamp_catalog_provenance(path, stage, options, parent_paths=None):
         from jwst_gc_pipeline.versioning import stamping as _vstamp
         from jwst_gc_pipeline.versioning import fingerprint as _vfp
         from jwst_gc_pipeline.versioning import upstream as _vup
+        from jwst_gc_pipeline.versioning import env_switches as _venv
     except ImportError:
         return
     params = None
@@ -10893,7 +11900,10 @@ def _stamp_catalog_provenance(path, stage, options, parent_paths=None):
             upstream = _vup.upstream_from_sidecars(parent_paths) or None
         except (OSError, ValueError, KeyError):
             upstream = None
-    _vstamp.try_stamp_catalog(path, stage, params=params, upstream=upstream)
+    _vstamp.try_stamp_catalog(
+        path, stage, params=params, upstream=upstream,
+        env={'switches': _venv.collect_env_switches()},
+        extra={'argv': sys.argv[1:]})
 
 
 def _stamp_wcs_source(path):
@@ -11456,12 +12466,19 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
     import copy
     from astropy.coordinates import SkyCoord
     from jwst_gc_pipeline.photometry import merge_catalogs as _merge_catalogs
+    from jwst_gc_pipeline.photometry import catalog_recipes
+
+    # A run that starts at m7 or m8 takes the field's recipe before anything
+    # reads a setting; a run that starts earlier takes it on reaching m7.
+    catalog_recipes.apply_for_phase(
+        options, (getattr(options, 'manual_start_phase', '') or '').strip())
 
     # A bad SATSTAR_INFIELD_DEDUP* value would otherwise raise only at the
     # first post-merge cleanup, after that phase's per-frame fits have run.
     # The same for the 'cofit_residual' thresholds (SATSTAR_INFIELD_RESID_*).
     _validate_infield_dedup_env()
     _resid_dedup_thresholds()
+    _dao_restore.settings()     # SATSTAR_DAO_RESTORE_*: the merge and the dedup read it
 
     cut_bp = _L._cutout_out_basepath(basepath, options)
     os.makedirs(os.path.join(cut_bp, 'catalogs'), exist_ok=True)
@@ -11915,6 +12932,7 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
         modules, getattr(options, 'manual_model_i2d_all_modules', False))
 
     for phase in phases:
+        catalog_recipes.apply_for_phase(options, phase)
         # iter3 (m3) and iter4 (m4) fit the RAW frames; m4 produces the first
         # background map.  Background subtraction in the fit begins at iter5 (m5).
         resbgsub = phase in ('m5', 'm6', 'm7')
@@ -12029,6 +13047,12 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
                 vetted_prev = None
                 det_i2d = None
                 bg_sub = None
+                # the catalog whose replaced_saturated rows the bright window's
+                # satstar exclusion keeps away from (m7: the band's own m6 vetted)
+                _satref = None
+                # cross-band forced seed inputs (m7 own-band seed only): the
+                # other bands' m6 vetted catalogs and this band's own
+                _xb_other, _xb_own = [], None
                 if phase == 'm3':
                     vetted_prev = _merged_path('m2', module, filt, False).replace('.fits', f'{_vtok}_vetted.fits')
                     det_i2d = _data_i2d_path(module, filt)          # raw i2d
@@ -12068,10 +13092,19 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
                                 max_sep_mas=float(mopt(opts_phase, 'manual_crossband_seed_max_sep_mas')),
                                 companion_fwhm=float(mopt(opts_phase, 'manual_m7_seed_own_band_companion_fwhm')),
                                 companion_max_ratio=float(mopt(opts_phase, 'manual_m7_seed_own_band_companion_max_ratio')),
+                                companion_keep_snr=band_mopt(
+                                    opts_phase, 'manual_m7_seed_own_band_companion_keep_snr',
+                                    filt, label=f'{phase}:{filt}'),
+                                companion_keep_fwhm=float(mopt(opts_phase, 'manual_m7_seed_own_band_companion_keep_fwhm')),
                                 dedup_fwhm=float(mopt(opts_phase, 'manual_m7_seed_dedup_fwhm')),
                                 label=f'{phase}:{filt}')
                             det_i2d = resid_i2d_for_next.get((module, filt))  # m6 residual
                             bg_sub = bg_for_next.get((module, filt))          # minus m6 bg
+                            _satref = _own[0]
+                            _xb_own = _own[0]
+                            _xb_other = [q for _m, _f, q in crossband_seed_inputs(
+                                             cut_bp, modules, filternames, options)
+                                         if _m == module and _f != filt]
                         else:
                             print(f"manual [m7]: no m6 vetted {filt} catalog for "
                                   f"the own-band seed; cross-band seed only", flush=True)
@@ -12081,6 +13114,23 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
                     # the catalog the i2d detections are added to: the
                     # previous phase's vetted catalog, or m7's band seed
                     _aug_base = prev_seed if phase == 'm7' else vetted_prev
+                    # the bright window is for the final seed only; its ERR S/N
+                    # and fraction floors are the values of this band (read before
+                    # the try: a bad value must stop the run, not be swallowed by
+                    # the except)
+                    _rb_max = (float(mopt(opts_phase, 'manual_seed_round_bright_max'))
+                               if phase == 'm7' else 0.0)
+                    _rb_snr = band_mopt(opts_phase, 'manual_seed_round_bright_snr_min', filt,
+                                        label=f'{phase}:{filt}' if _rb_max > 0 else None)
+                    _rb_frac = band_mopt(opts_phase, 'manual_seed_round_bright_frac_min', filt,
+                                         label=f'{phase}:{filt}' if _rb_max > 0 else None)
+                    # the cross-band forced seed floor of this band (m7 only),
+                    # also read and checked before the try
+                    _xb_det = (band_mopt(opts_phase, 'manual_m7_seed_crossband_forced_det_min',
+                                         filt, label=f'{phase}:{filt}')
+                               if phase == 'm7' else 0.0)
+                    if _xb_det > 0:
+                        _saturated_disc_radius_as(np.zeros(0), filt)  # ValueError: no disc fit
                     try:
                         _sround = float(mopt(opts_phase, 'manual_seed_round_max'))
                         prev_seed = _build_i2d_augmented_seed(
@@ -12089,6 +13139,17 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
                             roundlo=-_sround, roundhi=_sround,
                             round_loose_max=_sround_loose,
                             round_loose_prom_min=float(mopt(opts_phase, 'manual_seed_round_loose_prom_min')),
+                            round_bright_max=_rb_max,
+                            round_bright_snr_min=_rb_snr,
+                            round_bright_prom_min=float(mopt(opts_phase, 'manual_seed_round_bright_prom_min')),
+                            round_bright_frac_min=_rb_frac,
+                            round_bright_width_min=float(mopt(opts_phase, 'manual_seed_round_bright_width_min')),
+                            round_bright_satstar_excl_px=float(mopt(opts_phase, 'manual_seed_round_bright_satstar_excl_px')),
+                            satstar_ref_path=_satref,
+                            data_i2d_path=_data_i2d_path(module, filt),
+                            crossband_forced_det_min=_xb_det,
+                            crossband_forced_paths=_xb_other,
+                            crossband_forced_satref_path=_xb_own,
                             sharplo=float(mopt(opts_phase, 'manual_seed_sharp_lo')),
                             sharphi=float(mopt(opts_phase, 'manual_seed_sharp_hi')),
                             bg_subtract_path=bg_sub,

@@ -1,0 +1,7 @@
+# o105 F480M: box 13, leftover threshold 100.0, crater threshold 100.0; mosaic (2280, 5640); source xfnm, references ['xsnm']
+## features of xfnm (n_left 133, n_crater 18) against the xsnm extremum in the same box (regressions)
+  leftover: 133 features; xsnm below the threshold and >1.5x lower (regressions): 0; xsnm >1.5x lower but above the threshold: 0; within 1.5x: 123; xsnm >1.5x higher: 10
+  crater  : 18 features; xsnm below the threshold and >1.5x lower (regressions): 0; xsnm >1.5x lower but above the threshold: 0; within 1.5x: 13; xsnm >1.5x higher: 5
+## features of xsnm (n_left 133, n_crater 18) against the xfnm extremum in the same box (improvements)
+  leftover: 133 features; xfnm below the threshold and >1.5x lower (improvements): 0; xfnm >1.5x lower but above the threshold: 0; within 1.5x: 123; xfnm >1.5x higher: 10
+  crater  : 18 features; xfnm below the threshold and >1.5x lower (improvements): 0; xfnm >1.5x lower but above the threshold: 0; within 1.5x: 13; xfnm >1.5x higher: 5

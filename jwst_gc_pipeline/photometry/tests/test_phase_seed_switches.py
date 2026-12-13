@@ -138,6 +138,27 @@ def test_run_manual_pipeline_passes_the_loose_switch_unchanged():
     assert kw['round_loose_max'].id == loose
 
 
+def test_run_manual_pipeline_passes_the_bright_window_options():
+    tree = _tree(cataloging.run_manual_pipeline)
+    (call,) = _calls(tree, '_build_i2d_augmented_seed')
+    kw = {k.arg: ast.unparse(k.value) for k in call.keywords}
+    for name in ('prom_min', 'width_min', 'satstar_excl_px'):
+        assert kw[f'round_bright_{name}'] == \
+            f"float(mopt(opts_phase, 'manual_seed_round_bright_{name}'))"
+    # the ERR S/N and fraction floors are the values of the band (test_seed_round_bright
+    # reads their source), and the satstar exclusion's reference is set at m7
+    assert kw['round_bright_snr_min'] == '_rb_snr'
+    assert kw['round_bright_frac_min'] == '_rb_frac'
+    assert kw['satstar_ref_path'] == '_satref'
+    # the window itself is for the m7 seed only
+    assert kw['round_bright_max'] == '_rb_max'
+    (rb_max,) = [a.value for a in ast.walk(tree) if isinstance(a, ast.Assign)
+                 and any(getattr(t, 'id', None) == '_rb_max' for t in a.targets)]
+    assert ast.unparse(rb_max) == (
+        "float(mopt(opts_phase, 'manual_seed_round_bright_max')) if phase == 'm7' else 0.0")
+    assert kw['data_i2d_path'] == '_data_i2d_path(module, filt)'
+
+
 def test_annotate_counts_m7_detections_only_when_the_switch_is_on():
     tree = _tree(cataloging.annotate_independent_detection)
     own, _ = _switch_targets(tree, 'options')

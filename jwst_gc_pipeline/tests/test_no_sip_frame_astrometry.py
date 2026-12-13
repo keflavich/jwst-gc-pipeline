@@ -82,6 +82,8 @@ ALLOWLIST = {
     "jwst_gc_pipeline/photometry/cataloging.py",
     "jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py",
     "scripts/release/make_preview_rgb.py",
+    # the SCI header of the m7 residual i2d mosaic (rectified, no SIP), read to place the masked pixels
+    "jwst_gc_pipeline/photometry/residual_footprint_mask.py",
     # PR #1019 evidence scripts: the merged data_i2d mosaic (rectified, no SIP),
     # read for a local-peak flag (compare) and the vetting replay (vet_variant).
     "docs/evidence/faint_local_skyclean/scripts/compare.py",
@@ -142,6 +144,10 @@ ALLOWLIST = {
     "docs/evidence/faint_prom_floor_bright/scripts/build_pl.py",
     "docs/evidence/faint_prom_floor_bright/scripts/exempt_gallery.py",
     "docs/evidence/faint_prom_floor_bright/scripts/peak_check.py",
+    # PR #1420 evidence script: the merged F212N m6 mergedcat residual *_i2d
+    # mosaic (rectified, no SIP), to place the saturated rows of the m6
+    # vetted catalog on the mosaic grid for the disc-proxy count.
+    "docs/evidence/crossband_forced_seed/scripts/xseed_proxy_combo.py",
     "scripts/satstar_deblend/batch_validate.py",
 }
 

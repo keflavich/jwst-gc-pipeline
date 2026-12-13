@@ -1,0 +1,1 @@
+o138 F212N e10fin->sfsfin dips >= 50.0: deeper 0, shallower 0

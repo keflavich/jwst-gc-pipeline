@@ -1,0 +1,17 @@
+# o105 F212N: box 13, leftover threshold 100.0, crater threshold 100.0; mosaic (4737, 11440); source xfnm, references ['xsnm']
+## features of xfnm (n_left 83, n_crater 79) against the xsnm extremum in the same box (regressions)
+  leftover: 83 features; xsnm below the threshold and >1.5x lower (regressions): 0; xsnm >1.5x lower but above the threshold: 0; within 1.5x: 68; xsnm >1.5x higher: 15
+  crater  : 79 features; xsnm below the threshold and >1.5x lower (regressions): 0; xsnm >1.5x lower but above the threshold: 0; within 1.5x: 71; xsnm >1.5x higher: 8
+## features of xsnm (n_left 94, n_crater 79) against the xfnm extremum in the same box (improvements)
+  leftover: 94 features; xfnm below the threshold and >1.5x lower (improvements): 10; xfnm >1.5x lower but above the threshold: 0; within 1.5x: 69; xfnm >1.5x higher: 15
+      (10061, 3510) xsnm     113  xfnm      43  cls=SATSTAR_NEAR d_sat=0.592
+      ( 8298, 3299) xsnm     109  xfnm      53  cls=SATSTAR_NEAR d_sat=0.238
+      ( 6255, 2309) xsnm     108  xfnm      17  cls=SATSTAR_NEAR d_sat=0.852
+      ( 9535, 4434) xsnm     107  xfnm      47  cls=NOT_IN_M7_CATALOG d_sat=1.091
+      ( 5637, 3510) xsnm     104  xfnm      31  cls=SATSTAR_NEAR d_sat=0.824
+      ( 2846, 1726) xsnm     104  xfnm      17  cls=SATSTAR_NEAR d_sat=0.427
+      ( 1172, 2129) xsnm     102  xfnm      45  cls=NOT_IN_M7_CATALOG d_sat=1.582
+      ( 1026, 4288) xsnm     102  xfnm      37  cls=NOT_IN_M7_CATALOG d_sat=1.457
+      ( 8324, 4554) xsnm     101  xfnm      41  cls=NOT_IN_M7_CATALOG d_sat=1.067
+      (10758, 4183) xsnm     101  xfnm      42  cls=NOT_IN_M7_CATALOG d_sat=2.052
+  crater  : 79 features; xfnm below the threshold and >1.5x lower (improvements): 0; xfnm >1.5x lower but above the threshold: 0; within 1.5x: 71; xfnm >1.5x higher: 8

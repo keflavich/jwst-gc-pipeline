@@ -166,6 +166,33 @@ MANUAL_DEFAULTS = {
     # (docs/evidence/faint_defaults_on).
     'manual_seed_round_loose_max': 0.0,
     'manual_seed_round_loose_prom_min': 5.0,
+    # opt-in (0 = off; the m7 seed only): roundness beyond the tight and loose
+    # windows, up to +-x, admitted only for bright, prominent detections that
+    # the previous catalog left in the residual: ERR S/N >=
+    # manual_seed_round_bright_snr_min AND annulus prominence >=
+    # manual_seed_round_bright_prom_min AND residual peak / data peak >=
+    # manual_seed_round_bright_frac_min AND width across the short axis >=
+    # manual_seed_round_bright_width_min x the PSF standard deviation (a streak
+    # or a single-pixel spike is thinner than a star; 0 = no cut).  No AUTO
+    # value.  The ERR S/N floor and the fraction floor take one number for
+    # every band or BAND=VALUE pairs (band_option); the values here are the
+    # defaults of a band that no pair names.
+    'manual_seed_round_bright_max': 0.0,
+    'manual_seed_round_bright_snr_min': 100.0,
+    'manual_seed_round_bright_prom_min': 50.0,
+    'manual_seed_round_bright_frac_min': 0.9,
+    'manual_seed_round_bright_width_min': 0.60,
+    # opt-in (0 = off): a bright-window seed within this many pixels of the
+    # detection co-add of a replaced_saturated row of the band's own m6 vetted
+    # catalog is dropped (a satstar misfit and a companion of the saturated
+    # star leave the same residual).  Recipe value 3.
+    'manual_seed_round_bright_satstar_excl_px': 0.0,
+    # opt-in (0 = off; the m7 own-band seed only; one value or BAND=VALUE
+    # pairs): seed the other bands' m6 vetted rows that the band's seed misses
+    # where its detection image peaks at this many MJy/sr or more, away from
+    # holes and outside the predicted footprint-mask discs of its saturated
+    # rows (cataloging._crossband_forced_seeds).  F212N only (the disc fit).
+    'manual_m7_seed_crossband_forced_det_min': 0.0,
     'manual_seed_sharp_lo': 0.4,
     'manual_seed_sharp_hi': 1.2,
     # -- per-pass prominence reject (ext-emission NIRCam; 0 = off)
@@ -238,6 +265,16 @@ MANUAL_DEFAULTS = {
     # gate (1.0) left them unsubtracted in the m7 residual
     # (docs/evidence/m7_companion_ratio).
     'manual_m7_seed_own_band_companion_max_ratio': 0.1,
+    # Far-companion exemption (opt-in): an own-band source that the cut above
+    # would leave out is added when its m6 flux / flux_err is at least this,
+    # and every brighter seed source that triggers the cut lies at least
+    # ``..._companion_keep_fwhm`` FWHM from it and is unsaturated.  0 = off
+    # (the cut is unchanged).  50 is the documented F212N value
+    # (docs/evidence/m7_companion_keep); the S/N scale differs between bands.
+    # The separation is 1.5 FWHM (1.75 before 2026-11-28, see "Things to
+    # decide or know" in the same evidence README).
+    'manual_m7_seed_own_band_companion_keep_snr': 0.0,
+    'manual_m7_seed_own_band_companion_keep_fwhm': 1.5,
     # Seed dedup (#1206): a cross-band position and an own-band m6 position of
     # one star differ by more than the 30 mas match radius in the red bands
     # (Brick F405N pairs: 31 / 41 / 61 mas at p10 / 50 / 90, FWHM 136 mas),

@@ -1,0 +1,1 @@
+o105 F480M xsfin->xffin dips >= 50.0: deeper 0, shallower 0

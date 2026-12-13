@@ -1,0 +1,8 @@
+# o130 F212N: box 13, leftover threshold 100.0, crater threshold 100.0; mosaic (4737, 11440); source f40nm, references ['e10nm']
+## features of f40nm (n_left 11, n_crater 9) against the e10nm extremum in the same box (regressions)
+  leftover: 11 features; e10nm below the threshold and >1.5x lower (regressions): 0; e10nm >1.5x lower but above the threshold: 0; within 1.5x: 7; e10nm >1.5x higher: 4
+  crater  : 9 features; e10nm below the threshold and >1.5x lower (regressions): 0; e10nm >1.5x lower but above the threshold: 0; within 1.5x: 9; e10nm >1.5x higher: 0
+## features of e10nm (n_left 12, n_crater 9) against the f40nm extremum in the same box (improvements)
+  leftover: 12 features; f40nm below the threshold and >1.5x lower (improvements): 1; f40nm >1.5x lower but above the threshold: 0; within 1.5x: 7; f40nm >1.5x higher: 4
+      (   67, 3760) e10nm     107  f40nm      36  cls=NOT_IN_M7_CATALOG d_sat=3.592
+  crater  : 9 features; f40nm below the threshold and >1.5x lower (improvements): 0; f40nm >1.5x lower but above the threshold: 0; within 1.5x: 9; f40nm >1.5x higher: 0

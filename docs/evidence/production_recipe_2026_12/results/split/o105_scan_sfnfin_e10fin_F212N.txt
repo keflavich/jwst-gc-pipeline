@@ -1,0 +1,7 @@
+# o105 F212N: box 13, leftover threshold 100.0, crater threshold 100.0; mosaic (4737, 11440); source sfnfin, references ['e10fin']
+## features of sfnfin (n_left 28, n_crater 0) against the e10fin extremum in the same box (regressions)
+  leftover: 28 features; e10fin below the threshold and >1.5x lower (regressions): 0; e10fin >1.5x lower but above the threshold: 0; within 1.5x: 27; e10fin >1.5x higher: 1
+## features of e10fin (n_left 30, n_crater 0) against the sfnfin extremum in the same box (improvements)
+  leftover: 30 features; sfnfin below the threshold and >1.5x lower (improvements): 2; sfnfin >1.5x lower but above the threshold: 0; within 1.5x: 27; sfnfin >1.5x higher: 1
+      ( 9362, 1291) e10fin     201  sfnfin      43  cls=VETTED_BUT_UNSUBTRACTED d_sat=1.693
+      ( 3593, 4008) e10fin     160  sfnfin      15  cls=NOT_IN_M7_CATALOG d_sat=1.536

@@ -1,0 +1,5 @@
+# sacct -X of the three e8g post jobs after they ended (2026-12-04T07:30:06-05:00); the opt_<tile>_sacct.txt files were written from inside these jobs, so they show them as RUNNING
+JobID|JobName|State|ExitCode|Elapsed|NodeList
+54100566|e8g-o045-opt-post|COMPLETED|0:0|00:10:05|c0711a-s30
+54100568|e8g-o105-opt-post|COMPLETED|0:0|00:09:44|c0711a-s30
+54100571|e8g-o138-opt-post|COMPLETED|0:0|00:18:45|c0710a-s30

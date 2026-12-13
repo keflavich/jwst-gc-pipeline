@@ -1,0 +1,2 @@
+o105 F212N e10nm->sfnnm dips >= 50.0: deeper 0, shallower 1
+  shallower ( 9391, 3359) min  -1994.9 ->   -142.8   max  2652.5 ->    82.4

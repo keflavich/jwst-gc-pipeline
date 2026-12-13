@@ -1,0 +1,91 @@
+o079 F212N: matching radius 3 px of 0.031223 arcsec = 0.094 arcsec; leftovers >= 100 MJy/sr in the pair tables
+
+tag                      L>=50    L>=100   L>=200   L>=500   L>=1000    craters >=50   >=200  >=500 
+e11prod                       655      250      152      124      102               433    130     42
+e11cfin                       299       19        3        1        0                 3      0      0
+e11cnm                        392       60       24       14       10                53     24      7
+
+e11prod                  >=200 by class: NOT_IN_M7_CATALOG 29, SATSTAR_NEAR 93, VETTED_BUT_UNSUBTRACTED 20, VETTED_OUT 10
+e11cfin                  >=200 by class: NOT_IN_M7_CATALOG 0, SATSTAR_NEAR 2, VETTED_BUT_UNSUBTRACTED 1, VETTED_OUT 0
+e11cnm                   >=200 by class: NOT_IN_M7_CATALOG 8, SATSTAR_NEAR 14, VETTED_BUT_UNSUBTRACTED 2, VETTED_OUT 0
+
+=== e11prod -> e11cfin: leftovers >= 100: 250 -> 19; cleared 235, reduced <0.5x 0, unchanged 15, worse >1.5x 0; new (no counterpart in e11prod) 4
+    cleared >= 200: 151 of 152; >= 500: 123 of 124; >= 1000: 102 of 102
+    cleared by class: NOT_IN_M7_CATALOG 64, SATSTAR_NEAR 141, VETTED_BUT_UNSUBTRACTED 20, VETTED_OUT 10
+    new by class: NOT_IN_M7_CATALOG 2, SATSTAR_NEAR 2
+    cleared  ( 8518, 2328) SATSTAR_NEAR              121658 ->       0
+    cleared  ( 9928, 2528) NOT_IN_M7_CATALOG          80917 ->       0
+    cleared  ( 3527, 4409) SATSTAR_NEAR               36787 ->       0
+    cleared  ( 3524, 4422) SATSTAR_NEAR               36676 ->       0
+    cleared  ( 3528, 4391) SATSTAR_NEAR               34892 ->       0
+    cleared  ( 5484, 2127) NOT_IN_M7_CATALOG          28635 ->       0
+    cleared  ( 5516, 2157) NOT_IN_M7_CATALOG          26764 ->       0
+    cleared  ( 6180, 3063) VETTED_BUT_UNSUBTRACTED    16035 ->       0
+    cleared  ( 5313, 2221) NOT_IN_M7_CATALOG          10871 ->       0
+    cleared  ( 6051, 4281) SATSTAR_NEAR               10657 ->       0
+    cleared  ( 6743, 1107) VETTED_BUT_UNSUBTRACTED     7902 ->       0
+    cleared  ( 3624, 3342) NOT_IN_M7_CATALOG           7757 ->       0
+    new      ( 7132, 1942) SATSTAR_NEAR                            215
+    new      ( 8337,  164) SATSTAR_NEAR                            206
+    new      ( 9913, 2525) NOT_IN_M7_CATALOG                       189
+    new      (10614, 4404) NOT_IN_M7_CATALOG                       100
+    big craters: 433 -> 3; gone 432 (>= 200: 130), new 2 (>= 200: 0)
+    crater new  ( 3101, 1677) depth 108 model_peak 222 depth_over_model 0.484 nearest vetted row 0.127"
+    crater new  ( 2984, 1675) depth 89 model_peak 204 depth_over_model 0.437 nearest vetted row 0.301"
+    crater gone ( 3204, 2410) depth 10831 model_peak 22488 depth_over_model 0.482 nearest vetted row 0.034"
+    crater gone (10086, 4709) depth 9253 model_peak 28733 depth_over_model 0.322 nearest vetted row 0.048"
+    crater gone ( 6119, 1562) depth 7476 model_peak 24589 depth_over_model 0.304 nearest vetted row 0.116"
+    crater gone ( 1845, 2399) depth 3793 model_peak 11655 depth_over_model 0.325 nearest vetted row 0.016"
+    crater gone ( 4863, 3853) depth 3426 model_peak 1 depth_over_model 6236.740 nearest vetted row 0.184"
+    crater gone ( 8514, 2326) depth 3374 model_peak 9496 depth_over_model 0.355 nearest vetted row 0.155"
+    crater gone ( 4854, 4199) depth 3343 model_peak 15 depth_over_model 229.196 nearest vetted row 0.116"
+    crater gone ( 7756,  859) depth 3182 model_peak 9212 depth_over_model 0.345 nearest vetted row 0.015"
+    crater gone ( 8443,  640) depth 2601 model_peak 2534 depth_over_model 1.026 nearest vetted row 0.003"
+    crater gone ( 2816, 2257) depth 2451 model_peak 3882 depth_over_model 0.631 nearest vetted row 0.014"
+    crater gone ( 5060, 2230) depth 2191 model_peak 5682 depth_over_model 0.386 nearest vetted row 0.021"
+    crater gone ( 9697, 2879) depth 2128 model_peak 5896 depth_over_model 0.361 nearest vetted row 0.007"
+
+=== e11prod -> e11cnm: leftovers >= 100: 250 -> 60; cleared 195, reduced <0.5x 0, unchanged 55, worse >1.5x 0; new (no counterpart in e11prod) 4
+    cleared >= 200: 132 of 152; >= 500: 110 of 124; >= 1000: 92 of 102
+    cleared by class: NOT_IN_M7_CATALOG 52, SATSTAR_NEAR 114, VETTED_BUT_UNSUBTRACTED 19, VETTED_OUT 10
+    new by class: SATSTAR_NEAR 4
+    cleared  ( 6180, 3063) VETTED_BUT_UNSUBTRACTED    16035 ->       0
+    cleared  ( 5313, 2221) NOT_IN_M7_CATALOG          10871 ->       0
+    cleared  ( 6051, 4281) SATSTAR_NEAR               10657 ->       0
+    cleared  ( 6743, 1107) VETTED_BUT_UNSUBTRACTED     7902 ->       0
+    cleared  ( 3624, 3342) NOT_IN_M7_CATALOG           7757 ->       0
+    cleared  ( 6292, 3588) NOT_IN_M7_CATALOG           4757 ->       0
+    cleared  ( 2348, 4461) NOT_IN_M7_CATALOG           4648 ->       0
+    cleared  ( 2029, 4452) NOT_IN_M7_CATALOG           4361 ->       0
+    cleared  ( 5975,  701) VETTED_OUT                  4149 ->       0
+    cleared  ( 9893, 1504) SATSTAR_NEAR                4144 ->       0
+    cleared  ( 7468,  373) VETTED_BUT_UNSUBTRACTED     4023 ->       0
+    cleared  ( 8679, 2704) SATSTAR_NEAR                3756 ->       0
+    new      ( 6122, 1568) SATSTAR_NEAR                            494
+    new      (  109, 3390) SATSTAR_NEAR                            229
+    new      ( 7132, 1942) SATSTAR_NEAR                            215
+    new      ( 8337,  164) SATSTAR_NEAR                            206
+    big craters: 433 -> 53; gone 389 (>= 200: 108), new 9 (>= 200: 2)
+    crater new  ( 2733, 3230) depth 384 model_peak 1036 depth_over_model 0.370 nearest vetted row 0.299"
+    crater new  ( 6853, 3616) depth 332 model_peak 1104 depth_over_model 0.301 nearest vetted row 0.472"
+    crater new  ( 6880, 1078) depth 103 model_peak 336 depth_over_model 0.308 nearest vetted row 0.160"
+    crater new  (  682, 2226) depth 93 model_peak 301 depth_over_model 0.309 nearest vetted row 0.502"
+    crater new  ( 4004,  323) depth 81 model_peak 269 depth_over_model 0.303 nearest vetted row 0.515"
+    crater new  (  672, 3715) depth 78 model_peak 260 depth_over_model 0.302 nearest vetted row 0.511"
+    crater new  (  131, 1264) depth 75 model_peak 247 depth_over_model 0.303 nearest vetted row 0.442"
+    crater new  ( 2769, 2873) depth 58 model_peak 193 depth_over_model 0.303 nearest vetted row 0.295"
+    crater new  ( 3625, 3512) depth 54 model_peak 171 depth_over_model 0.313 nearest vetted row 0.514"
+    crater gone (10086, 4709) depth 9253 model_peak 28733 depth_over_model 0.322 nearest vetted row 0.048"
+    crater gone ( 6119, 1562) depth 7476 model_peak 24589 depth_over_model 0.304 nearest vetted row 0.116"
+    crater gone ( 1845, 2399) depth 3793 model_peak 11655 depth_over_model 0.325 nearest vetted row 0.016"
+    crater gone ( 4863, 3853) depth 3426 model_peak 1 depth_over_model 6236.740 nearest vetted row 0.184"
+    crater gone ( 8514, 2326) depth 3374 model_peak 9496 depth_over_model 0.355 nearest vetted row 0.155"
+    crater gone ( 4854, 4199) depth 3343 model_peak 15 depth_over_model 229.196 nearest vetted row 0.116"
+    crater gone ( 7756,  859) depth 3182 model_peak 9212 depth_over_model 0.345 nearest vetted row 0.015"
+    crater gone ( 8443,  640) depth 2601 model_peak 2534 depth_over_model 1.026 nearest vetted row 0.003"
+    crater gone ( 2816, 2257) depth 2451 model_peak 3882 depth_over_model 0.631 nearest vetted row 0.014"
+    crater gone ( 9697, 2879) depth 2128 model_peak 5896 depth_over_model 0.361 nearest vetted row 0.007"
+    crater gone ( 7181, 1395) depth 2075 model_peak 2107 depth_over_model 0.985 nearest vetted row 0.120"
+    crater gone ( 1866, 1965) depth 1902 model_peak 4410 depth_over_model 0.431 nearest vetted row 0.008"
+
+wrote <scratch>/e11/ana/o079_cur_vs_prod_compare_F212N.json

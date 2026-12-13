@@ -1,0 +1,5 @@
+o045 kept 37 leak 6 hits {'B1': 1, 'G_': 1, 'J_': 23} J sites 32
+o105 kept 13 leak 1 hits {'J_': 9} J sites 13
+o118 kept 3 leak 0 hits {'I_': 1, 'J_': 2} J sites 2
+o130 kept 2 leak 2 hits {} J sites 0
+o138 kept 6 leak 1 hits {'J_': 6} J sites 6

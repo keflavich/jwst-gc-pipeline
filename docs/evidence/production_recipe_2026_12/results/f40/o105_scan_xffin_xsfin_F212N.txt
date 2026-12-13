@@ -1,0 +1,14 @@
+# o105 F212N: box 13, leftover threshold 100.0, crater threshold 100.0; mosaic (4737, 11440); source xffin, references ['xsfin']
+## features of xffin (n_left 21, n_crater 0) against the xsfin extremum in the same box (regressions)
+  leftover: 21 features; xsfin below the threshold and >1.5x lower (regressions): 0; xsfin >1.5x lower but above the threshold: 0; within 1.5x: 20; xsfin >1.5x higher: 1
+## features of xsfin (n_left 30, n_crater 0) against the xffin extremum in the same box (improvements)
+  leftover: 30 features; xffin below the threshold and >1.5x lower (improvements): 9; xffin >1.5x lower but above the threshold: 0; within 1.5x: 20; xffin >1.5x higher: 1
+      (10061, 3510) xsfin     113  xffin      43  cls=SATSTAR_NEAR d_sat=0.592
+      ( 6255, 2309) xsfin     108  xffin      17  cls=SATSTAR_NEAR d_sat=0.852
+      ( 9535, 4434) xsfin     107  xffin      47  cls=NOT_IN_M7_CATALOG d_sat=1.091
+      ( 5637, 3510) xsfin     104  xffin      31  cls=SATSTAR_NEAR d_sat=0.824
+      ( 2846, 1725) xsfin     104  xffin      14  cls=SATSTAR_NEAR d_sat=0.436
+      ( 1172, 2129) xsfin     102  xffin      45  cls=NOT_IN_M7_CATALOG d_sat=1.582
+      ( 1026, 4288) xsfin     101  xffin      37  cls=NOT_IN_M7_CATALOG d_sat=1.457
+      ( 8324, 4554) xsfin     101  xffin      41  cls=NOT_IN_M7_CATALOG d_sat=1.067
+      (10758, 4183) xsfin     101  xffin      42  cls=NOT_IN_M7_CATALOG d_sat=2.052

@@ -1354,17 +1354,57 @@ def satstar_fit_switches(env=None):
       seed of a component carries the component's ``sat_area``, so the
       ``-sat_area`` sort alone leaves the order inside a component at the
       raster order of its cores (#1094).  ``sat_area`` itself is unchanged.
+    * ``SATSTAR_SIDELOBE_FRAC_MIN`` (default 0 = OFF): a NIRCam fit that fails
+      the sidelobe cut (``sidelobe_resid_sigma``, the median residual of the
+      r = 2-10 px annulus in units of the local background scatter) is kept
+      when the same median is within this fraction of the annulus median of its
+      own model (``sidelobe_resid_frac`` > -value).  The cut in units of the
+      noise grows with the star's brightness, while the first-sidelobe
+      mismatch of the STPSF model is a fixed fraction of it, so a bright star
+      with a good fit by every other measure fails it at a few percent of its
+      model.  Writes the ``sidelobe_resid_frac`` column; NIRCam only (the MIRI
+      cut is already looser).  A non-numeric, negative or non-finite value
+      raises.
+    * ``SATSTAR_SIDELOBE_MASK_FRAC_MIN`` (default 0 = OFF): the same criterion
+      at this fraction, but a fit it would keep stays rejected (no model row, no
+      catalog row, not subtracted) and its row in ``*_satstar_rejected.fits``
+      gets ``sidelobe_maskable`` = True, for ``residual_footprint_mask`` to blank
+      its footprint in the residual i2d.  A fit that fails the implied-peak gate
+      or any other gate after the accept gate is not marked.  Writes the
+      ``sidelobe_resid_frac`` column and ``sidelobe_maskable`` (every rejected
+      row, True or False); NIRCam only.  A non-numeric, negative or non-finite
+      value raises.  With ``SATSTAR_SIDELOBE_FRAC_MIN`` also set, a fit that
+      the waiver keeps is accepted as before and only a fit it still rejects
+      can be marked.
     * ``NIRCAM_SATSTAR_RECOVERED_CAP`` (default OFF) and
       ``NIRCAM_SATSTAR_RECOVERED_MIN_PSF_FRAC`` (0.005): the NIRCam
       recovered-core cap and the PSF fraction below which it is skipped
       (``recovered_cap_flux``).  The cap reads only the fitted seed's share of
       a blended component (``recovered_cap_region``).
+    * ``SATSTAR_FITTER_MAXITERS`` (default 100, photutils' own): iteration cap
+      of the per-star LevMar fit (``satstar_fitter_maxiters``).
+    * ``SATSTAR_EDGE_POS_BOUND`` (default 0 = OFF): position bound, in pixels
+      around the seed, of a saturated component within
+      ``SATSTAR_EDGE_TOUCH_PX`` of the frame edge and with at least
+      ``SATSTAR_EDGE_MIN_AREA`` (default 100) saturated pixels
+      (``satstar_edge_pos_bound``, ``satstar_edge_min_area``).
     """
     env = os.environ if env is None else env
     qloc_gate = _env_switch('SATSTAR_QFIT_LOCAL_GATE', False, env)
     qloc_r = float(env.get('SATSTAR_QFIT_LOCAL_R', '') or (10.0 if qloc_gate else 0.0))
     # Parsed like the cap itself (get_saturated_stars).
     cap_on = bool(int(env.get('NIRCAM_SATSTAR_RECOVERED_CAP', '') or 0))
+    def _fraction(name):
+        raw = env.get(name, '') or '0'
+        try:
+            value = float(raw)
+        except ValueError:
+            raise ValueError(f"{name}={raw!r} is not a number") from None
+        if not (np.isfinite(value) and value >= 0.0):
+            raise ValueError(f"{name}={raw!r} must be a finite number >= 0")
+        return value
+    frac_min = _fraction('SATSTAR_SIDELOBE_FRAC_MIN')
+    mask_frac_min = _fraction('SATSTAR_SIDELOBE_MASK_FRAC_MIN')
     return {
         'rcurve_guard': _env_switch('SATSTAR_ZF_RCURVE_GUARD', True, env),
         'rcurve_maxstep': float(env.get('SATSTAR_ZF_RCURVE_MAXSTEP', '') or 1.3),
@@ -1383,10 +1423,15 @@ def satstar_fit_switches(env=None):
         'qfit_local_r': qloc_r,
         'qfit_local_max': float(env.get('SATSTAR_QFIT_LOCAL_MAX', '') or 5.0),
         'recovered_cap': cap_on,
+        'sidelobe_frac_min': frac_min,
+        'sidelobe_mask_frac_min': mask_frac_min,
         'deblend_psf_margin': max(
             float(env.get('SATSTAR_DEBLEND_PSF_MARGIN', '') or 0.0), 0.0),
         'cap_min_psf_frac': float(
             env.get('NIRCAM_SATSTAR_RECOVERED_MIN_PSF_FRAC', '') or 0.005),
+        'fitter_maxiters': satstar_fitter_maxiters(env),
+        'edge_pos_bound': satstar_edge_pos_bound(env),
+        'edge_min_area': satstar_edge_min_area(env),
     }
 
 
@@ -1783,6 +1828,26 @@ def satstar_fit_switch_signature(filename, *, deblend_with_zeroframe=False,
     if sw['err_bkg_scatter']:
         # Acts on every NIRCam in-FOV fit, with or without a ramp.
         parts.append('es')
+    if sw['fitter_maxiters'] != SATSTAR_FITTER_MAXITERS_DEFAULT:
+        # A fit that the default cap stopped early converges further (or not)
+        # under another cap, on every frame, with or without a ramp.  Left out
+        # at the default, so the default key is the one before the switch.
+        parts.append(f"mi{sw['fitter_maxiters']}")
+    if sw['edge_pos_bound'] > 0:
+        # Changes the position bound of every edge-clipped component of every
+        # NIRCam in-FOV frame, with or without a ramp.  The area floor enters
+        # only when it is not the default, so the usual key stays short.
+        parts.append(f"eb{sw['edge_pos_bound']:g}"
+                     + ('' if sw['edge_min_area'] == SATSTAR_EDGE_MIN_AREA_DEFAULT
+                        else f"a{sw['edge_min_area']}"))
+    if sw['sidelobe_frac_min'] > 0:
+        # Changes which fits pass the accept gate of every NIRCam in-FOV
+        # frame, with or without a ramp.
+        parts.append(f"sf{sw['sidelobe_frac_min']:g}")
+    if sw['sidelobe_mask_frac_min'] > 0:
+        # Adds sidelobe_maskable to the rejected table of every NIRCam in-FOV
+        # frame, with or without a ramp; a catalog fitted without it has none.
+        parts.append(f"sm{sw['sidelobe_mask_frac_min']:g}")
     dfr = _satstar_data_floor_signature(filename, env)
     if dfr:
         parts.append(dfr)
@@ -3106,6 +3171,142 @@ def _set_position_fixed(model, fixed):
     model.y_0.fixed = bool(fixed)
 
 
+#: Iteration cap of the per-star satstar LevMar fit when ``SATSTAR_FITTER_MAXITERS``
+#: is unset: photutils' own ``PSFPhotometry`` default.
+SATSTAR_FITTER_MAXITERS_DEFAULT = 100
+
+
+def satstar_fitter_maxiters(env=None):
+    """Iteration cap of the per-star saturated-star LevMar fit.
+
+    Env ``SATSTAR_FITTER_MAXITERS`` (positive integer); unset or blank is
+    ``SATSTAR_FITTER_MAXITERS_DEFAULT``, so the default changes nothing.  A fit
+    that reaches the cap returns the iterate it stopped at, with photutils flag
+    bits 8 (the fitter may not have converged) and 16 (no parameter
+    covariance).  Reads like the other fit switches (``satstar_fit_switches``)
+    so that the fit and the cache key see one value.
+
+    Raises
+    ------
+    ValueError
+        The value is not a positive integer.  It changes the fit and the
+        satstar cache key, so a typo must not be read as the default.
+    """
+    env = os.environ if env is None else env
+    raw = env.get('SATSTAR_FITTER_MAXITERS')
+    if raw is None or not str(raw).strip():
+        return SATSTAR_FITTER_MAXITERS_DEFAULT
+    try:
+        maxiters = int(str(raw).strip())
+    except ValueError as err:
+        raise ValueError(f"SATSTAR_FITTER_MAXITERS={raw!r} is not a positive "
+                         f"integer") from err
+    if maxiters < 1:
+        raise ValueError(f"SATSTAR_FITTER_MAXITERS={raw!r} is not a positive "
+                         f"integer")
+    return maxiters
+
+
+#: A saturated component whose bounding box lies within this many pixels of the
+#: frame edge is edge-clipped: the 4-px reference-pixel border (DO_NOT_USE, NaN
+#: in SCI) cuts its core, and its centre of mass sits inside the star.
+SATSTAR_EDGE_TOUCH_PX = 6
+
+#: Saturated pixels an edge-clipped component needs before ``SATSTAR_EDGE_POS_BOUND``
+#: applies to it, unless ``SATSTAR_EDGE_MIN_AREA`` says otherwise.  The components
+#: this near the edge with fewer include detector-corner features: the same
+#: saturated-pixel count in every frame of a detector, whatever the pointing
+#: (o045-o138 F212N: 75 on nrca2, 63 on nrcb1, 42 on nrca1, 40 on nrcb3), so
+#: not sky stars.
+SATSTAR_EDGE_MIN_AREA_DEFAULT = 100
+
+
+def satstar_edge_pos_bound(env=None):
+    """Position bound (pixels) of an edge-clipped saturated component's fit.
+
+    Env ``SATSTAR_EDGE_POS_BOUND``; unset, blank or ``0`` is off, which keeps
+    the bound ``max(size_saturated, 1.5 FWHM)`` around the seed for every
+    component.  With it set, a component within ``SATSTAR_EDGE_TOUCH_PX`` of the
+    frame edge (``component_edge_distance``) and with at least
+    ``satstar_edge_min_area`` saturated pixels is bounded by at least this many
+    pixels around its seed (``widened_position_bound``).
+
+    Raises
+    ------
+    ValueError
+        The value is not a non-negative number.  It changes the fit and the
+        satstar cache key, so a typo must not be read as off.
+    """
+    env = os.environ if env is None else env
+    raw = env.get('SATSTAR_EDGE_POS_BOUND')
+    if raw is None or not str(raw).strip():
+        return 0.0
+    try:
+        bound = float(str(raw).strip())
+    except ValueError as err:
+        raise ValueError(f"SATSTAR_EDGE_POS_BOUND={raw!r} is not a "
+                         f"non-negative number") from err
+    if not np.isfinite(bound) or bound < 0:
+        raise ValueError(f"SATSTAR_EDGE_POS_BOUND={raw!r} is not a "
+                         f"non-negative number")
+    return bound
+
+
+def satstar_edge_min_area(env=None):
+    """Saturated pixels an edge-clipped component needs for
+    ``SATSTAR_EDGE_POS_BOUND`` to widen its bound: env
+    ``SATSTAR_EDGE_MIN_AREA`` (non-negative integer), default
+    ``SATSTAR_EDGE_MIN_AREA_DEFAULT``.
+
+    Raises
+    ------
+    ValueError
+        The value is not a non-negative integer.
+    """
+    env = os.environ if env is None else env
+    raw = env.get('SATSTAR_EDGE_MIN_AREA')
+    if raw is None or not str(raw).strip():
+        return SATSTAR_EDGE_MIN_AREA_DEFAULT
+    try:
+        area = int(str(raw).strip())
+    except ValueError as err:
+        raise ValueError(f"SATSTAR_EDGE_MIN_AREA={raw!r} is not a "
+                         f"non-negative integer") from err
+    if area < 0:
+        raise ValueError(f"SATSTAR_EDGE_MIN_AREA={raw!r} is not a "
+                         f"non-negative integer")
+    return area
+
+
+def component_edge_distance(comp_slice, shape):
+    """Pixels between a component's bounding box and the nearest frame edge.
+
+    ``comp_slice`` is the ``(row slice, column slice)`` pair of
+    ``ndimage.find_objects``; ``shape`` is the frame shape.  ``None`` when the
+    component has no slice (a forced source).  A component on the first pixel
+    row or column is at distance 0.
+    """
+    if comp_slice is None or comp_slice[0] is None or comp_slice[1] is None:
+        return None
+    rows, cols = comp_slice
+    return int(min(rows.start, cols.start,
+                   shape[0] - rows.stop, shape[1] - cols.stop))
+
+
+def widened_position_bound(pos_bound, edge_dist, edge_bound, sat_area=None,
+                           min_area=0):
+    """The position bound of one fit: ``pos_bound``, or at least ``edge_bound``
+    when the component is edge-clipped (``edge_dist`` within
+    ``SATSTAR_EDGE_TOUCH_PX``) and holds at least ``min_area`` saturated pixels
+    (``sat_area``).  ``edge_bound`` <= 0, an unknown distance or an unknown
+    area below ``min_area`` leave it alone."""
+    if edge_bound <= 0 or edge_dist is None or edge_dist > SATSTAR_EDGE_TOUCH_PX:
+        return pos_bound
+    if min_area > 0 and (sat_area is None or sat_area < min_area):
+        return pos_bound
+    return max(pos_bound, edge_bound)
+
+
 def _nircam_position_locked(*, is_miri, lock_pos, lock_min_px, sat_area):
     """Whether a NIRCam satstar is fitted flux-only at its seed.
 
@@ -3737,7 +3938,8 @@ def satstar_implied_peak(flux, psf_model, x_fit, y_fit):
 def accept_satstar_fit(*, result_is_none, fluxerr, snr, flux, qfit,
                        sidelobe_resid_sigma, ssr_ratio, is_miri,
                        qfit_max_keep, sidelobe_min_keep, ssr_ratio_max_keep,
-                       snr_min_keep, ssr_trust_snr=10.0):
+                       snr_min_keep, ssr_trust_snr=10.0,
+                       sidelobe_resid_frac=float('nan'), sidelobe_frac_min=0.0):
     """Decide whether a fitted saturated-star candidate is accepted.
 
     Pure predicate factored out of ``get_saturated_stars`` so the keep-logic is
@@ -3752,6 +3954,12 @@ def accept_satstar_fit(*, result_is_none, fluxerr, snr, flux, qfit,
     must-detect bright stars get silently deleted from the satstar catalog and
     linger in the residual.  The white-point/no-source failure ssr was built to
     catch had snr~2, qfit=27, so the snr and qfit gates already reject it.
+
+    ``sidelobe_frac_min`` > 0 (env ``SATSTAR_SIDELOBE_FRAC_MIN``, NIRCam only)
+    waives the sidelobe cut for a fit whose annulus residual is within that
+    fraction of its model there (``sidelobe_resid_frac`` > -``sidelobe_frac_min``;
+    a NaN ``sidelobe_resid_frac`` waives nothing).  The cut in noise units fails a
+    bright star at a few percent of its model.
     """
     if result_is_none or not np.isfinite(fluxerr):
         return False
@@ -3766,7 +3974,9 @@ def accept_satstar_fit(*, result_is_none, fluxerr, snr, flux, qfit,
     if np.isfinite(qfit) and not (qfit < qfit_max_keep):
         return False
     if (np.isfinite(sidelobe_resid_sigma)
-            and not (sidelobe_resid_sigma > sidelobe_min_keep)):
+            and not (sidelobe_resid_sigma > sidelobe_min_keep)
+            and not (sidelobe_frac_min > 0 and np.isfinite(sidelobe_resid_frac)
+                     and sidelobe_resid_frac > -sidelobe_frac_min)):
         return False
     ssr_trustworthy = (np.isfinite(snr) and snr > ssr_trust_snr
                        and np.isfinite(qfit) and qfit < qfit_max_keep)
@@ -4765,11 +4975,13 @@ def get_saturated_stars(fitsdata, path_prefix='/orange/adamginsburg/jwst/w51/psf
                 src_comp_cx = 0.5 * (_sl[1].start + _sl[1].stop - 1)
             else:
                 src_comp_cy = src_comp_cx = np.nan
+            src_edge_dist = component_edge_distance(_sl, data.shape)
             # read by SATSTAR_QFIT_LOCAL_GATE (satstar_qfit_for_gate)
             _comp_sat_dq = component_carries_saturated_dq(dq, sources,
                                                           src_label, _sl)
         else:
             src_sat_area = None
+            src_edge_dist = None
             _comp_sat_dq = False
             src_comp_cy = src_comp_cx = np.nan
 
@@ -5249,6 +5461,7 @@ def get_saturated_stars(fitsdata, path_prefix='/orange/adamginsburg/jwst/w51/psf
             psfphot = PSFPhotometry(
                                     localbkg_estimator=localbkg_estimator,
                                     fitter=lmfitter,
+                                    fitter_maxiters=_fit_switches['fitter_maxiters'],
                                     psf_model=_psf_for_fit,
                                     fit_shape=_size_eff,
                                     aperture_radius=15*fwhm_pix)
@@ -5298,6 +5511,13 @@ def get_saturated_stars(fitsdata, path_prefix='/orange/adamginsburg/jwst/w51/psf
                     pos_bound = 1.5 * fwhm_pix
                 else:
                     pos_bound = max(size_saturated, 1.5 * fwhm_pix)
+                    # An edge-clipped core leaves a seed (centre of mass of the
+                    # visible saturated pixels) several px inside the star; the
+                    # nominal bound then pins the fitted position.
+                    pos_bound = widened_position_bound(
+                        pos_bound, src_edge_dist,
+                        _fit_switches['edge_pos_bound'], src_sat_area,
+                        _fit_switches['edge_min_area'])
                 low_x  = x_init - pos_bound
                 high_x = x_init + pos_bound
                 low_y  = y_init - pos_bound
@@ -5922,8 +6142,12 @@ def get_saturated_stars(fitsdata, path_prefix='/orange/adamginsburg/jwst/w51/psf
         # zone and fires on background noise instead.
         _ann = ((_r2_c >= 2 ** 2) & (_r2_c < 10 ** 2)
                 & (~mask) & np.isfinite(resid_cutout))
+        sidelobe_resid_frac = float('nan')
         if _ann.any():
             sidelobe_resid_sigma = float(np.median(resid_cutout[_ann]) / _bg_sigma_local)
+            _mod_ann = float(np.median(model_image[_ann]))
+            if _mod_ann > 0:
+                sidelobe_resid_frac = float(np.median(resid_cutout[_ann]) / _mod_ann)
         else:
             sidelobe_resid_sigma = float('nan')
         # SSR ratio: fit-vs-no-fit sum-of-squared-residual.
@@ -5956,6 +6180,9 @@ def get_saturated_stars(fitsdata, path_prefix='/orange/adamginsburg/jwst/w51/psf
             ssr_ratio = float('nan')
 
         result['sidelobe_resid_sigma'] = [sidelobe_resid_sigma] * len(result)
+        if (_fit_switches['sidelobe_frac_min'] > 0
+                or _fit_switches['sidelobe_mask_frac_min'] > 0):
+            result['sidelobe_resid_frac'] = [sidelobe_resid_frac] * len(result)
         result['ssr_ratio'] = [ssr_ratio] * len(result)
 
         # LOCAL qfit (see satstar_local_qfit).  Computed, and written as the
@@ -6055,13 +6282,28 @@ def get_saturated_stars(fitsdata, path_prefix='/orange/adamginsburg/jwst/w51/psf
             qfit, qfit_local, _qfit_max_keep, is_miri=_is_miri,
             forced_source=forced_source, sat_flagged=_comp_sat_dq,
             switches=_fit_switches)
-        accept_source = accept_satstar_fit(
+        _accept_kw = dict(
             result_is_none=(result is None), fluxerr=fluxerr, snr=snr,
             flux=flux, qfit=_qfit_gate, sidelobe_resid_sigma=sidelobe_resid_sigma,
             ssr_ratio=ssr_ratio, is_miri=_is_miri,
             qfit_max_keep=_qfit_gate_max, sidelobe_min_keep=_sidelobe_min_keep,
-            ssr_ratio_max_keep=_ssr_ratio_max_keep, snr_min_keep=_snr_min_keep)
-        if not accept_source:
+            ssr_ratio_max_keep=_ssr_ratio_max_keep, snr_min_keep=_snr_min_keep,
+            sidelobe_resid_frac=sidelobe_resid_frac)
+        accept_source = accept_satstar_fit(
+            **_accept_kw, sidelobe_frac_min=_fit_switches['sidelobe_frac_min'])
+        # SATSTAR_SIDELOBE_MASK_FRAC_MIN: a fit the live gate rejects that
+        # passes with the sidelobe cut waived at this fraction runs the gates
+        # below as if kept; if it clears them it is rejected after all and
+        # marked ``sidelobe_maskable`` (see the check before ``if accept_source``).
+        _mask_only = (not accept_source
+                      and _fit_switches['sidelobe_mask_frac_min'] > 0
+                      and not forced_source and not _position_only
+                      and accept_satstar_fit(
+                          **_accept_kw,
+                          sidelobe_frac_min=_fit_switches['sidelobe_mask_frac_min']))
+        if _mask_only:
+            accept_source = True
+        elif not accept_source:
             _reject_reason = 'fit_quality_gate'
 
         # Post-fit severity gate (NIRCam in-FOV): a genuine saturated star's
@@ -6342,6 +6584,12 @@ def get_saturated_stars(fitsdata, path_prefix='/orange/adamginsburg/jwst/w51/psf
             result['satstar_implied_peak'] = _implied_diag
             result['satstar_observed_peak'] = _obs_pk_diag
 
+        _maskable = bool(_mask_only and accept_source)
+        if _maskable:
+            # Cleared every gate with the sidelobe cut waived: not subtracted
+            # and not in the catalog, but its footprint is recorded.
+            accept_source = False
+            _reject_reason = 'fit_quality_gate'
         if accept_source:
             # FLAT-TOPPED CORE (MIRI in-FOV, env-gated).  The gates above used
             # the peaked amp*PSF model_image; now, before it is subtracted,
@@ -6462,6 +6710,8 @@ def get_saturated_stars(fitsdata, path_prefix='/orange/adamginsburg/jwst/w51/psf
             if result is not None:
                 _rej = result.copy()
                 _rej['reject_reason'] = _reject_reason or 'unspecified'
+                if _fit_switches['sidelobe_mask_frac_min'] > 0:
+                    _rej['sidelobe_maskable'] = _maskable
                 _rejected_rows.append(_rej)
 
     # Per-frame summary (retains the accept/skip signal the now-silenced

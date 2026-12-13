@@ -1,0 +1,46 @@
+o105 F212N: matching radius 3 px of 0.031223 arcsec = 0.094 arcsec; leftovers >= 100 MJy/sr in the pair tables
+
+tag                      L>=50    L>=100   L>=200   L>=500   L>=1000    craters >=50   >=200  >=500 
+xsfin                         453       30        4        0        0                10      0      0
+xffin                         392       21        4        0        0                10      0      0
+xsnm                          577       94       32       12        7                86     39     14
+xfnm                          512       83       32       12        7                86     39     14
+
+xsfin                    >=200 by class: NOT_IN_M7_CATALOG 2, SATSTAR_NEAR 1, VETTED_BUT_UNSUBTRACTED 1, VETTED_OUT 0
+xffin                    >=200 by class: NOT_IN_M7_CATALOG 2, SATSTAR_NEAR 1, VETTED_BUT_UNSUBTRACTED 1, VETTED_OUT 0
+xsnm                     >=200 by class: NOT_IN_M7_CATALOG 5, SATSTAR_NEAR 23, VETTED_BUT_UNSUBTRACTED 2, VETTED_OUT 2
+xfnm                     >=200 by class: NOT_IN_M7_CATALOG 5, SATSTAR_NEAR 23, VETTED_BUT_UNSUBTRACTED 2, VETTED_OUT 2
+
+=== xsfin -> xffin: leftovers >= 100: 30 -> 21; cleared 9, reduced <0.5x 0, unchanged 21, worse >1.5x 0; new (no counterpart in xsfin) 0
+    cleared >= 200: 0 of 4; >= 500: 0 of 0; >= 1000: 0 of 0
+    cleared by class: NOT_IN_M7_CATALOG 5, SATSTAR_NEAR 4
+    new by class: 
+    cleared  (10061, 3510) SATSTAR_NEAR                 113 ->       0
+    cleared  ( 6255, 2309) SATSTAR_NEAR                 108 ->       0
+    cleared  ( 9535, 4434) NOT_IN_M7_CATALOG            107 ->       0
+    cleared  ( 5637, 3510) SATSTAR_NEAR                 104 ->       0
+    cleared  ( 2846, 1725) SATSTAR_NEAR                 104 ->       0
+    cleared  ( 1172, 2129) NOT_IN_M7_CATALOG            102 ->       0
+    cleared  ( 1026, 4288) NOT_IN_M7_CATALOG            101 ->       0
+    cleared  ( 8324, 4554) NOT_IN_M7_CATALOG            101 ->       0
+    cleared  (10758, 4183) NOT_IN_M7_CATALOG            101 ->       0
+    big craters: 10 -> 10; gone 0 (>= 200: 0), new 0 (>= 200: 0)
+
+=== xsnm -> xfnm: leftovers >= 100: 94 -> 83; cleared 11, reduced <0.5x 0, unchanged 83, worse >1.5x 0; new (no counterpart in xsnm) 0
+    cleared >= 200: 0 of 32; >= 500: 0 of 12; >= 1000: 0 of 7
+    cleared by class: NOT_IN_M7_CATALOG 5, SATSTAR_NEAR 6
+    new by class: 
+    cleared  (10061, 3510) SATSTAR_NEAR                 113 ->       0
+    cleared  ( 8298, 3299) SATSTAR_NEAR                 109 ->       0
+    cleared  ( 6255, 2309) SATSTAR_NEAR                 108 ->       0
+    cleared  ( 9535, 4434) NOT_IN_M7_CATALOG            107 ->       0
+    cleared  ( 8644,  356) SATSTAR_NEAR                 104 ->       0
+    cleared  ( 5637, 3510) SATSTAR_NEAR                 104 ->       0
+    cleared  ( 2846, 1726) SATSTAR_NEAR                 104 ->       0
+    cleared  ( 1172, 2129) NOT_IN_M7_CATALOG            102 ->       0
+    cleared  ( 1026, 4288) NOT_IN_M7_CATALOG            102 ->       0
+    cleared  ( 8324, 4554) NOT_IN_M7_CATALOG            101 ->       0
+    cleared  (10758, 4183) NOT_IN_M7_CATALOG            101 ->       0
+    big craters: 86 -> 86; gone 0 (>= 200: 0), new 0 (>= 200: 0)
+
+wrote <scratch>/xseedG/ana/results/o105_compare_F212N.json

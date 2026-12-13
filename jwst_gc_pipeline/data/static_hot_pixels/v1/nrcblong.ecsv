@@ -1,0 +1,89 @@
+# %ECSV 1.0
+# ---
+# datatype:
+# - {name: x, datatype: int32}
+# - {name: y, datatype: int32}
+# - {name: n_counted, datatype: int32}
+# - {name: n_jump, datatype: int32}
+# - {name: mean_excess, unit: MJy / sr, datatype: float32}
+# meta: !!omap
+# - {version: v1}
+# - {detector: NRCBLONG}
+# - filters: [F480M]
+# - programs: ['10678']
+# - {date_obs_first: '2026-09-11'}
+# - {date_obs_last: '2026-09-18'}
+# - {n_exposures: 30}
+# - {min_count: 24}
+# - {min_fraction: 0.8}
+# - {min_excess: 100.0}
+# - {box: 5}
+# - {jump_bit: 4}
+# - shape: [2048, 2048]
+# - {rule: 'listed when at least min_count of the n_exposures have DQ & 4 (JUMP_DET) and SCI - median_filter(nan_to_num(SCI), 5x5) >=
+#     100; x, y are zero-based column and row of the SCI array'}
+# - {built_by: python -m jwst_gc_pipeline.photometry.static_hot_pixels}
+# - {built_on: '2026-12-04'}
+# - exposures: [jw10678045001_02101_00001_nrcblong_destreak_o045_crf.fits, jw10678045001_02101_00002_nrcblong_destreak_o045_crf.fits,
+#     jw10678045001_02101_00003_nrcblong_destreak_o045_crf.fits, jw10678045001_02101_00004_nrcblong_destreak_o045_crf.fits, jw10678045001_02101_00005_nrcblong_destreak_o045_crf.fits,
+#     jw10678045001_02101_00006_nrcblong_destreak_o045_crf.fits, jw10678105001_02101_00001_nrcblong_destreak_o105_crf.fits, jw10678105001_02101_00002_nrcblong_destreak_o105_crf.fits,
+#     jw10678105001_02101_00003_nrcblong_destreak_o105_crf.fits, jw10678105001_02101_00004_nrcblong_destreak_o105_crf.fits, jw10678105001_02101_00005_nrcblong_destreak_o105_crf.fits,
+#     jw10678105001_02101_00006_nrcblong_destreak_o105_crf.fits, jw10678118001_02101_00001_nrcblong_destreak_o118_crf.fits, jw10678118001_02101_00002_nrcblong_destreak_o118_crf.fits,
+#     jw10678118001_02101_00003_nrcblong_destreak_o118_crf.fits, jw10678118001_02101_00004_nrcblong_destreak_o118_crf.fits, jw10678118001_02101_00005_nrcblong_destreak_o118_crf.fits,
+#     jw10678118001_02101_00006_nrcblong_destreak_o118_crf.fits, jw10678130001_02101_00001_nrcblong_destreak_o130_crf.fits, jw10678130001_02101_00002_nrcblong_destreak_o130_crf.fits,
+#     jw10678130001_02101_00003_nrcblong_destreak_o130_crf.fits, jw10678130001_02101_00004_nrcblong_destreak_o130_crf.fits, jw10678130001_02101_00005_nrcblong_destreak_o130_crf.fits,
+#     jw10678130001_02101_00006_nrcblong_destreak_o130_crf.fits, jw10678138001_02101_00001_nrcblong_destreak_o138_crf.fits, jw10678138001_02101_00002_nrcblong_destreak_o138_crf.fits,
+#     jw10678138001_02101_00003_nrcblong_destreak_o138_crf.fits, jw10678138001_02101_00004_nrcblong_destreak_o138_crf.fits, jw10678138001_02101_00005_nrcblong_destreak_o138_crf.fits,
+#     jw10678138001_02101_00006_nrcblong_destreak_o138_crf.fits]
+# schema: astropy-2.0
+x y n_counted n_jump mean_excess
+381 5 30 30 214.01512
+1119 48 30 30 149.38158
+1096 92 29 30 130.84253
+1497 109 24 24 123.22322
+1262 116 29 29 141.43715
+317 178 29 30 111.29866
+1797 216 24 29 115.90328
+1845 234 25 25 206.74661
+1766 293 28 30 125.40684
+202 309 30 30 171.65717
+1027 353 29 29 150.6596
+1281 379 25 30 206.10442
+851 533 30 30 134.31027
+909 627 30 30 113.53206
+1908 675 29 29 162.27751
+305 741 30 30 142.31071
+1180 747 29 29 223.78793
+351 748 30 30 153.52371
+2009 750 30 30 193.8139
+566 803 30 30 133.02391
+1848 809 30 30 160.28195
+1950 822 24 29 197.19354
+1510 839 30 30 162.80115
+72 901 24 24 226.7783
+471 945 29 30 118.125206
+1232 948 29 30 282.28308
+1014 1020 28 29 114.52889
+171 1147 24 24 142.49422
+1221 1154 29 30 171.83272
+889 1187 30 30 142.11456
+794 1210 30 30 267.25006
+294 1216 24 30 235.22646
+940 1227 30 30 134.63342
+432 1261 28 30 162.28426
+1096 1262 30 30 176.57922
+1121 1295 30 30 168.14009
+1013 1327 30 30 141.3684
+933 1364 29 30 121.627106
+648 1389 29 30 132.22185
+685 1448 30 30 138.0001
+1703 1479 27 30 108.495514
+313 1489 30 30 155.31155
+1538 1499 30 30 133.65016
+1205 1500 29 30 140.59735
+156 1526 24 30 156.30013
+585 1553 30 30 165.76775
+1605 1683 28 30 113.721664
+1998 1755 28 30 113.33615
+1445 1876 30 30 175.13689
+379 1903 30 30 172.88708

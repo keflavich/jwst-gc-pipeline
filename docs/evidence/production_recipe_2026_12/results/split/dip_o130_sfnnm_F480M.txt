@@ -1,0 +1,1 @@
+o130 F480M e10nm->sfnnm dips >= 50.0: deeper 0, shallower 0

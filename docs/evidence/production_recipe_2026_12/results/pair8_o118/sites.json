@@ -1,0 +1,28 @@
+[
+ {
+  "band": "F212N",
+  "x": 220,
+  "y": 4407,
+  "rows_X": "7134 at 3.10 px (nmatch_good 1)",
+  "rows_P": "7134 at 3.10 px (nmatch_good 1); 3403 at 0.40 px (nmatch_good 1)",
+  "Xvn": 427,
+  "Pvn": 349,
+  "Xvnn": 427,
+  "Pvnn": 349,
+  "onvn": 427,
+  "onvnn": 427
+ },
+ {
+  "band": "F480M",
+  "x": 368,
+  "y": 334,
+  "rows_X": "",
+  "rows_P": "4309 at 0.84 px (nmatch_good 2)",
+  "Xvn": 259,
+  "Pvn": 15,
+  "Xvnn": 259,
+  "Pvnn": 15,
+  "onvf": 259,
+  "onvfn": 259
+ }
+]

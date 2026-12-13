@@ -1,0 +1,70 @@
+# Residual-cleanup recipe for GC Treasury (10678) NIRCam F212N + F480M.
+# jwst_gc_pipeline/photometry/catalog_recipes.py applies it; see
+# docs/CATALOG_RECIPES.md.  Values are strings, as the shell would export them.
+instrument: nircam
+filters: [F212N, F480M]
+# Validated at m7.  m8 reads the m7 saturated-star products, and a satstar fit
+# switch that differs there makes m8 refit them over the m7 files.
+phases: [m7, m8]
+expects_env:
+  - PSF_EPSF_CORE_DIR
+env:
+  DAOPHOT_DEDUP_NONPOSITIVE: '1'
+  DAOPHOT_HANDOFF_FILTERS: 'F480M'
+  DAOPHOT_HANDOFF_PEAK_MIN_AREA: '50'
+  DAOPHOT_HANDOFF_RESTORE_ACCEPTED_EXCL_FWHM: '1.5'
+  MERGEDCAT_FOOTPRINT_MASK_DQSAT_PX: '4'
+  MERGEDCAT_FOOTPRINT_MASK_EDGE_PX: '8'
+  MERGEDCAT_FOOTPRINT_MASK_KFAC: 'F212N=4,F480M=3'
+  MERGEDCAT_FOOTPRINT_MASK_MARGIN_PX: '2'
+  MERGEDCAT_FOOTPRINT_MASK_REJECTED: '1'
+  MERGEDCAT_FOOTPRINT_MASK_RING2_FLUX_MIN: '3e4'
+  MERGEDCAT_FOOTPRINT_MASK_RING2_RADIUS_PX: '8'
+  MERGEDCAT_FOOTPRINT_MASK_RING_FLUX_MIN: '1e6'
+  MERGEDCAT_FOOTPRINT_MASK_RING_RADIUS_PX: '25'
+  MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED: 'F212N=1,F480M=0'
+  MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED_FLUX_MIN: '5000'
+  MERGEDCAT_FOOTPRINT_MASK_UNFIT_REJECTED_RADIUS_ARCSEC: '0.47'
+  MERGE_PAIR_RESCUE_FLUX_MIN: '500'
+  MERGE_PAIR_RESCUE_RATIO: '3'
+  MERGE_PARTIAL_BOX_FRAC_MIN: '0.5'
+  MERGE_PARTIAL_BOX_ZMAX: '3'
+  MERGE_ROW_RESID_SUPPORT_MIN: '0.3'
+  # Same-frame split on since 2026-12-12 (#1456); five-tile test in
+  # docs/evidence/production_recipe_2026_12, section 3.12.
+  MERGE_SAME_FRAME_SPLIT: '1'
+  MERGE_SAME_FRAME_SPLIT_NMATCH_MIN: '2'
+  NEARSAT_CONTINUOUS_DIST: '1'
+  NEGATIVE_PIXEL_MASK_NSIGMA: '50'
+  NEGATIVE_PIXEL_MASK_SATURATED_FILTERS: 'F212N'
+  NEGATIVE_PIXEL_MASK_SATURATED_NSIGMA: '5'
+  POSITIVE_SPIKE_MASK_MAX_UNUSABLE: '1'
+  POSITIVE_SPIKE_MASK_MIN_EXCESS: '300'
+  SATSTAR_DAO_RESTORE_FRAC_MIN: '0.8'
+  SATSTAR_EDGE_POS_BOUND: '12'
+  SATSTAR_FITTER_MAXITERS: '1000'
+  SATSTAR_OBS_PK_FROM_CRF: '1'
+  SATSTAR_OPTIN_FILTERS: 'F480M'
+  SATSTAR_QFIT_LOCAL_GATE: '1'
+  SATSTAR_REPLACE_SINGLE_EXPOSURE_GUARD: '1'
+  SATSTAR_SECOND_PASS_NEIGHBOUR_FRAC_MIN: '0.2'
+  SATSTAR_SIDELOBE_MASK_FRAC_MIN: '0.5'
+  SATSTAR_SNOWBALL_VETO_FRAC: '0.05'
+  SATSTAR_ZF_KEEP_FINITE: '1'
+  SINGLE_EXPOSURE_EVENT_MASK: '1'
+  SINGLE_EXPOSURE_EVENT_RAMP: '1'
+  STATIC_HOT_PIXEL_MASK: 'v1'
+options:
+  - --manual-ext-star-prom-robust-min=-1
+  - --residual-bg-median-size=0
+  - --residual-bg-satstar-mask-fwhm=3.75
+  - --manual-seed-round-loose-max=-1
+  # F212N floor 40 since 2026-12-11 (was 50); five-tile test in
+  # docs/evidence/production_recipe_2026_12, section 3.11.
+  - --manual-m7-seed-own-band-companion-keep-snr=F212N=40,F480M=0
+  - --manual-m7-seed-own-band-companion-keep-fwhm=1.5
+  - --manual-seed-round-bright-max=1.5
+  - --manual-seed-round-bright-snr-min=F212N=30,F480M=100
+  - --manual-seed-round-bright-frac-min=F212N=0.7,F480M=0.7
+  - --manual-seed-round-bright-satstar-excl-px=3
+  - --manual-m7-seed-crossband-forced-det-min=F212N=100

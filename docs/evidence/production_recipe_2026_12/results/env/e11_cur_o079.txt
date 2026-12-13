@@ -1,0 +1,17 @@
+CRDS_CONTEXT=jwst_1596.pmap
+CRDS_PATH=/orange/adamginsburg/jwst/crds
+CRDS_READONLY_CACHE=1
+EACH_SUFFIX=destreak_o079_crf
+EXTRA_ARGS=
+FIELD=079
+FILTERS=F212N F480M
+GC_ALLOW_DEV=1
+GC_BASEPATH_OVERRIDE=<scratch>/e11/cur/o079/gc-treasury
+MODULESHOME=/apps/lmod/9.1.2
+MODULES=nrca,nrcb,merged
+NSHARDS=8
+PHASE=m7
+PIPE_ROOT=<scratch>/wt_e11
+PROPOSAL=10678
+PSF_EPSF_CORE_DIR=/blue/adamginsburg/adamginsburg/repos/epsfs
+TARGET=gc-treasury

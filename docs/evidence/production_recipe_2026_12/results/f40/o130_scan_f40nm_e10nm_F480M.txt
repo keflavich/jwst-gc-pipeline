@@ -1,0 +1,7 @@
+# o130 F480M: box 13, leftover threshold 100.0, crater threshold 100.0; mosaic (2280, 5640); source f40nm, references ['e10nm']
+## features of f40nm (n_left 21, n_crater 1) against the e10nm extremum in the same box (regressions)
+  leftover: 21 features; e10nm below the threshold and >1.5x lower (regressions): 0; e10nm >1.5x lower but above the threshold: 0; within 1.5x: 21; e10nm >1.5x higher: 0
+  crater  : 1 features; e10nm below the threshold and >1.5x lower (regressions): 0; e10nm >1.5x lower but above the threshold: 0; within 1.5x: 1; e10nm >1.5x higher: 0
+## features of e10nm (n_left 21, n_crater 1) against the f40nm extremum in the same box (improvements)
+  leftover: 21 features; f40nm below the threshold and >1.5x lower (improvements): 0; f40nm >1.5x lower but above the threshold: 0; within 1.5x: 21; f40nm >1.5x higher: 0
+  crater  : 1 features; f40nm below the threshold and >1.5x lower (improvements): 0; f40nm >1.5x lower but above the threshold: 0; within 1.5x: 1; f40nm >1.5x higher: 0

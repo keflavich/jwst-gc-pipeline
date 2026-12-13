@@ -1,0 +1,9 @@
+o045: vetted F212N rows: e10 584510, n2 585176
+  (8404,2445) e10: d=0.064" flux=49053 nmatch=6
+  (8404,2445) n2: d=0.006" flux=48744 nmatch=5; d=0.064" flux=49053 nmatch=3
+  (6904,2860) e10: d=0.014" flux=41350 nmatch=4
+  (6904,2860) n2: d=0.014" flux=41350 nmatch=4; d=0.083" flux=12622 nmatch=2
+  (2249,3805) e10: d=0.004" flux=44989 nmatch=5
+  (2249,3805) n2: d=0.004" flux=44989 nmatch=5; d=0.082" flux=11221 nmatch=3
+  (9734,2342) e10: d=0.079" flux=850 nmatch=4
+  (9734,2342) n2: d=0.019" flux=2813 nmatch=3; d=0.079" flux=850 nmatch=4

@@ -1,0 +1,20 @@
+o045-prod-vs-e9fin-F212N: A (4737, 11440) B (4737, 11440); same grid keywords: True
+o045-prod-vs-e9fin-F212N: NaN only in A 0, NaN only in B 8084407, NaN in both 2363529, finite in both 43743344; max |A-B| 2.59e+03, px with |A-B| > 1e-3: 41987605
+o045-prod-vs-e9fin-F480M: A (2280, 5640) B (2280, 5640); same grid keywords: True
+o045-prod-vs-e9fin-F480M: NaN only in A 0, NaN only in B 2001359, NaN in both 393499, finite in both 10464342; max |A-B| 700, px with |A-B| > 1e-3: 9386779
+o105-prod-vs-e9fin-F212N: A (4737, 11440) B (4737, 11440); same grid keywords: True
+o105-prod-vs-e9fin-F212N: NaN only in A 0, NaN only in B 7118095, NaN in both 2365975, finite in both 44707210; max |A-B| 3.85e+03, px with |A-B| > 1e-3: 42380786
+o105-prod-vs-e9fin-F480M: A (2280, 5640) B (2280, 5640); same grid keywords: True
+o105-prod-vs-e9fin-F480M: NaN only in A 0, NaN only in B 1940038, NaN in both 394405, finite in both 10524757; max |A-B| 803, px with |A-B| > 1e-3: 9339628
+o118-prod-vs-e9fin-F212N: A (4737, 11440) B (4737, 11440); same grid keywords: True
+o118-prod-vs-e9fin-F212N: NaN only in A 0, NaN only in B 2816019, NaN in both 2364399, finite in both 49010862; max |A-B| 3.21e+03, px with |A-B| > 1e-3: 35921131
+o118-prod-vs-e9fin-F480M: A (2280, 5640) B (2280, 5640); same grid keywords: True
+o118-prod-vs-e9fin-F480M: NaN only in A 0, NaN only in B 973293, NaN in both 388479, finite in both 11497428; max |A-B| 465, px with |A-B| > 1e-3: 7745770
+o130-prod-vs-e9fin-F212N: A (4737, 11440) B (4737, 11440); same grid keywords: True
+o130-prod-vs-e9fin-F212N: NaN only in A 0, NaN only in B 2335270, NaN in both 2364560, finite in both 49491450; max |A-B| 3.62e+03, px with |A-B| > 1e-3: 32952957
+o130-prod-vs-e9fin-F480M: A (2280, 5640) B (2280, 5640); same grid keywords: True
+o130-prod-vs-e9fin-F480M: NaN only in A 0, NaN only in B 733275, NaN in both 386452, finite in both 11739473; max |A-B| 892, px with |A-B| > 1e-3: 7125277
+o138-prod-vs-e9fin-F212N: A (4737, 11440) B (4737, 11440); same grid keywords: True
+o138-prod-vs-e9fin-F212N: NaN only in A 0, NaN only in B 4019212, NaN in both 2363634, finite in both 47808434; max |A-B| 2.44e+03, px with |A-B| > 1e-3: 43915889
+o138-prod-vs-e9fin-F480M: A (2280, 5640) B (2280, 5640); same grid keywords: True
+o138-prod-vs-e9fin-F480M: NaN only in A 0, NaN only in B 870596, NaN in both 387194, finite in both 11601410; max |A-B| 571, px with |A-B| > 1e-3: 7875699

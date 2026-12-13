@@ -1,0 +1,54 @@
+{
+ "tile": "o130",
+ "band": "F480M",
+ "vetted": {
+  "n_e8": 140064,
+  "n_e9": 140065,
+  "e9_not_e8_1mas": 2,
+  "e8_not_e9_1mas": 1,
+  "added_005": 1,
+  "lost_005": 0
+ },
+ "raw": {
+  "n_e8": 161427,
+  "n_e9": 161428,
+  "e9_not_e8_1mas": 2,
+  "e8_not_e9_1mas": 1,
+  "added_005": 1,
+  "lost_005": 0
+ },
+ "seed_meta_e8": {
+  "RBSNRMIN": 100.0
+ },
+ "n_bright_seeds_e8": 3,
+ "seed_meta_e9": {
+  "RBSNRMIN": 100.0,
+  "RBFRACMN": 0.7,
+  "RBSATEXC": 3.0
+ },
+ "n_bright_seeds_e9": 4,
+ "sites": {
+  "floor": 1,
+  "excl": 0,
+  "rep_e8_only": 0,
+  "rep_e9_only": 0,
+  "n_rep_e8": 515,
+  "n_rep_e9": 515
+ },
+ "added": [
+  {
+   "flux": 619.7,
+   "rep": 0,
+   "ra": 266.7857554,
+   "dec": -28.3510883,
+   "d_floor_px": 0.56,
+   "d_excl_px": Infinity,
+   "d_rep_arcsec": Infinity,
+   "d_satrep9_arcsec": 7.394,
+   "d_e8g_only_arcsec": Infinity,
+   "label": "floor"
+  }
+ ],
+ "lost": [],
+ "scan_features": []
+}
