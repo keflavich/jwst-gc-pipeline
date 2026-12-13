@@ -62,3 +62,4 @@ package reads and that every option is a cataloging option.
 
 The evidence behind the 10678 values is in
 `docs/evidence/production_recipe_2026_12/`.
+`docs/RESIDUAL_CLEANUP_SUMMARY.md` summarizes what each of those settings fixes.
