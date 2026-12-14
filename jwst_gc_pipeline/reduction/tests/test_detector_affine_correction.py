@@ -231,26 +231,27 @@ _LAYOUT = {'A1': (34, -34), 'A2': (34, 34), 'A3': (-34, -34), 'A4': (-34, 34),
            'B1': (-34, 34), 'B2': (-34, -34), 'B3': (34, 34), 'B4': (34, -34)}   # V2V3 arcsec
 
 
-def test_shipped_f212n_rows_are_selfcal_shifts():
-    """F212N carries -D, each detector's 10678 within-band self-calibration shift:
-    the module term (equal and opposite between the modules; the common part is
-    the field tie) plus the within-module placement, which points INWARD (the
-    detectors sit too far from their module centre).  No matrix."""
+def test_shipped_f212n_rows_are_selfcal_shifts_with_overlap_module_term():
+    """F212N carries -D: each detector's 10678 within-band self-calibration shift
+    relative to its module mean, which points INWARD (the detectors sit too far from
+    their module centre), plus a module term from production tile overlaps (equal and
+    opposite between the modules; the common part is the field tie).  No matrix."""
     tbl = dac.load_affine_table()
     sw = tbl[tbl['filter'] == 'F212N']
     assert sorted(sw['detector']) == [f'NRC{m}{i}' for m in 'AB' for i in range(1, 5)]
-    assert set(sw['anchor_filter']) == {'SELFCAL'}
+    assert set(sw['anchor_filter']) == {'SELFCAL+OVERLAP'}
     assert len(set(sw['distortion_ref'])) == 8
     for c in ('m22_ppm', 'm23_ppm', 'm32_ppm', 'm33_ppm', 'm_err_ppm'):
         assert all(sw[c] == 0)
     for r in sw:
-        assert 0 < r['t_err_mas'] < 0.1
+        assert 0 < r['t_err_mas'] < 0.2
     T = {r['detector']: np.array([r['t_v2_mas'], r['t_v3_mas']]) for r in sw}
     ta = np.mean([T[f'NRCA{i}'] for i in range(1, 5)], 0)
     tb = np.mean([T[f'NRCB{i}'] for i in range(1, 5)], 0)
     assert ta + tb == pytest.approx([0, 0], abs=0.01)
-    # A-B correction = within-band module term mean(D_B) - mean(D_A) = (-3.9, -2.5)
-    assert ta - tb == pytest.approx([-3.92, -2.48], abs=0.05)
+    # A-B correction = overlap module term mean(D_B) - mean(D_A) = (-6.06, -0.86), in
+    # the dva frame; self-calibration alone gives (-3.92, -2.48)
+    assert ta - tb == pytest.approx([-6.06, -0.86], abs=0.05)
     for m, tm in (('A', ta), ('B', tb)):
         x = np.array([_LAYOUT[f'{m}{i}'] for i in range(1, 5)], float)
         d = np.array([T[f'NRC{m}{i}'] - tm for i in range(1, 5)])
@@ -814,7 +815,7 @@ def _selfcal_D():
     return D
 
 
-def _wb_json(tmp_path, D=None, variant='dva', spread=True, band='F212N'):
+def _wb_json(tmp_path, D=None, variant='dva', spread=True, band='F212N', full=False):
     D = _selfcal_D() if D is None else D
     dets = {d: dict(V2=[float(v[0]), 0.01], V3=[float(v[1]), 0.01]) for d, v in D.items()}
     a = np.mean([v for d, v in D.items() if d.startswith('NRCA')], 0)
@@ -824,9 +825,24 @@ def _wb_json(tmp_path, D=None, variant='dva', spread=True, band='F212N'):
     if spread:
         rec['per_tile_within_module'] = {d: dict(V2=[0.0, 0.05, 68], V3=[0.0, 0.1, 68])
                                          for d in D}
+    variants = {variant: rec}
+    if full:        # production frames: the offsets-table rows moved B - A by (+0.4, -0.15)
+        variants['full'] = dict(module_B_minus_A=dict(V2=[b[0] - a[0] + 0.4, 0.06],
+                                                      V3=[b[1] - a[1] - 0.15, 0.08]))
     path = tmp_path / f'wb_{variant}.json'
     path.write_text(json.dumps(dict(program='10678', band=band, n_pairs=15000, n_tiles=68,
-                                    solved='2026-12-14', variants={variant: rec})))
+                                    solved='2026-12-14', variants=variants)))
+    return path
+
+
+def _overlap_fit(tmp_path, dv=(-5.6, -1.0)):
+    path = tmp_path / 'fit_results.json'
+    path.write_text(json.dumps([
+        dict(label='no detector correction, all pairs', npairs=249, dV2=[-5.5, 0.17],
+             dV3=[-1.2, 0.25]),
+        dict(label='self-cal D (full), all pairs', npairs=249, sA=[4.9, 2.1], sB=[2.0, 1.9],
+             dV2=[dv[0], 0.18], dV3=[dv[1], 0.23]),
+        dict(label='self-cal D (full), same-module pairs only', npairs=94, sA=[6.3, 3.0])]))
     return path
 
 
@@ -971,13 +987,18 @@ def test_sw_selfcal_distortion_refs_refuse_a_detector_without_r_distor(tmp_path)
         s.distortion_refs(str(tmp_path))
 
 
-def test_sw_selfcal_is_the_cli_default(tmp_path, monkeypatch):
-    """Without --anchor, main writes the self-calibration rows (no Roman input read)."""
+def test_sw_selfcal_overlap_is_the_cli_default(tmp_path, monkeypatch):
+    """Without --anchor, main writes the self-calibration rows with the overlap module
+    term (no Roman input read); --anchor selfcal writes them without it."""
     s = _sw_solver()
     seen = {}
     monkeypatch.setattr(s, 'distortion_refs', lambda root: (_refs(), 16))
     monkeypatch.setattr(s, '_report_and_write', lambda tbl, path: seen.update(tbl=tbl))
-    s.main(['--within-band', str(_wb_json(tmp_path)), '--root', str(tmp_path)])
+    wb = str(_wb_json(tmp_path, full=True))
+    fit = str(_overlap_fit(tmp_path))
+    s.main(['--within-band', wb, '--root', str(tmp_path), '--overlap-fit', fit])
+    assert set(seen['tbl']['anchor_filter']) == {s.ANCHOR_OVERLAP}
+    s.main(['--within-band', wb, '--root', str(tmp_path), '--anchor', 'selfcal'])
     assert set(seen['tbl']['anchor_filter']) == {s.ANCHOR_SELFCAL}
 
 
@@ -1049,3 +1070,55 @@ def test_within_band_within_module_summary_is_median_and_scaled_mad():
     assert out['NRCA1']['V2'] == pytest.approx([2.0, 1.4826, 5])
     assert out['NRCA2']['V3'] == pytest.approx([-2.0, 1.4826, 5])
     assert out['NRCB3']['V2'] == pytest.approx([0.0, 0.0, 5])
+
+
+def test_overlap_module_term_is_converted_to_the_table_frame(tmp_path):
+    """delta = production overlap B - A minus the offsets-table rows' share (self-cal
+    full - dva); errors add in quadrature; a missing or ambiguous fit is refused."""
+    s = _sw_solver()
+    wb = _wb_json(tmp_path, full=True)
+    mt = s.load_overlap_module_term(str(_overlap_fit(tmp_path)), str(wb))
+    assert mt['offsets_rows'] == pytest.approx([0.4, -0.15])
+    assert mt['delta'] == pytest.approx([-5.6 - 0.4, -1.0 + 0.15])
+    assert mt['err'] == pytest.approx([np.hypot(0.18, np.hypot(0.06, 0.02)),
+                                       np.hypot(0.23, np.hypot(0.08, 0.03))])
+    with pytest.raises(SystemExit, match='exactly one fit'):
+        s.load_overlap_module_term(str(_overlap_fit(tmp_path)), str(wb),
+                                   label='self-cal D (full), same-module pairs only')
+    with pytest.raises(SystemExit, match='exactly one fit'):
+        s.load_overlap_module_term(str(_overlap_fit(tmp_path)), str(wb), label='nope')
+    with pytest.raises(SystemExit, match='not 10678 F212N'):
+        s.load_overlap_module_term(str(_overlap_fit(tmp_path)),
+                                   str(_wb_json(tmp_path, full=True, band='F480M')))
+
+
+def test_sw_selfcal_rows_with_overlap_module_term(tmp_path):
+    """Within-module part of -D kept, module means replaced by -/+ delta / 2: the rows
+    still sum to zero, B - A of D equals delta, and the error is half delta's."""
+    s = _sw_solver()
+    D = _selfcal_D()
+    mt = dict(delta=np.array([-6.0, -0.85]), err=np.array([0.2, 0.24]),
+              production=np.array([-5.6, -1.0]), production_err=np.array([0.18, 0.23]),
+              offsets_rows=np.array([0.4, -0.15]), label='self-cal D (full), all pairs',
+              path='fit_results.json', npairs=249)
+    tbl = s.selfcal_rows(s.load_detector_shifts(_wb_json(tmp_path)), _refs(), n_cal=10,
+                         module_term=mt)
+    assert set(tbl['anchor_filter']) == {s.ANCHOR_OVERLAP}
+    T = {r['detector']: np.array([r['t_v2_mas'], r['t_v3_mas']]) for r in tbl}
+    ta = np.mean([T[f'NRCA{i}'] for i in range(1, 5)], 0)
+    tb = np.mean([T[f'NRCB{i}'] for i in range(1, 5)], 0)
+    assert ta + tb == pytest.approx([0, 0], abs=2e-3)
+    assert ta - tb == pytest.approx(mt['delta'], abs=2e-3)       # t = -D: t_A - t_B = D_B - D_A
+    for m, tm in (('A', ta), ('B', tb)):
+        dm = np.mean([D[f'NRC{m}{i}'] for i in range(1, 5)], 0)
+        for i in range(1, 5):
+            d = f'NRC{m}{i}'
+            assert T[d] - tm == pytest.approx(-(D[d] - dm), abs=2e-3)
+    for r in tbl:
+        assert r['m22_ppm'] == r['m23_ppm'] == r['m32_ppm'] == r['m33_ppm'] == 0
+        assert r['t_err_mas'] == pytest.approx(
+            max(np.hypot(1.2533 * 0.05 / np.sqrt(68), 0.1),
+                np.hypot(1.2533 * 0.1 / np.sqrt(68), 0.12)), abs=1e-3)
+    notes = ' '.join(tbl.meta['comments'])
+    assert '(-6.00 +- 0.20, -0.85 +- 0.24)' in notes and 'No Roman input' in notes
+    assert '--anchor selfcal+overlap' in notes

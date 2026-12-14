@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Solve the gc-treasury (10678) F212N detector rows: within-band self-calibration shifts.
+"""Solve the gc-treasury (10678) F212N detector rows: self-calibration shifts + overlap module term.
 
 In 10678 the eight NIRCam short-wave detectors are misplaced in ``detector ->
 v2v3`` in two ways that F212N's own frame-pair overlaps measure
@@ -19,18 +19,33 @@ external catalog):
    detector centres 27 / 31 ppm too far out and agrees with the self-calibration
    shifts to 0.5-0.7 mas rms.
 
-``--anchor selfcal`` (the default): each detector's row is the CORRECTION -D of
-its self-calibration shift D (``dva`` variant, gauge sum(D) = 0 over the eight
-detectors): ``t = -D``, ``M = 0``.  This removes both terms above.  The common
-part of the eight detectors is the field tie, which the offsets table owns; the
-gauge leaves it alone.  What it does NOT remove: any uniform scale or rotation of
-the whole focal plane (self-calibration cannot see one; the overlaps leave
-5 / 2 +- 2 ppm), and the ~1.5 mas by which the self-calibration module term
-falls short of the A - B offset that Roman (-6.4, -0.9) and the tile overlaps
-(-5.5, -1.2) measure.  The per-detector distortion references are read from
-the F212N ``_cal`` headers (``R_DISTOR``), one per detector or refused.
+Self-calibration measures term 2 well and term 1 only in part: a scale of the
+whole SW focal plane moves the two module centres apart, and its per-exposure
+shifts absorb that.  Its module term (-3.92, -2.48) falls ~2 mas short of the
+B - A that production tile overlaps (-5.6, -1.0), Roman 1054 (-6.4, -0.9) and
+the F212N-vs-F480M module offsets (~-5.8 along V2) measure.
 
-``--anchor selfcal+roman``: the module term from self-calibration plus one rigid
+``--anchor selfcal+overlap`` (the default, JWST-GC/data-qa#394 item 5): each
+detector's row is the CORRECTION of its self-calibration shift relative to its
+module mean, ``-(D - mean(D of its module))``, plus the module term ``delta``
+from production tile overlaps: ``t = -(D - mean_module(D)) -/+ delta / 2``
+(A / B), ``M = 0``.  ``delta`` is the B - A of the overlap fit (each tile held at
+its Gaia + VIRAC2 alignment shift, within-module pattern fixed from
+self-calibration, ``--overlap-fit``/``--overlap-label``), measured in production
+frames, minus the share the offsets table's per-detector rows already carry
+there (self-calibration ``full`` - ``dva``), so it refers to the frame the table
+acts in.  No Roman input.
+
+``--anchor selfcal``: ``t = -D``, the self-calibration module term included.
+
+In both modes the common part of the eight detectors is the field tie, which the
+offsets table owns; the gauge (sum = 0) leaves it alone.  Not removed: any
+uniform scale or rotation of the whole focal plane (the overlaps leave
+5 / 2 +- 2 ppm) and the module rotations (data-qa#394 item 6).  The
+per-detector distortion references are read from the F212N ``_cal`` headers
+(``R_DISTOR``), one per detector or refused.
+
+``--anchor selfcal+roman``: the self-calibration module term plus one rigid
 similarity ``S`` of the SW focal plane fixed from Roman 1054 v4 (kept for when
 Roman becomes the reference).  For every tile and module with an m7 vetted F212N
 catalog:
@@ -95,7 +110,11 @@ ROMAN = '/orange/adamginsburg/roman/gc_astrometry/v4/roman1054_gc_jwstgc_bandmer
 PROGRAM = '10678'
 BAND = 'F212N'
 ANCHOR = 'SELFCAL+ROMAN_F213'      # --anchor selfcal+roman
-ANCHOR_SELFCAL = 'SELFCAL'          # --anchor selfcal (default)
+ANCHOR_SELFCAL = 'SELFCAL'          # --anchor selfcal
+ANCHOR_OVERLAP = 'SELFCAL+OVERLAP'  # --anchor selfcal+overlap (default)
+OVERLAP_FIT = ('/orange/adamginsburg/jwst/gc-treasury/distortion_comparison_10678/'
+               'reference_comparison_20261214/overlap_detector_test/fit_results.json')
+OVERLAP_LABEL = 'self-cal D (full), all pairs'
 SELFCAL_VARIANTS = ('dva', 'cal')   # uncorrected frames only; 'full' carries the offsets table
 WITHIN_BAND_VARIANT = 'dva'
 STAGE = 'resbgsub_m7'
@@ -283,6 +302,40 @@ def _read_rdistor(path):
     return path, fits.getheader(path, 'SCI').get('R_DISTOR')
 
 
+def load_overlap_module_term(fit_path, wb_path, label=OVERLAP_LABEL,
+                             variant=WITHIN_BAND_VARIANT):
+    """The B - A module ERROR (mas, V2V3) in the frame the table acts in, from the fit of
+    production tile-overlap offsets (JWST-GC/data-qa#394 item 4; ``fit_overlaps.py`` in
+    the directory of ``fit_path``).
+
+    That fit holds each tile at its Gaia + VIRAC2 alignment shift, fixes the within-module
+    detector pattern from self-calibration (``label`` names which), and fits per-module
+    scale and rotation plus one B - A offset ``dV2, dV3`` shared by all tiles.  Production
+    catalogs come from frames that carry the offsets table's per-detector rows; those rows
+    move the self-calibration module term from ``variant`` to ``full``, so their share,
+    ``full - variant`` from the within-band JSON ``wb_path``, is subtracted."""
+    with open(fit_path) as fh:
+        recs = [r for r in json.load(fh) if r.get('label') == label]
+    if len(recs) != 1 or 'dV2' not in recs[0] or 'dV3' not in recs[0]:
+        raise SystemExit(f'{fit_path}: need exactly one fit labelled {label!r} with dV2/dV3')
+    r = recs[0]
+    prod = np.array([r['dV2'][0], r['dV3'][0]], float)
+    e_prod = np.array([r['dV2'][1], r['dV3'][1]], float)
+    with open(wb_path) as fh:
+        wb = json.load(fh)
+    if wb.get('band') != BAND or str(wb.get('program')) != PROGRAM:
+        raise SystemExit(f"{wb_path}: within-band solve is for {wb.get('program')} "
+                         f"{wb.get('band')}, not {PROGRAM} {BAND}")
+    mf = wb['variants']['full']['module_B_minus_A']
+    mv = wb['variants'][variant]['module_B_minus_A']
+    m2 = np.array([mf['V2'][0] - mv['V2'][0], mf['V3'][0] - mv['V3'][0]])
+    e_m2 = np.hypot([mf['V2'][1], mf['V3'][1]], [mv['V2'][1], mv['V3'][1]])
+    return dict(delta=prod - m2, err=np.hypot(e_prod, e_m2), production=prod,
+                production_err=e_prod, offsets_rows=m2, label=label, path=fit_path,
+                npairs=r.get('npairs'), sA=r.get('sA'), sB=r.get('sB'),
+                selfcal=np.array([mv['V2'][0], mv['V3'][0]]))
+
+
 def distortion_refs(root, nthreads=16):
     """The one distortion reference (``R_DISTOR`` basename) of each SW detector over
     every 10678 F212N ``_cal`` frame; refused when a detector has none or several."""
@@ -303,10 +356,14 @@ def distortion_refs(root, nthreads=16):
     return {d: v.pop() for d, v in refs.items()}, len(cals)
 
 
-def selfcal_rows(shifts, refs, variant=WITHIN_BAND_VARIANT, n_cal=None):
+def selfcal_rows(shifts, refs, variant=WITHIN_BAND_VARIANT, n_cal=None, module_term=None):
     """Eight F212N rows: the correction ``t = -D`` of each detector's self-calibration
     shift, ``M = 0``.  ``shifts``: :func:`load_detector_shifts`; ``refs``: detector ->
-    distortion reference basename (:func:`distortion_refs`)."""
+    distortion reference basename (:func:`distortion_refs`).
+
+    ``module_term`` (:func:`load_overlap_module_term`): keep each detector's shift
+    relative to its module mean and replace the module means by ``-/+ delta / 2`` (A / B),
+    so mean(D_B) - mean(D_A) = ``delta`` and the eight still sum to zero."""
     from astropy.table import Table
     from jwst_gc_pipeline.reduction.detector_affine_correction import TABLE_COLUMNS
     wb, D, spread = shifts
@@ -317,17 +374,28 @@ def selfcal_rows(shifts, refs, variant=WITHIN_BAND_VARIANT, n_cal=None):
     md = rec['module_B_minus_A']
     pts = rec.get('per_tile_summary', {})
     n = int(wb['n_tiles'])
+    anchor = ANCHOR_SELFCAL
     # error of a detector's correction: its within-module part (error of the tile median,
     # 1.2533 sd / sqrt(n)) and half the module term's (tile sd / sqrt(n))
     e_mod = 0.5 * np.array([pts.get('V2_sd', np.nan), pts.get('V3_sd', np.nan)]) / np.sqrt(
         max(pts.get('n', 1), 1))
+    if module_term is not None:
+        anchor = ANCHOR_OVERLAP
+        half = 0.5 * np.asarray(module_term['delta'], float)
+        D = dict(D)
+        for m, sgn in (('A', -1), ('B', +1)):
+            dets = [f'NRC{m}{i}' for i in range(1, 5)]
+            mu = np.mean([D[d] for d in dets], 0)
+            for d in dets:
+                D[d] = D[d] - mu + sgn * half
+        e_mod = 0.5 * np.asarray(module_term['err'], float)
     rows = []
     for det in SW_DETECTORS:
         t = -D[det]
         e_in = np.array([1.2533 * spread[det][ax][1] / np.sqrt(spread[det][ax][2])
                          for ax in ('V2', 'V3')])
         t_err = float(np.max(np.hypot(e_in, e_mod)))
-        rows.append((PROGRAM, det, BAND, 'CLEAR', refs[det], ANCHOR_SELFCAL,
+        rows.append((PROGRAM, det, BAND, 'CLEAR', refs[det], anchor,
                      round(float(t[0]), 3), round(float(t[1]), 3), 0.0, 0.0, 0.0, 0.0,
                      round(t_err, 3), 0.0, n))
     tbl = Table(rows=rows, names=TABLE_COLUMNS)
@@ -351,28 +419,56 @@ def selfcal_rows(shifts, refs, variant=WITHIN_BAND_VARIANT, n_cal=None):
     (sa, wa), (sb, wb_) = _pattern('A'), _pattern('B')
     within = {d: (round(spread[d]['V2'][0], 2), round(spread[d]['V3'][0], 2),
                   round(max(spread[d]['V2'][1], spread[d]['V3'][1]), 2)) for d in SW_DETECTORS}
+    head = (f'{pre} within-band self-calibration shifts ({variant} frame, '
+            f'solve_within_band_selfcal_10678.py, {wb["n_pairs"]} frame pairs over {n} tiles, '
+            f'solved {wb.get("solved")}): ')
+    selfcal_md = (f'mean(D_B) - mean(D_A) = ({md["V2"][0]:+.3f} +- {md["V2"][1]:.3f}, '
+                  f'{md["V3"][0]:+.3f} +- {md["V3"][1]:.3f}) mas; tile-to-tile sd '
+                  f'({pts.get("V2_sd", np.nan):.2f}, {pts.get("V3_sd", np.nan):.2f}) over '
+                  f'{pts.get("n")} tiles')
+    pattern = (f'{pre} within-module part D - mean(D of the module), per-tile median (V2, V3, '
+               f'larger tile-to-tile sd) mas: {within}.  As a pattern about each module centre '
+               f'on the nominal (+-34, +-34)" layout the correction is {sa:+.1f} / {sb:+.1f} ppm '
+               f'and {wa:+.1f} / {wb_:+.1f} urad (A / B).')
+    common = ('the common translation of the eight detectors (field tie, offsets table); a '
+              'uniform scale or rotation of the whole focal plane (self-calibration cannot see '
+              'one; production tile overlaps leave 5 / 2 +- 2 ppm, JWST-GC/data-qa#394 item 4)')
+    tail = (f'{pre} distortion references from R_DISTOR of {n_cal} F212N _cal frames.  Solved '
+            f'{datetime.date.today().isoformat()} by scripts/analysis/'
+            f'solve_f212n_module_translation_10678.py --anchor '
+            f'{"selfcal+overlap" if module_term is not None else "selfcal"}.')
+    if module_term is None:
+        tbl.meta['comments'] = [
+            head + 't = -D per detector, M = 0; CORRECTION, added to F212N.  No external '
+            'reference.',
+            f'{pre} module term {selfcal_md}.',
+            pattern,
+            f'{pre} not corrected: {common}; the ~1.5 mas by which the module term falls short '
+            f'of the A-B that Roman 1054 and the tile overlaps measure.  Systematic floor: the '
+            f'extractor moves the module term by ~1 mas in V2; Roman per-detector shifts agree '
+            f'with self-calibration to 0.5-0.7 mas rms.',
+            tail,
+        ]
+        return tbl
+    mt = module_term
+    dl, de = mt['delta'], mt['err']
     tbl.meta['comments'] = [
-        f'{pre} within-band self-calibration shifts ({variant} frame, '
-        f'solve_within_band_selfcal_10678.py, {wb["n_pairs"]} frame pairs over {n} tiles, solved '
-        f'{wb.get("solved")}): t = -D per detector, M = 0; CORRECTION, added to F212N.  No '
-        f'external reference.',
-        f'{pre} module term mean(D_B) - mean(D_A) = ({md["V2"][0]:+.3f} +- {md["V2"][1]:.3f}, '
-        f'{md["V3"][0]:+.3f} +- {md["V3"][1]:.3f}) mas; tile-to-tile sd '
-        f'({pts.get("V2_sd", np.nan):.2f}, {pts.get("V3_sd", np.nan):.2f}) over '
-        f'{pts.get("n")} tiles.',
-        f'{pre} within-module part D - mean(D of the module), per-tile median (V2, V3, larger '
-        f'tile-to-tile sd) mas: {within}.  As a pattern about each module centre on the nominal '
-        f'(+-34, +-34)" layout the correction is {sa:+.1f} / {sb:+.1f} ppm and {wa:+.1f} / '
-        f'{wb_:+.1f} urad (A / B).',
-        f'{pre} not corrected: the common translation of the eight detectors (field tie, offsets '
-        f'table); a uniform scale or rotation of the whole focal plane (self-calibration cannot '
-        f'see one; production tile overlaps leave 5 / 2 +- 2 ppm, JWST-GC/data-qa#394 item 4); the '
-        f'~1.5 mas by which the module term falls short of the A-B that Roman 1054 and the tile '
-        f'overlaps measure.  Systematic floor: the extractor moves the module term by ~1 mas in '
-        f'V2; Roman per-detector shifts agree with self-calibration to 0.5-0.7 mas rms.',
-        f'{pre} distortion references from R_DISTOR of {n_cal} F212N _cal frames.  Solved '
-        f'{datetime.date.today().isoformat()} by scripts/analysis/'
-        f'solve_f212n_module_translation_10678.py --anchor selfcal.',
+        head + 't = -(D - mean(D of its module)) - / + delta / 2 (A / B), M = 0; CORRECTION, '
+        'added to F212N.  The module term delta is from production tile overlaps, not from '
+        'self-calibration (which cannot see a focal-plane scale across the module gap).  No '
+        'Roman input.',
+        f'{pre} module term delta = mean(D_B) - mean(D_A) = ({dl[0]:+.2f} +- {de[0]:.2f}, '
+        f'{dl[1]:+.2f} +- {de[1]:.2f}) mas: the production tile-overlap fit '
+        f'"{mt["label"]}" ({mt["npairs"]} tile pairs; {mt["path"]}) gives '
+        f'({mt["production"][0]:+.2f} +- {mt["production_err"][0]:.2f}, '
+        f'{mt["production"][1]:+.2f} +- {mt["production_err"][1]:.2f}) in production frames, '
+        f'minus the share of the offsets table\'s per-detector rows, self-calibration full - '
+        f'{variant} = ({mt["offsets_rows"][0]:+.2f}, {mt["offsets_rows"][1]:+.2f}).  '
+        f'Self-calibration alone gives {selfcal_md}.',
+        pattern,
+        f'{pre} not corrected: {common}; the module rotations (data-qa#394 item 6).  Roman 1054 '
+        f'per frame gives B - A (-6.42, -0.90) mas, not used here.',
+        tail,
     ]
     return tbl
 
@@ -496,10 +592,16 @@ def main(argv=None):
     p.add_argument('--from-jsonl', help='aggregate these per-tile lines instead of measuring')
     p.add_argument('--within-band', required=True,
                    help='JSON from solve_within_band_selfcal_10678.py solve --band F212N')
-    p.add_argument('--anchor', choices=('selfcal', 'selfcal+roman'), default='selfcal',
-                   help='selfcal (default): t = -D per detector from the within-band solve, '
-                        'no external reference; selfcal+roman: module term plus one rigid '
-                        'similarity from Roman 1054 v4')
+    p.add_argument('--anchor', choices=('selfcal+overlap', 'selfcal', 'selfcal+roman'),
+                   default='selfcal+overlap',
+                   help='selfcal+overlap (default): within-module shifts from the within-band '
+                        'solve, module term from production tile overlaps; selfcal: t = -D per '
+                        'detector from the within-band solve alone; selfcal+roman: module term '
+                        'plus one rigid similarity from Roman 1054 v4')
+    p.add_argument('--overlap-fit', default=OVERLAP_FIT,
+                   help='fit_results.json of the production tile-overlap fit (selfcal+overlap)')
+    p.add_argument('--overlap-label', default=OVERLAP_LABEL,
+                   help='which fit in --overlap-fit carries the module term')
     p.add_argument('--variant', choices=SELFCAL_VARIANTS, default=WITHIN_BAND_VARIANT,
                    help='within-band frame for --anchor selfcal (default dva, the frame the '
                         'table acts in)')
@@ -509,10 +611,12 @@ def main(argv=None):
     p.add_argument('--write', help="replace this program's F212N rows of this ECSV table")
     p.add_argument('-j', '--jobs', type=int, default=8)
     a = p.parse_args(argv)
-    if a.anchor == 'selfcal':
+    if a.anchor in ('selfcal', 'selfcal+overlap'):
+        mt = (load_overlap_module_term(a.overlap_fit, a.within_band, a.overlap_label, a.variant)
+              if a.anchor == 'selfcal+overlap' else None)
         refs, n_cal = distortion_refs(a.root)
         tbl = selfcal_rows(load_detector_shifts(a.within_band, a.variant), refs,
-                           variant=a.variant, n_cal=n_cal)
+                           variant=a.variant, n_cal=n_cal, module_term=mt)
         _report_and_write(tbl, a.write)
         return
     if a.from_jsonl:

@@ -690,8 +690,9 @@ references.
      found is NINTS=2 / NGROUPS=4 in 10678, against 1 / 5 in 9257 and
      NGC 6334.
 2. **A rigid similarity of the whole F212N focal plane, seen against Roman
-   and in production tile overlaps. Not corrected (self-calibration only, for
-   now).**
+   and in production tile overlaps. Its effect on the module separation is
+   corrected with a module term from the overlaps; its scale and rotation
+   inside each module are not.**
    - The within-band solve cannot see one scale and one rotation of all
      eight detectors together, because each exposure's shift absorbs them.
    - Roman 1054 v4 fixes them. It uses F213 positions, is tied to Gaia, and
@@ -709,14 +710,21 @@ references.
      with Roman. A per-frame comparison with 9257 suggests that −6.5 ± 2.5 ppm
      of it is specific to 10678.
    - Data-qa#393 has the decomposition.
-   - Production tile overlaps give a module offset of (−5.5, −1.2) mas, near
-     Roman's (−6.4, −0.9) and not the within-band (−3.9, −2.5)
-     (JWST-GC/data-qa#394 item 4).
-   - Left uncorrected, F212N's A−B stays about (−2.5, +1.6) mas off Roman.
-     The F212N−F480M module offsets become about (+1.0, −1.4) mas on NRCA
-     and (−0.8, +1.1) mas on NRCB, within the 5 mas m7 gate.
+   - Production tile overlaps (JWST-GC/data-qa#394 item 4) give B − A =
+     (−5.64 ± 0.18, −1.01 ± 0.23) mas in production frames. Each tile is held
+     at its Gaia + VIRAC2 alignment shift, which imposes no scale. This is near
+     Roman's (−6.4, −0.9) and the ~−5.8 mas along V2 that F212N-vs-F480M
+     implies, and not the within-band (−3.9, −2.5): the within-band solve
+     misses the part of the module separation that a focal-plane scale moves.
+   - With the within-band module term alone, a probe of the m7 gate on the
+     existing catalogs passes four of the five failing records. It leaves o112
+     nrca at 5.12 mas against the 5 mas tolerance (o079 nrca 4.81). The table
+     therefore takes the module term from the overlaps (data-qa#394 item 5,
+     2026-12-14). With it the probe passes all five failing records at
+     2.1–3.9 mas (o112 nrca 3.88, o079 nrca 3.48), against 2.4–4.0 with
+     Roman's `S`.
    - `solve_f212n_module_translation_10678.py --anchor selfcal+roman` writes
-     the rows with `S`, for when Roman becomes the reference.
+     the rows with Roman's `S`, for when Roman becomes the reference.
 3. **F480M module rotation: F480M's.** Values are reference − JWST, in µrad:
 
    | band | vs Roman | vs VIRAC2 | vs Gaia |
@@ -743,14 +751,18 @@ references.
      until they are measured.
 
 **What the table holds.**
-- **F212N** (`NRCA1-4`, `NRCB1-4`), with anchor `SELFCAL` (within-band
-  self-calibration, no external reference):
-  - Each detector gets `t = −D`, its own within-band shift with the sign
-    flipped (`dva` frame, gauge ΣD = 0), and `M = 0`.
-  - The module means are ±(B−A)/2 (item 1). The rest is the within-module
-    placement (item 4), up to 1.9 mas per detector.
-  - Not corrected: `S` (item 2), and any uniform scale or rotation of the
-    focal plane, which self-calibration cannot see.
+- **F212N** (`NRCA1-4`, `NRCB1-4`), with anchor `SELFCAL+OVERLAP`
+  (within-band self-calibration for the placement within each module,
+  production tile overlaps for the module term; no Roman input):
+  - Each detector gets `t = −(D − mean(D of its module)) ∓ δ/2` (A / B) and
+    `M = 0`. `D` is its within-band shift (`dva` frame), so the first part is
+    the within-module placement (item 4), up to 1.9 mas per detector.
+  - `δ` = (−6.06 ± 0.19, −0.86 ± 0.24) mas is the overlap B − A (item 2)
+    minus the share the offsets table's per-detector rows carry in production
+    frames (self-calibration `full` − `dva` = (+0.42, −0.15)). It therefore
+    refers to the frame the table acts in.
+  - Not corrected: any uniform scale or rotation of the focal plane inside
+    each module, and the module rotations (data-qa#394 item 6).
   - The common part of the eight detectors is the field tie, which the
     offsets table owns.
   - The offsets table's per-detector m2 rows absorb part of the placement
@@ -768,12 +780,10 @@ references.
     F212N's module rotation (Roman: +12 / +10 µrad).
   - There is no shift and no scale.
 
-With both applied, the F212N−F480M module offsets of item 2 average
-~1.4–1.7 mas over the 68 tiles. Each m7 record also carries its own
-F212N−F480M tie, which spreads records by about ±1 mas around that mean. A
-probe on the existing catalogs (PR #1452 review at fc8c7b77) passes four of
-the five failing records and leaves o112 nrca at 5.12 mas against the 5 mas
-tolerance.
+With both applied, the m7 gate probe of item 2 passes all five failing
+records at 2.1–3.9 mas (tolerance 5 mas). Each m7
+record carries its own F212N−F480M tie, which spreads records by about ±1 mas
+around the tile mean.
 
 **Why a new correction.** None of the existing tools can remove a per-module
 term:
@@ -836,8 +846,9 @@ Solvers (each replaces only its own rows via `merge_table_rows`), in order:
    F212N rows' rotation from the table (`--anchor-table`), so it runs after
    step 2.
 
-Step 2 needs only `--within-band` (the default `--anchor selfcal`; the
-Roman mode `--anchor selfcal+roman` also takes `--jsonl`). Step 3 runs with
+Step 2 takes `--within-band` and, in the default `--anchor
+selfcal+overlap`, the overlap fit (`--overlap-fit`, `--overlap-label`); the
+Roman mode `--anchor selfcal+roman` also takes `--jsonl`. Step 3 runs with
 `--jsonl`, then `--from-jsonl … --write`.
 
 ---
