@@ -791,7 +791,8 @@ def test_save_manual_pass_writes_hndoffsa():
 
 
 @pytest.mark.parametrize('target, expected', [
-    ('gc-treasury', True), ('GC-Treasury', True), ('brick', False),
+    ('gc-treasury', True), ('GC-Treasury', True), ('wd2', False),
+    ('brick', False),
     ('w51', False), ('', False), (None, False)])
 def test_unaccepted_sat_handoff_default(target, expected):
     opts = (types.SimpleNamespace() if target is None
@@ -1333,6 +1334,34 @@ def test_handoff_peak_min_area_env(monkeypatch):
     assert C._daophot_handoff_peak_min_area() == 0
     monkeypatch.setenv('DAOPHOT_HANDOFF_PEAK_MIN_AREA', '50')
     assert C._daophot_handoff_peak_min_area() == 50
+
+
+@pytest.mark.parametrize('target, phase, expected', [
+    ('wd2', 'm7', True), ('WD2', 'M7', True),
+    ('wd2', 'm3', False), ('wd2', 'm4', False), ('wd2', 'm5', False),
+    ('wd2', 'm6', False), ('wd2', None, False),
+    ('gc-treasury', 'm3', True), ('gc-treasury', 'm7', True),
+    ('gc-treasury', None, True), ('arches', 'm7', False)])
+def test_unaccepted_sat_handoff_default_phase(target, phase, expected):
+    """wd2's default is m7-only (_DAOPHOT_HANDOFF_DEFAULT_PHASES); a target
+    with no phase entry gets it in every phase."""
+    opts = types.SimpleNamespace(target=target)
+    assert C._unaccepted_sat_handoff_default(opts, phase=phase) is expected
+
+
+def test_handoff_peak_min_area_target_default(monkeypatch):
+    """wd2 defaults to 50 (#1125); other targets to 0; an export wins."""
+    monkeypatch.delenv('DAOPHOT_HANDOFF_PEAK_MIN_AREA', raising=False)
+    assert C._daophot_handoff_peak_min_area('wd2') == 50
+    assert C._daophot_handoff_peak_min_area('WD2') == 50
+    assert C._daophot_handoff_peak_min_area('gc-treasury') == 0
+    assert C._daophot_handoff_peak_min_area(None) == 0
+    monkeypatch.setenv('DAOPHOT_HANDOFF_PEAK_MIN_AREA', ' ')
+    assert C._daophot_handoff_peak_min_area('wd2') == 50
+    monkeypatch.setenv('DAOPHOT_HANDOFF_PEAK_MIN_AREA', '0')
+    assert C._daophot_handoff_peak_min_area('wd2') == 0
+    monkeypatch.setenv('DAOPHOT_HANDOFF_PEAK_MIN_AREA', '200')
+    assert C._daophot_handoff_peak_min_area('wd2') == 200
 
 
 @pytest.mark.parametrize('raw', ['abc', '-1', '2.5', 'nan'])

@@ -650,7 +650,10 @@ def _unaccepted_sat_component_xy(dqarr, satstar_table, fwhm_pix, *,
 
     Validation scope (``DAOPHOT_HANDOFF_UNACCEPTED_SAT``, default floor 0).
     It is on by default only for ``_DAOPHOT_HANDOFF_UNACCEPTED_SAT_TARGETS``
-    (gc-treasury); elsewhere it is an export.  gc-treasury F480M: o111
+    (gc-treasury on every bandpass and phase; wd2 in the m7 pass only, on
+    F150W, F162M, F250M, F277W and F300M with peak area 50,
+    ``_DAOPHOT_HANDOFF_DEFAULT_PHASES`` / ``_DAOPHOT_HANDOFF_FILTERS_DEFAULT``);
+    elsewhere it is an export.  gc-treasury F480M: o111
     nrcblong exp1-6 per frame and the 12-frame o111 m6 end-to-end run of
     #972.  Per-frame re-runs of the production m7 pass, fixC alone against
     the defaults (unmeasured SATURATED candidates; single-exposure transients
@@ -696,8 +699,11 @@ def _unaccepted_sat_component_xy(dqarr, satstar_table, fwhm_pix, *,
     mass: 7), 57 of 98 in F250M (17) and 95 of 151 in F300M (13).  The
     18.6-21 mag bins change by at most 0.002, and core rows with no dolphot
     source within 0.1" fall from 616 to 483 in F277W.  Combined with
-    ``--deblend-satstars`` it recovers 48 of the 327.  Not yet validated
-    through m8 or on other fields.
+    ``--deblend-satstars`` it recovers 48 of the 327.  Through m8 (wd2
+    3523-o005 m7 + inline m8 reruns, #1125), it removes the forced-fill
+    pile-up just faint of the F150W, F162M, F250M, F277W and F300M seams;
+    the figures are at ``_DAOPHOT_HANDOFF_FILTERS_DEFAULT``.  Other fields:
+    not yet validated.
 
     Parameters
     ----------
@@ -801,13 +807,78 @@ def _unaccepted_sat_component_xy(dqarr, satstar_table, fwhm_pix, *,
 
 _HANDOFF_BANDPASS_RE = re.compile(r'^F\d{3,4}(W2|[WMN])$')
 
+# Per-target defaults of DAOPHOT_HANDOFF_FILTERS and
+# DAOPHOT_HANDOFF_PEAK_MIN_AREA, used when the variable is unset or blank (an
+# export of either wins).  A target not listed here keeps every bandpass and
+# the centre-of-mass hand-off (area 0).
+#
+# wd2 (#1125): m7 + inline m8 reruns of 3523-o005 on the production m6
+# inputs.  Without the hand-off, stars on large late-group SATURATED
+# components had no satstar or daophot row, and their m8 forced-fill values
+# piled up within 0.5 mag of the seam (F277W / F300M / F250M: 962 / 381 / 270
+# forced rows) at 0.22-0.32 mag fainter than the colour-based prediction.
+# With the component hand-off at peaks (area 50) on these bandpasses, those
+# forced rows fell to 92 / 39 / 37, the seam bright / faint count ratios went
+# from 0.52 / 0.82 to 1.04 / 1.10 (F277W), 0.87 / 1.14 to 0.96 / 1.07
+# (F300M) and 0.89 / 1.32 to 1.14 / 1.28 (F250M), and the hand-off rows read
+# -0.07..+0.06 mag from the prediction.
+# Adding F150W / F162M took their forced rows within 0.5 mag of the seam from
+# 128 / 68 to 40 / 19, with hand-off rows +0.06..+0.10 mag.  The other
+# bandpasses' seam ratios changed by <= 0.02.
+_DAOPHOT_HANDOFF_FILTERS_DEFAULT = {
+    'wd2': ('F150W', 'F162M', 'F250M', 'F277W', 'F300M'),
+}
+_DAOPHOT_HANDOFF_PEAK_MIN_AREA_DEFAULT = {'wd2': 50}
 
-def _daophot_handoff_in_filter_scope(filtername):
+
+def _handoff_target_key(target):
+    """Lower-case key of ``target`` for the per-target hand-off tables."""
+    return '' if target is None else str(target).lower()
+
+
+def _daophot_handoff_filter_scope(target=None):
+    """Bandpasses the opt-in hand-off extensions are limited to.
+
+    Env ``DAOPHOT_HANDOFF_FILTERS`` when it is set and not blank, else the
+    ``target`` default in ``_DAOPHOT_HANDOFF_FILTERS_DEFAULT``.
+
+    Returns
+    -------
+    scope : list of str
+        Upper-case bandpass names; empty means every bandpass.
+    source : str
+        Where ``scope`` came from, for log lines.
+
+    Raises
+    ------
+    ValueError
+        A listed name in the variable is not a bandpass.
+    """
+    raw = os.environ.get('DAOPHOT_HANDOFF_FILTERS', '')
+    scope = [tok.upper() for tok in raw.replace(',', ' ').split()]
+    bad = [tok for tok in scope if not _HANDOFF_BANDPASS_RE.match(tok)]
+    if bad:
+        raise ValueError(
+            f"DAOPHOT_HANDOFF_FILTERS={raw!r}: {bad} not bandpass names "
+            f"(e.g. 'F480M' or 'F480M,F405N'; unset applies the opt-in "
+            f"hand-off extensions to every bandpass, or to the target's "
+            f"default bandpasses in _DAOPHOT_HANDOFF_FILTERS_DEFAULT)")
+    if scope:
+        return scope, f"DAOPHOT_HANDOFF_FILTERS={raw!r}"
+    key = _handoff_target_key(target)
+    scope = list(_DAOPHOT_HANDOFF_FILTERS_DEFAULT.get(key, ()))
+    return scope, f"the {key} default hand-off bandpasses {','.join(scope)}"
+
+
+def _daophot_handoff_in_filter_scope(filtername, target=None):
     """Whether the opt-in hand-off extensions apply to ``filtername``.
 
     Env ``DAOPHOT_HANDOFF_FILTERS``: bandpass names separated by commas
-    and/or spaces, case-insensitive.  Unset or blank applies the extensions
-    to every bandpass (the behaviour before this switch).  When it is set, a
+    and/or spaces, case-insensitive.  Unset or blank takes the ``target``
+    default from ``_DAOPHOT_HANDOFF_FILTERS_DEFAULT`` (wd2: F150W, F162M,
+    F250M, F277W, F300M); a target with no entry applies the extensions to
+    every bandpass (the behaviour before this switch).  When a scope is in
+    force, a
     bandpass that is not listed runs with ``DAOPHOT_HANDOFF_UNACCEPTED_SAT``
     off and ``DAOPHOT_HANDOFF_RESTORE_ACCEPTED_EXCL_FWHM`` unset, whatever
     those variables say, so an out-of-scope frame gets the same hand-offs as
@@ -830,8 +901,10 @@ def _daophot_handoff_in_filter_scope(filtername):
     Parameters
     ----------
     filtername : str or None
-        The frame's bandpass.  None is accepted only when the variable is
-        unset or blank.
+        The frame's bandpass.  None is accepted only when no scope is in
+        force (variable unset or blank and no ``target`` default).
+    target : str or None
+        The run's target (``options.target``), for the default scope.
 
     Returns
     -------
@@ -841,24 +914,17 @@ def _daophot_handoff_in_filter_scope(filtername):
     ------
     ValueError
         A listed name is not a bandpass (``F`` + 3-4 digits + ``W``/``M``/
-        ``N``/``W2``), or the variable is set and ``filtername`` is None.  A
+        ``N``/``W2``), or a scope is in force and ``filtername`` is None.  A
         typo would otherwise switch the extensions off for every filter
         without a word.
     """
-    raw = os.environ.get('DAOPHOT_HANDOFF_FILTERS', '')
-    scope = [tok.upper() for tok in raw.replace(',', ' ').split()]
-    bad = [tok for tok in scope if not _HANDOFF_BANDPASS_RE.match(tok)]
-    if bad:
-        raise ValueError(
-            f"DAOPHOT_HANDOFF_FILTERS={raw!r}: {bad} not bandpass names "
-            f"(e.g. 'F480M' or 'F480M,F405N'; unset applies the opt-in "
-            f"hand-off extensions to every bandpass)")
+    scope, source = _daophot_handoff_filter_scope(target)
     if not scope:
         return True
     if filtername is None:
         raise ValueError(
-            f"DAOPHOT_HANDOFF_FILTERS={raw!r} is set but the caller passed no "
-            f"bandpass, so the hand-off scope cannot be decided")
+            f"{source} is in force but the caller passed no bandpass, so the "
+            f"hand-off scope cannot be decided")
     return str(filtername).upper() in scope
 
 
@@ -900,13 +966,20 @@ def _daophot_handoff_data_floor():
     return floor
 
 
-def _daophot_handoff_peak_min_area():
+def _daophot_handoff_peak_min_area(target=None):
     """Component area from which the unaccepted-SATURATED hand-off uses peaks.
 
-    Env ``DAOPHOT_HANDOFF_PEAK_MIN_AREA`` (pixels); unset or blank gives 0,
-    which hands off every component at its centre of mass.  A positive value
-    hands off components of at least that many pixels at their ``sci`` local
-    maxima (see ``_unaccepted_sat_component_xy``).
+    Env ``DAOPHOT_HANDOFF_PEAK_MIN_AREA`` (pixels); unset or blank gives the
+    ``target`` default from ``_DAOPHOT_HANDOFF_PEAK_MIN_AREA_DEFAULT`` (wd2:
+    50), else 0, which hands off every component at its centre of mass.  A
+    positive value hands off components of at least that many pixels at
+    their ``sci`` local maxima (see ``_unaccepted_sat_component_xy``); an
+    export of 0 restores the centre of mass on any target.
+
+    Parameters
+    ----------
+    target : str or None
+        The run's target (``options.target``).
 
     Returns
     -------
@@ -920,7 +993,8 @@ def _daophot_handoff_peak_min_area():
     """
     raw = os.environ.get('DAOPHOT_HANDOFF_PEAK_MIN_AREA', '')
     if not raw.strip():
-        return 0
+        return int(_DAOPHOT_HANDOFF_PEAK_MIN_AREA_DEFAULT.get(
+            _handoff_target_key(target), 0))
     try:
         area = int(raw)
     except ValueError:
@@ -932,7 +1006,7 @@ def _daophot_handoff_peak_min_area():
     return area
 
 
-def _daophot_handoff_restore_accepted_excl_fwhm(filtername=None):
+def _daophot_handoff_restore_accepted_excl_fwhm(filtername=None, target=None):
     """Accepted-satstar exclusion radius of the hand-off pixel restore.
 
     Env ``DAOPHOT_HANDOFF_RESTORE_ACCEPTED_EXCL_FWHM`` (FWHM); unset or blank
@@ -940,14 +1014,16 @@ def _daophot_handoff_restore_accepted_excl_fwhm(filtername=None):
     SATURATED component that holds an accepted satstar centre.  A value
     ``>= 0`` keeps those components and leaves masked only the pixels within
     that many FWHM of an accepted centre (see ``_handoff_restore_pixels``).
-    A ``filtername`` outside ``DAOPHOT_HANDOFF_FILTERS``
-    (``_daophot_handoff_in_filter_scope``) gives None; the value is parsed
-    first, so a malformed one fails on every bandpass.
+    A ``filtername`` outside ``DAOPHOT_HANDOFF_FILTERS`` or the ``target``
+    default scope (``_daophot_handoff_in_filter_scope``) gives None; the
+    value is parsed first, so a malformed one fails on every bandpass.
 
     Parameters
     ----------
     filtername : str or None
         The frame's bandpass.
+    target : str or None
+        The run's target (``options.target``), for the default scope.
 
     Returns
     -------
@@ -971,7 +1047,7 @@ def _daophot_handoff_restore_accepted_excl_fwhm(filtername=None):
             f"DAOPHOT_HANDOFF_RESTORE_ACCEPTED_EXCL_FWHM={raw!r} is not a "
             f"finite number >= 0 (FWHM; unset skips every component holding "
             f"an accepted satstar)")
-    if not _daophot_handoff_in_filter_scope(filtername):
+    if not _daophot_handoff_in_filter_scope(filtername, target=target):
         return None
     return excl
 
@@ -1086,7 +1162,7 @@ def _severity_drop_handoff_xy(drops_path, satstar_table, fwhm_pix, *,
 
 def _daophot_handoff_xy(dqarr, sci, satstar_table, rejected_path, fwhm_pix, *,
                         data_floor=None, unaccepted_sat_default=False,
-                        label='manual', filtername=None):
+                        label='manual', filtername=None, target=None):
     """Every position handed from the satstar channel to daophot on a frame.
 
     The gate-reject hand-off (``_gate_reject_handoff_xy``: implied-peak-gate
@@ -1098,7 +1174,9 @@ def _daophot_handoff_xy(dqarr, sci, satstar_table, rejected_path, fwhm_pix, *,
     ``_handoff_env_flag``; unset or blank gives ``unaccepted_sat_default``,
     which the frame preparation takes from
     ``_unaccepted_sat_handoff_default``: on for the targets in
-    ``_DAOPHOT_HANDOFF_UNACCEPTED_SAT_TARGETS``, off elsewhere), every SATURATED component without an accepted
+    ``_DAOPHOT_HANDOFF_UNACCEPTED_SAT_TARGETS``, in the phases of
+    ``_DAOPHOT_HANDOFF_DEFAULT_PHASES`` where a target has an entry, off
+    elsewhere), every SATURATED component without an accepted
     satstar that has a finite ``sci`` pixel reaching ``data_floor``
     (``_unaccepted_sat_component_xy``).  That component hand-off includes the
     severity drops, so the drop file is not read when it is on.
@@ -1106,13 +1184,15 @@ def _daophot_handoff_xy(dqarr, sci, satstar_table, rejected_path, fwhm_pix, *,
     ``_daophot_handoff_data_floor``, and only when the component hand-off is
     on, so the floor variable is never parsed on the default path.  Env
     ``DAOPHOT_HANDOFF_PEAK_MIN_AREA`` (``_daophot_handoff_peak_min_area``,
-    read only when the component hand-off is on) switches large components
-    to a hand-off at their local maxima.  The component hand-off is
+    read only when the component hand-off is on; default from ``target``)
+    switches large components to a hand-off at their local maxima.  The
+    component hand-off is
     validated for gc-treasury F212N and F480M and the fields listed in
     ``_unaccepted_sat_component_xy``.  Env ``DAOPHOT_HANDOFF_FILTERS``
-    limits it to the listed bandpasses (``_daophot_handoff_in_filter_scope``,
-    given ``filtername``); outside them it stays off whatever
-    ``DAOPHOT_HANDOFF_UNACCEPTED_SAT`` says.
+    (or, unset, the ``target`` default scope) limits it to the listed
+    bandpasses (``_daophot_handoff_in_filter_scope``, given ``filtername``);
+    outside them it stays off whatever ``DAOPHOT_HANDOFF_UNACCEPTED_SAT``
+    says.
 
     Returns
     -------
@@ -1124,12 +1204,11 @@ def _daophot_handoff_xy(dqarr, sci, satstar_table, rejected_path, fwhm_pix, *,
     handoff_xy, handoff_radius = _gate_reject_handoff_xy(
         rejected_path, satstar_table, fwhm_pix, label=label)
     # Both parsed on every frame, so a malformed value fails everywhere.
-    in_scope = _daophot_handoff_in_filter_scope(filtername)
+    in_scope = _daophot_handoff_in_filter_scope(filtername, target=target)
     component_handoff = _handoff_env_flag('DAOPHOT_HANDOFF_UNACCEPTED_SAT',
                                           unaccepted_sat_default)
     if component_handoff and not in_scope:
-        print(f"[{label}] DAOPHOT_HANDOFF_FILTERS="
-              f"{os.environ.get('DAOPHOT_HANDOFF_FILTERS', '')!r} does not "
+        print(f"[{label}] {_daophot_handoff_filter_scope(target)[1]} does not "
               f"list {filtername}: unaccepted-SATURATED hand-off and "
               f"accepted-component restore off for this frame", flush=True)
         component_handoff = False
@@ -1147,7 +1226,7 @@ def _daophot_handoff_xy(dqarr, sci, satstar_table, rejected_path, fwhm_pix, *,
             data_floor = _daophot_handoff_data_floor()
         comp_xy = _unaccepted_sat_component_xy(
             dqarr, satstar_table, fwhm_pix, sci=sci, data_floor=data_floor,
-            label=label, peak_min_area=_daophot_handoff_peak_min_area())
+            label=label, peak_min_area=_daophot_handoff_peak_min_area(target))
         if comp_xy is not None:
             handoff_xy = (comp_xy if handoff_xy is None
                           else np.vstack([handoff_xy, comp_xy]))
@@ -3846,15 +3925,33 @@ _EXTENDED_EMISSION_TARGETS = ('w51', 'sickle', 'wd2', 'ngc6334')
 # accepted satstar to daophot by default (DAOPHOT_HANDOFF_UNACCEPTED_SAT; an
 # explicit export of the variable, on or off, wins).  Per target, not global:
 # see _unaccepted_sat_component_xy for what has been validated where.
-_DAOPHOT_HANDOFF_UNACCEPTED_SAT_TARGETS = ('gc-treasury',)
+# wd2 also takes its bandpass scope and peak area from
+# _DAOPHOT_HANDOFF_FILTERS_DEFAULT / _DAOPHOT_HANDOFF_PEAK_MIN_AREA_DEFAULT.
+_DAOPHOT_HANDOFF_UNACCEPTED_SAT_TARGETS = ('gc-treasury', 'wd2')
+
+# Phases (satstar labels) in which a target's default is on; a target in
+# _DAOPHOT_HANDOFF_UNACCEPTED_SAT_TARGETS with no entry here gets it in every
+# phase.  wd2 is validated only for the m7 pass (and the inline m8 that reuses
+# the m7 satstar products) on m6 inputs built without the hand-off (#1125), so
+# its default is m7-only.  An export of DAOPHOT_HANDOFF_UNACCEPTED_SAT applies
+# in every phase.
+_DAOPHOT_HANDOFF_DEFAULT_PHASES = {'wd2': ('m7',)}
 
 
-def _unaccepted_sat_handoff_default(options):
+def _unaccepted_sat_handoff_default(options, phase=None):
     """Default of ``DAOPHOT_HANDOFF_UNACCEPTED_SAT`` for this run: on for
     the targets in ``_DAOPHOT_HANDOFF_UNACCEPTED_SAT_TARGETS``, off
-    elsewhere.  The variable, when set, overrides it either way."""
-    return (str(getattr(options, 'target', '')).lower()
-            in _DAOPHOT_HANDOFF_UNACCEPTED_SAT_TARGETS)
+    elsewhere.  A target with an entry in ``_DAOPHOT_HANDOFF_DEFAULT_PHASES``
+    gets it only in those phases (``phase``: the frame's satstar label, e.g.
+    ``'m7'``; None counts as outside them).  The variable, when set,
+    overrides it either way."""
+    key = str(getattr(options, 'target', '')).lower()
+    if key not in _DAOPHOT_HANDOFF_UNACCEPTED_SAT_TARGETS:
+        return False
+    phases = _DAOPHOT_HANDOFF_DEFAULT_PHASES.get(key)
+    if phases is None:
+        return True
+    return phase is not None and str(phase).lower() in phases
 
 
 # The vetted catalog the previous-phase keep of each phase reads:
@@ -4895,25 +4992,32 @@ def _prepare_frame_for_photometry(options, filtername, module, field, basepath,
     # per-frame catalog header (HNDOFFSA); MIRI never hands off
     handoff_unaccepted_sat = False
     if dqarr is not None and 'miri' not in inst_token:
-        _unacc_default = _unaccepted_sat_handoff_default(options)
+        _unacc_default = _unaccepted_sat_handoff_default(
+            options, phase=satstar_label)
+        _handoff_target = getattr(options, 'target', None)
         handoff_unaccepted_sat = (
             _handoff_env_flag('DAOPHOT_HANDOFF_UNACCEPTED_SAT', _unacc_default)
-            and _daophot_handoff_in_filter_scope(filtername))
+            and _daophot_handoff_in_filter_scope(filtername,
+                                                 target=_handoff_target))
         # DAOPHOT_HANDOFF_UNACCEPTED_SAT (default on for the targets in
-        # _DAOPHOT_HANDOFF_UNACCEPTED_SAT_TARGETS, off elsewhere; an export
-        # wins): also hand off EVERY SATURATED component without an accepted
-        # satstar, including the ones the pre-fit severity gate dropped
-        # before any rejected-table row was written (see
+        # _DAOPHOT_HANDOFF_UNACCEPTED_SAT_TARGETS, wd2 only in m7, off
+        # elsewhere; an export wins in every phase; wd2 also defaults its
+        # bandpass scope and peak area, see
+        # _DAOPHOT_HANDOFF_FILTERS_DEFAULT): also hand off EVERY SATURATED
+        # component without an accepted satstar, including the ones the
+        # pre-fit severity gate dropped before any rejected-table row was
+        # written (see
         # _unaccepted_sat_component_xy).  Components with no finite raw-SCI
         # pixel are left alone, and so are components below the hand-off's
         # own data floor (env DAOPHOT_HANDOFF_DATA_FLOOR, default 0; the
         # satstar finder's SATSTAR_DATA_FLOOR is not used).  Limited to the
-        # bandpasses in DAOPHOT_HANDOFF_FILTERS when that is set.
+        # bandpasses in DAOPHOT_HANDOFF_FILTERS when that is set, else to the
+        # target's default scope when it has one.
         handoff_xy, handoff_radius = _daophot_handoff_xy(
             dqarr, original_data, satstar_table, satstar_rejected_path,
             fwhm_pix,
             unaccepted_sat_default=_unacc_default,
-            label='manual', filtername=filtername)
+            label='manual', filtername=filtername, target=_handoff_target)
         if handoff_xy is not None:
             # Opt-in (env DAOPHOT_HANDOFF_RESTORE_ACCEPTED_EXCL_FWHM): restore
             # in components that also hold an accepted satstar, outside a
@@ -4921,7 +5025,8 @@ def _prepare_frame_for_photometry(options, filtername, module, field, basepath,
             handoff_restore = _handoff_restore_pixels(
                 dqarr, data, bad, handoff_xy, satstar_table, fwhm_pix,
                 accepted_excl_fwhm=(
-                    _daophot_handoff_restore_accepted_excl_fwhm(filtername)),
+                    _daophot_handoff_restore_accepted_excl_fwhm(
+                        filtername, target=_handoff_target)),
                 label='manual')
             n_restore = int(handoff_restore.sum())
             if n_restore:
@@ -5239,8 +5344,9 @@ def _save_manual_pass(ctx, result, modsky, options, iteration_label, detector):
                     else ctx.original_data - ctx.satstar_model_subtracted)
     _residual_for_bkg = _resbkg_base - modsky
     _attach_residual_background(result, _residual_for_bkg, ctx, options, label=iteration_label)
-    # provenance: gc-treasury hands unaccepted SATURATED components to daophot
-    # by default, so its trees can hold catalogs from both regimes
+    # provenance: gc-treasury (every phase) and wd2 (m7) hand unaccepted
+    # SATURATED components to daophot by default, so their trees can hold
+    # catalogs from both regimes
     result.meta['HNDOFFSA'] = (bool(getattr(ctx, 'handoff_unaccepted_sat', False)),
                                'unaccepted SATURATED comps handed to daophot')
     # provenance: which pass wrote this file and on which label-scoped inputs.
