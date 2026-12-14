@@ -650,9 +650,10 @@ def _unaccepted_sat_component_xy(dqarr, satstar_table, fwhm_pix, *,
 
     Validation scope (``DAOPHOT_HANDOFF_UNACCEPTED_SAT``, default floor 0).
     It is on by default only for ``_DAOPHOT_HANDOFF_UNACCEPTED_SAT_TARGETS``
-    (gc-treasury on every bandpass; wd2 on F150W, F162M, F250M, F277W and
-    F300M with peak area 50, ``_DAOPHOT_HANDOFF_FILTERS_DEFAULT``); elsewhere
-    it is an export.  gc-treasury F480M: o111
+    (gc-treasury on every bandpass and phase; wd2 in the m7 pass only, on
+    F150W, F162M, F250M, F277W and F300M with peak area 50,
+    ``_DAOPHOT_HANDOFF_DEFAULT_PHASES`` / ``_DAOPHOT_HANDOFF_FILTERS_DEFAULT``);
+    elsewhere it is an export.  gc-treasury F480M: o111
     nrcblong exp1-6 per frame and the 12-frame o111 m6 end-to-end run of
     #972.  Per-frame re-runs of the production m7 pass, fixC alone against
     the defaults (unmeasured SATURATED candidates; single-exposure transients
@@ -1173,7 +1174,9 @@ def _daophot_handoff_xy(dqarr, sci, satstar_table, rejected_path, fwhm_pix, *,
     ``_handoff_env_flag``; unset or blank gives ``unaccepted_sat_default``,
     which the frame preparation takes from
     ``_unaccepted_sat_handoff_default``: on for the targets in
-    ``_DAOPHOT_HANDOFF_UNACCEPTED_SAT_TARGETS``, off elsewhere), every SATURATED component without an accepted
+    ``_DAOPHOT_HANDOFF_UNACCEPTED_SAT_TARGETS``, in the phases of
+    ``_DAOPHOT_HANDOFF_DEFAULT_PHASES`` where a target has an entry, off
+    elsewhere), every SATURATED component without an accepted
     satstar that has a finite ``sci`` pixel reaching ``data_floor``
     (``_unaccepted_sat_component_xy``).  That component hand-off includes the
     severity drops, so the drop file is not read when it is on.
@@ -1182,7 +1185,8 @@ def _daophot_handoff_xy(dqarr, sci, satstar_table, rejected_path, fwhm_pix, *,
     on, so the floor variable is never parsed on the default path.  Env
     ``DAOPHOT_HANDOFF_PEAK_MIN_AREA`` (``_daophot_handoff_peak_min_area``,
     read only when the component hand-off is on; default from ``target``)
-    switches large components to a hand-off at their local maxima.  The component hand-off is
+    switches large components to a hand-off at their local maxima.  The
+    component hand-off is
     validated for gc-treasury F212N and F480M and the fields listed in
     ``_unaccepted_sat_component_xy``.  Env ``DAOPHOT_HANDOFF_FILTERS``
     (or, unset, the ``target`` default scope) limits it to the listed
@@ -3925,13 +3929,29 @@ _EXTENDED_EMISSION_TARGETS = ('w51', 'sickle', 'wd2', 'ngc6334')
 # _DAOPHOT_HANDOFF_FILTERS_DEFAULT / _DAOPHOT_HANDOFF_PEAK_MIN_AREA_DEFAULT.
 _DAOPHOT_HANDOFF_UNACCEPTED_SAT_TARGETS = ('gc-treasury', 'wd2')
 
+# Phases (satstar labels) in which a target's default is on; a target in
+# _DAOPHOT_HANDOFF_UNACCEPTED_SAT_TARGETS with no entry here gets it in every
+# phase.  wd2 is validated only for the m7 pass (and the inline m8 that reuses
+# the m7 satstar products) on m6 inputs built without the hand-off (#1125), so
+# its default is m7-only.  An export of DAOPHOT_HANDOFF_UNACCEPTED_SAT applies
+# in every phase.
+_DAOPHOT_HANDOFF_DEFAULT_PHASES = {'wd2': ('m7',)}
 
-def _unaccepted_sat_handoff_default(options):
+
+def _unaccepted_sat_handoff_default(options, phase=None):
     """Default of ``DAOPHOT_HANDOFF_UNACCEPTED_SAT`` for this run: on for
     the targets in ``_DAOPHOT_HANDOFF_UNACCEPTED_SAT_TARGETS``, off
-    elsewhere.  The variable, when set, overrides it either way."""
-    return (str(getattr(options, 'target', '')).lower()
-            in _DAOPHOT_HANDOFF_UNACCEPTED_SAT_TARGETS)
+    elsewhere.  A target with an entry in ``_DAOPHOT_HANDOFF_DEFAULT_PHASES``
+    gets it only in those phases (``phase``: the frame's satstar label, e.g.
+    ``'m7'``; None counts as outside them).  The variable, when set,
+    overrides it either way."""
+    key = str(getattr(options, 'target', '')).lower()
+    if key not in _DAOPHOT_HANDOFF_UNACCEPTED_SAT_TARGETS:
+        return False
+    phases = _DAOPHOT_HANDOFF_DEFAULT_PHASES.get(key)
+    if phases is None:
+        return True
+    return phase is not None and str(phase).lower() in phases
 
 
 # The vetted catalog the previous-phase keep of each phase reads:
@@ -4972,15 +4992,17 @@ def _prepare_frame_for_photometry(options, filtername, module, field, basepath,
     # per-frame catalog header (HNDOFFSA); MIRI never hands off
     handoff_unaccepted_sat = False
     if dqarr is not None and 'miri' not in inst_token:
-        _unacc_default = _unaccepted_sat_handoff_default(options)
+        _unacc_default = _unaccepted_sat_handoff_default(
+            options, phase=satstar_label)
         _handoff_target = getattr(options, 'target', None)
         handoff_unaccepted_sat = (
             _handoff_env_flag('DAOPHOT_HANDOFF_UNACCEPTED_SAT', _unacc_default)
             and _daophot_handoff_in_filter_scope(filtername,
                                                  target=_handoff_target))
         # DAOPHOT_HANDOFF_UNACCEPTED_SAT (default on for the targets in
-        # _DAOPHOT_HANDOFF_UNACCEPTED_SAT_TARGETS, off elsewhere; an export
-        # wins; wd2 also defaults its bandpass scope and peak area, see
+        # _DAOPHOT_HANDOFF_UNACCEPTED_SAT_TARGETS, wd2 only in m7, off
+        # elsewhere; an export wins in every phase; wd2 also defaults its
+        # bandpass scope and peak area, see
         # _DAOPHOT_HANDOFF_FILTERS_DEFAULT): also hand off EVERY SATURATED
         # component without an accepted satstar, including the ones the
         # pre-fit severity gate dropped before any rejected-table row was
@@ -5322,8 +5344,9 @@ def _save_manual_pass(ctx, result, modsky, options, iteration_label, detector):
                     else ctx.original_data - ctx.satstar_model_subtracted)
     _residual_for_bkg = _resbkg_base - modsky
     _attach_residual_background(result, _residual_for_bkg, ctx, options, label=iteration_label)
-    # provenance: gc-treasury hands unaccepted SATURATED components to daophot
-    # by default, so its trees can hold catalogs from both regimes
+    # provenance: gc-treasury (every phase) and wd2 (m7) hand unaccepted
+    # SATURATED components to daophot by default, so their trees can hold
+    # catalogs from both regimes
     result.meta['HNDOFFSA'] = (bool(getattr(ctx, 'handoff_unaccepted_sat', False)),
                                'unaccepted SATURATED comps handed to daophot')
     # provenance: which pass wrote this file and on which label-scoped inputs.

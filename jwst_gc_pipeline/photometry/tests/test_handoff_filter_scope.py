@@ -115,7 +115,7 @@ def test_prepare_component_handoff_follows_scope(tmp_path, monkeypatch,
 
 
 def _prepare_band(tmp_path, monkeypatch, filt, reject_reason,
-                  target='gc-treasury'):
+                  target='gc-treasury', phase='m7'):
     """``test_gate_reject_handoff._prepare`` on a frame of bandpass ``filt``."""
     from astropy.io import fits
     from jwst_gc_pipeline.photometry import crowdsource_catalogs_long as L
@@ -136,8 +136,8 @@ def _prepare_band(tmp_path, monkeypatch, filt, reject_reason,
     fn = str(d / 'jw10678132001_02101_00004_nrcalong_destreak_o132_crf.fits')
     _write_crf(fn)
     fits.PrimaryHDU(np.zeros(SHAPE)).writeto(
-        fn.replace('.fits', '_m7_satstar_model.fits'))
-    _write_rejected(fn.replace('.fits', '_m7_satstar_rejected.fits'),
+        fn.replace('.fits', f'_{phase}_satstar_model.fits'))
+    _write_rejected(fn.replace('.fits', f'_{phase}_satstar_rejected.fits'),
                     [(BIG[0], BIG[1], reject_reason)])
     monkeypatch.setattr(L, 'get_psf_model',
                         lambda *a, **k: (_gaussian_grid_psf_fwhm(2.574), None))
@@ -151,7 +151,7 @@ def _prepare_band(tmp_path, monkeypatch, filt, reject_reason,
         opts, filt, 'nrcalong', '132', str(tmp_path), fn,
         '10678', exposurenumber=4, visit_id=1, vgroup_id='02101',
         bg_boxsizes=None, use_webbpsf=True, pupil='clear', resbg_path=None,
-        satstar_label='m7')
+        satstar_label=phase)
 
 
 @pytest.mark.parametrize('filt, scope, handed', [
@@ -335,3 +335,64 @@ def test_prepare_passes_target_to_both_scoped_readers(tmp_path, monkeypatch):
                         target='wd2')
     assert ctx.handoff_xy is not None
     assert seen == {'xy': 'wd2', 'excl': 'wd2'}
+
+
+
+# --- wd2 default is m7-only (#1463 review) ----------------------------------
+
+def _comp_spy(monkeypatch):
+    seen = []
+    comp_orig = C._unaccepted_sat_component_xy
+
+    def comp_spy(*a, **k):
+        seen.append(k.get('peak_min_area'))
+        return comp_orig(*a, **k)
+
+    monkeypatch.setattr(C, '_unaccepted_sat_component_xy', comp_spy)
+    return seen
+
+
+@pytest.mark.parametrize('phase', ['m3', 'm4', 'm5', 'm6'])
+def test_prepare_wd2_default_off_before_m7(tmp_path, monkeypatch, phase):
+    """Nothing exported: a wd2 frame in m3..m6 runs without the component
+    hand-off, in a default-scope bandpass too."""
+    for k in ('DAOPHOT_HANDOFF_FILTERS', 'DAOPHOT_HANDOFF_UNACCEPTED_SAT',
+              'DAOPHOT_HANDOFF_PEAK_MIN_AREA'):
+        monkeypatch.delenv(k, raising=False)
+    seen = _comp_spy(monkeypatch)
+    ctx = _prepare_band(tmp_path, monkeypatch, 'F277W', 'fit_quality_gate',
+                        target='wd2', phase=phase)
+    assert ctx.handoff_unaccepted_sat is False
+    assert ctx.handoff_xy is None
+    assert seen == []
+
+
+@pytest.mark.parametrize('phase', ['m3', 'm4', 'm5', 'm6'])
+def test_prepare_wd2_export_reaches_m3_to_m6(tmp_path, monkeypatch, phase):
+    """DAOPHOT_HANDOFF_UNACCEPTED_SAT=1 exported: a wd2 frame in m3..m6 hands
+    off, with the wd2 default scope and peak area."""
+    for k in ('DAOPHOT_HANDOFF_FILTERS', 'DAOPHOT_HANDOFF_PEAK_MIN_AREA'):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv('DAOPHOT_HANDOFF_UNACCEPTED_SAT', '1')
+    seen = _comp_spy(monkeypatch)
+    ctx = _prepare_band(tmp_path, monkeypatch, 'F277W', 'fit_quality_gate',
+                        target='wd2', phase=phase)
+    assert ctx.handoff_unaccepted_sat is True
+    assert ctx.handoff_xy is not None
+    assert seen == [50]
+    # out of the default scope it stays off
+    ctx = _prepare_band(tmp_path / 'b', monkeypatch, 'F410M',
+                        'fit_quality_gate', target='wd2', phase=phase)
+    assert ctx.handoff_unaccepted_sat is False
+
+
+@pytest.mark.parametrize('phase', ['m3', 'm6'])
+def test_prepare_gc_treasury_default_in_every_phase(tmp_path, monkeypatch,
+                                                    phase):
+    """gc-treasury has no phase entry: its default stays on in m3..m6."""
+    for k in ('DAOPHOT_HANDOFF_FILTERS', 'DAOPHOT_HANDOFF_UNACCEPTED_SAT',
+              'DAOPHOT_HANDOFF_PEAK_MIN_AREA'):
+        monkeypatch.delenv(k, raising=False)
+    ctx = _prepare_band(tmp_path, monkeypatch, 'F480M', 'fit_quality_gate',
+                        phase=phase)
+    assert ctx.handoff_unaccepted_sat is True
