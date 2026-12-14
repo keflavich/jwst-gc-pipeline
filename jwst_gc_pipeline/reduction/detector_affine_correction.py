@@ -49,7 +49,8 @@ can: the band against itself, and external references.
    - Ruled out: the CRDS distortion and filteroffset references, DVA, the roll
      correction, the offsets table and the catalog stage.  The cause is not
      known.
-2. A rigid SIMILARITY of the whole F212N focal plane, seen only against Roman.
+2. A rigid SIMILARITY of the whole F212N focal plane, seen against Roman and in
+   production tile overlaps; NOT corrected (self-calibration only, for now).
    - The within-band solve is blind to one scale and one rotation of all eight
      detectors together: each exposure's shift absorbs them.  Roman 1054 v4
      (F213 positions, tied to Gaia DR3, observed 2026-09-29..10-12, 8 to 31
@@ -64,39 +65,64 @@ can: the band against itself, and external references.
      (+12 / +10 urad) and to a per-frame Roman fit (+11.5 +- 1.2).  Its scale
      is F212N's only: F480M's module separation agrees with Roman.  A per-frame
      comparison with 9257 suggests -6.5 +- 2.5 ppm of it is specific to 10678.
+   - Production tile overlaps give a module offset (-5.5, -1.2) mas, near
+     Roman's (-6.4, -0.9) and not the within-band (-3.9, -2.5)
+     (JWST-GC/data-qa#394 item 4).  Left uncorrected it leaves F212N's A - B
+     ~(-2.5, +1.6) mas off Roman, and F212N-minus-F480M module offsets of about
+     (+1.0, -1.4) (NRCA) and (-0.8, +1.1) mas (NRCB), within the 5 mas m7 gate.
+     ``solve_f212n_module_translation_10678.py --anchor selfcal+roman`` writes
+     the rows with ``S`` for when Roman becomes the reference.
 3. The module ROTATION of F480M is F480M's.  Measured as reference minus
    JWST, in urad: F480M NRCA / NRCB -34 / +22 vs Roman, -25 / +18 vs VIRAC2,
    -31 / +26 vs Gaia.  The LW-minus-SW rotation is about the same in 9257, so
    this term is probably static; it is applied to 10678 only, where it was
    measured.
-4. The within-module SCALE difference is F212N's, and it is not specific to
-   10678.
+4. The within-module SCALE difference is F212N's, it is mostly the PLACEMENT
+   of the four detectors, and it is corrected here for 10678 only.
    - Every SW filter of every epoch checked places its four detectors -15 to
      -55 ppm too far apart against Roman; F480M is about 0.
-   - This is a question for all programs, so it is NOT corrected here.  Left
-     alone it leaves <= 1.7 mas at the edge of an LW detector.
+   - Production tile overlaps (tiles tied by a shift only, so a module scale
+     is not absorbed) need 19 / 22 +- 2 ppm (A / B).  The within-band solve sees
+     the same error as fixed per-detector shifts pointing out from the module
+     centre, 23 / 41 ppm of the detector layout (a uniform scale is absorbed by
+     each exposure's shift; a misplaced detector is not), static to 0.02-0.18
+     mas tile-to-tile.  With those shifts removed the overlaps leave 5 / 2 +- 2
+     ppm.  Roman places the detector centres 27 / 31 ppm too far out and agrees
+     with the self-calibration shifts to 0.5-0.7 mas rms (JWST-GC/data-qa#394
+     item 4).
+   - The F212N rows below remove it with those shifts.  It is probably common
+     to all SW programs; other programs are untouched until measured.
 
 WHAT THE TABLE HOLDS
 --------------------
-- F212N (NRCA1-4, NRCB1-4): anchor ``SELFCAL+ROMAN_F213``.
-  - Each detector gets its module's within-band shift, +-(B - A)/2 (NRCA
-    ``+``), plus ``S`` applied about the SW focal-plane centre ``C0`` (the mean
-    of the eight detector centres): ``t = t_module + 1e-3 S (p - C0)`` and
-    ``M = S``.
-  - The common part of the two modules is the field tie, which the offsets
+- F212N (NRCA1-4, NRCB1-4): anchor ``SELFCAL`` (within-band self-calibration,
+  no external reference).
+  - Each detector gets ``t = -D``, its own within-band shift with the sign
+    flipped (``dva`` frame, gauge sum(D) = 0), and ``M = 0``.  The module means
+    are +-(B - A)/2 (item 1); the rest is the within-module placement (item 4,
+    up to 1.9 mas per detector).
+  - Not corrected: ``S`` (item 2) and any uniform scale or rotation of the
+    focal plane, which self-calibration cannot see.
+  - The common part of the eight detectors is the field tie, which the offsets
     table owns.  The two module shifts are equal and opposite, so the visit
     bulk in the offsets table (one row per visit and filter) moves only by the
     star-count imbalance between the modules times ~2.3 mas (<~0.5 mas), and
-    the m2 checkpoint re-measures it.
+    the m2 checkpoint re-measures it.  Its per-detector rows absorb part of
+    the within-module placement today (the ``full`` minus ``dva`` D, <= 0.6
+    mas); a regenerated frame carries those old rows on top of the new ones
+    until the m2 checkpoint re-measures them.
 - F480M (NRCALONG, NRCBLONG): only the ROTATION part of the
   F212N-minus-F480M affine, i.e. the antisymmetric part of its matrix,
   measured onto the CORRECTED F212N.  The solver measures onto uncorrected
-  F212N and adds the F212N rows' rotation: -49.2 + 9.7 = -39.4 urad (NRCA)
-  and +12.9 + 9.7 = +22.6 urad (NRCB), +-1.0 each.  A direct per-frame Roman
-  fit of F480M gives -35.7 +- 2.7 and +24.2 +- 2.5.  No shift and no scale.  Anchor: F212N.
+  F212N and adds the rotation the F212N rows give each module (a least-squares
+  affine over each detector's pixels): -49.2 + 3.0 = -46.1 urad (NRCA) and
+  +12.9 + 6.1 = +19.0 urad (NRCB), +-1.0 each.  A direct per-frame Roman fit of
+  F480M gives -35.7 +- 2.7 and +24.2 +- 2.5: F480M follows F212N, whose module
+  rotation self-calibration cannot see (Roman: +12 / +10 urad).  No shift and
+  no scale.  Anchor: F212N.
 
-With both applied, the F212N and F480M module separations both agree with
-Roman, so they agree with each other.
+With both applied, F212N and F480M agree with each other to the module offsets
+of item 2 (~1.4-1.7 mas), within the m7 cross-filter gate.
 
 The offsets table holds one translation per (visit, filter) for both modules,
 so it cannot remove a per-module shift, scale or rotation.
@@ -127,7 +153,7 @@ SIGN
 ----
 The stored values are the CORRECTION, ``anchor - band``, added to the band:
 F212N minus F480M on the F480M rows; on the F212N rows, minus the within-band
-error plus Roman's similarity (``anchor_filter`` names the anchor).  Applying
+self-calibration error D (``anchor_filter`` names the anchor).  Applying
 the negative doubles the error.
 
 KEYING

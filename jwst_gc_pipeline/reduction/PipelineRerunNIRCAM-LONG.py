@@ -1613,7 +1613,8 @@ def fix_alignment(fn, proposal_id=None, module=None, field=None, basepath=None, 
     # of the detector centre plus a 2x2 scale/rotation/shear about it.  ON BY
     # DEFAULT for the rows of data/detector_affine_corrections.ecsv (today,
     # 10678 only: the F480M module rotation onto F212N, and the F212N
-    # per-module shift onto Roman -- the m7 cross-filter gate failures), a
+    # per-detector shifts from F212N's within-band self-calibration -- the
+    # m7 cross-filter gate failures and the SW detector placement), a
     # no-op for every other frame; DETECTOR_AFFINE_CORRECTION=0 disables it.
     # Edits only the detector->v2v3 stage, before the reference shift; a
     # frame that already carries RAOFFSET without the marker is left alone

@@ -30,14 +30,25 @@ the correction is -D.  The module term is mean(D_B) - mean(D_A).  The per-tile
 solve gives the same quantity tile by tile (tiles whose only cross-module link is
 a pair of inner detectors are kept; tiles with no cross-module pair are not).
 
-BLIND SPOT, by construction: any rigid similarity of the whole focal plane (one
-scale, one rotation) moves every star of a pair by the same amount up to the
-dither, which the per-exposure E absorbs.  So D is defined up to that similarity,
-and ``solve_f212n_module_translation_10678.py`` fixes it from Roman.
+WHAT D SEES AND WHAT IT DOES NOT.  A rigid similarity of the whole focal plane
+(one scale, one rotation, acting inside every detector too) moves both stars of a
+pair by the same amount up to the dither, which the per-exposure E absorbs: D
+cannot see it.  A detector displaced as a whole in V2V3 it does see.  So a pattern
+of D that grows outward from the module centre measures the detectors' placement
+minus their own scale (JWST-GC/data-qa#394 item 4: 23 / 41 ppm for module A / B in
+the ``dva`` frame; production tile overlaps, which see the whole scale, leave
+5 / 2 +- 2 ppm once these shifts are removed).
 
 The ``dva`` variant is the frame the detector-affine table acts in (the table edits
-``detector -> v2v3``; DVA is applied after it), so its module term is what the
-table's F212N translation removes.
+``detector -> v2v3``; DVA is applied after it), so its D is what the table's F212N
+rows remove (``solve_f212n_module_translation_10678.py --anchor selfcal`` writes
+-D).  Its frames come from ``_cal`` plus a header translation, which the
+detector-affine hook never touches (it edits the ``_destreak`` frames), so it is
+always the uncorrected frame.  The ``full`` variant adds the offsets-table rows,
+which the m2 checkpoint re-measures after any change of ``detector -> v2v3``.
+
+``solve`` also writes, per detector, the tile-to-tile spread of its within-module
+shift D' = D - mean(D of its module) (``per_tile_within_module``).
 
 Usage:
     python scripts/analysis/solve_within_band_selfcal_10678.py pairs --band F212N \\
@@ -268,6 +279,30 @@ def module_diff(cov, idd, x, tile=None):
     return float(v @ x), float(np.sqrt(v @ cov @ v))
 
 
+def within_module_summary(per_det):
+    """Tile-to-tile spread of each detector's within-module shift D' = D - mean(D of its
+    module), from the per-tile solve (``per_det``: one ``D`` dict per axis, keyed
+    ``(tile, det)``).  D' needs only the module's own four detectors, so tiles without
+    a cross-module pair count too.  Per detector and axis: [median, 1.4826 MAD, n]."""
+    out = {}
+    for ax, D in zip(('V2', 'V3'), per_det):
+        vals = collections.defaultdict(list)
+        for tile in sorted({k[0] for k in D}):
+            for m in 'ab':
+                dets = [f'nrc{m}{i}' for i in range(1, 5)]
+                if not all((tile, d) in D for d in dets):
+                    continue
+                mu = np.mean([D[(tile, d)][0] for d in dets])
+                for d in dets:
+                    vals[d].append(D[(tile, d)][0] - mu)
+        for d, v in vals.items():
+            v = np.asarray(v)
+            med = float(np.median(v))
+            out.setdefault(d.upper(), {})[ax] = [med, float(1.4826 * np.median(np.abs(v - med))),
+                                                 int(len(v))]
+    return out
+
+
 def run_solve(outdir, band):
     pairs = load_pairs(outdir, band)
     if not pairs:
@@ -287,10 +322,12 @@ def run_solve(outdir, band):
             for k, v in D.items():
                 rec['detectors'].setdefault(k[1].upper(), {})[f'V{axis}'] = v
         rec['module_B_minus_A'] = dict(V2=md[0], V3=md[1])
-        per = []
+        per, per_det = [], []
         for axis in ('2', '3'):
             D, st, cov, idd, x = solve(pairs, var, axis, per_tile=True)
             per.append({t: module_diff(cov, idd, x, tile=t) for t in sorted({k[0] for k in idd})})
+            per_det.append(D)
+        rec['per_tile_within_module'] = within_module_summary(per_det)
         tl = [t for t in per[0] if per[0][t] and per[1][t] and t in cross]
         rec['per_tile_B_minus_A'] = {t: dict(V2=per[0][t], V3=per[1][t]) for t in tl}
         if tl:

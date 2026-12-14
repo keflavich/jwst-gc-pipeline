@@ -20,32 +20,35 @@
 # - comments: [Static detector->v2v3 corrections (detector_affine_correction.py)., 'v_corr = p + (I + M*1e-6)(v - p) + t*1e-3 arcsec,
 #       p = V2V3 of the full-frame detector centre.', 't_v2/t_v3 [mas], m22..m33 [ppm, rows V2, V3]: CORRECTION = anchor_filter minus
 #       filter, added to the frame.', 't_err/m_err: largest standard error of the tile mean.  n_tiles: tiles averaged.', 'Notes of each
-#       solve are prefixed [program FILTER]; each solver replaces only its own rows.', '[10678 F212N] within-band module term + rigid
-#       focal-plane similarity S from Roman 1054 v4 (F213 positions, F213 >= 15); t = t_module + 1e-3 S (p - C0), M = S; CORRECTION, added
-#       to F212N.', '[10678 F212N] within-band (dva frame) mean(D_B) - mean(D_A) = (-3.920 +- 0.021, -2.482 +- 0.026) mas; per-tile {''n'':
-#       67, ''V2_median'': -3.909, ''V2_sd'': 0.083, ''V3_median'': -2.428, ''V3_sd'': 0.201}.', '[10678 F212N] Roman - JWST before correction,
-#       67 tiles: A-B module-centre translation (-5.62 +- 0.23, -0.76 +- 0.30) mas; module similarity A scale -19.9 rot +11.9, B scale
-#       -26.7 rot +10.3 (ppm, urad).', '[10678 F212N] S from the A-B closure after the within-band rows: scale -9.83 +- 1.30 ppm, rotation
-#       +9.72 +- 1.74 urad (tile scatter 10.6 ppm, 14.2 urad), about C0 = (-1.183, -492.694) arcsec V2V3.', '[10678 F212N] not corrected:
-#       the common (A+B)/2 translation (field tie, offsets table) and the static within-module placement of the four detectors (same in
-#       9257).', '[10678 F212N] solved 2026-12-13 by scripts/analysis/solve_f212n_module_translation_10678.py from the resbgsub_m7 vetted
-#       catalogs (same-star pairs after a verified swept tie) and scripts/analysis/solve_within_band_selfcal_10678.py.', '[10678 F480M]
-#       module rotation of F480M onto the corrected F212N (m7 cross-filter gate); no shift, no scale.', '[10678 F480M] solved 2026-12-13
-#       by scripts/analysis/solve_detector_affine_10678.py from the resbgsub_m7 vetted catalogs; same-star pairs after a verified swept
-#       tie.', '[10678 F480M] nrca: rotation -39.44 +- 1.05 urad applied = measured onto uncorrected F212N -49.16 (tile scatter 8.7) +
-#       F212N row rotation +9.72 (4 rows); NOT applied (F212N''s error): shift [2.97, -0.13] mas, full matrix [[18.4, 61.2], [-37.1, 12.1]]
-#       ppm', '[10678 F480M] nrcb: rotation +22.60 +- 1.04 urad applied = measured onto uncorrected F212N +12.88 (tile scatter 8.6) +
-#       F212N row rotation +9.72 (4 rows); NOT applied (F212N''s error): shift [-2.8, -0.18] mas, full matrix [[19.1, -12.7], [13.1, 35.7]]
-#       ppm']
+#       solve are prefixed [program FILTER]; each solver replaces only its own rows.', '[10678 F212N] within-band self-calibration shifts
+#       (dva frame, solve_within_band_selfcal_10678.py, 14958 frame pairs over 68 tiles, solved 2026-12-14): t = -D per detector, M =
+#       0; CORRECTION, added to F212N.  No external reference.', '[10678 F212N] module term mean(D_B) - mean(D_A) = (-3.920 +- 0.021,
+#       -2.482 +- 0.026) mas; tile-to-tile sd (0.08, 0.20) over 67 tiles.', '[10678 F212N] within-module part D - mean(D of the module),
+#       per-tile median (V2, V3, larger tile-to-tile sd) mas: {''NRCA1'': (-0.19, -0.44, 0.11), ''NRCA2'': (1.5, 1.2, 0.14), ''NRCA3'':
+#       (-1.11, -1.37, 0.1), ''NRCA4'': (-0.2, 0.63, 0.07), ''NRCB1'': (-0.78, 1.86, 0.13), ''NRCB2'': (-1.55, -1.3, 0.18), ''NRCB3'':
+#       (1.36, 1.3, 0.14), ''NRCB4'': (0.97, -1.87, 0.12)}.  As a pattern about each module centre on the nominal (+-34, +-34)" layout
+#       the correction is -23.2 / -40.5 ppm and +4.0 / +8.1 urad (A / B).', '[10678 F212N] not corrected: the common translation of the
+#       eight detectors (field tie, offsets table); a uniform scale or rotation of the whole focal plane (self-calibration cannot see
+#       one; production tile overlaps leave 5 / 2 +- 2 ppm, JWST-GC/data-qa#394 item 4); the ~1.5 mas by which the module term falls short
+#       of the A-B that Roman 1054 and the tile overlaps measure.  Systematic floor: the extractor moves the module term by ~1 mas in
+#       V2; Roman per-detector shifts agree with self-calibration to 0.5-0.7 mas rms.', '[10678 F212N] distortion references from R_DISTOR
+#       of 3232 F212N _cal frames.  Solved 2026-12-14 by scripts/analysis/solve_f212n_module_translation_10678.py --anchor selfcal.',
+#     '[10678 F480M] module rotation of F480M onto the corrected F212N (m7 cross-filter gate); no shift, no scale.', '[10678 F480M] solved
+#       2026-12-14 by scripts/analysis/solve_detector_affine_10678.py from the resbgsub_m7 vetted catalogs; same-star pairs after a verified
+#       swept tie.', '[10678 F480M] nrca: rotation -46.13 +- 1.05 urad applied = measured onto uncorrected F212N -49.16 (tile scatter
+#       8.7) + F212N module rotation of its rows +3.03 (4 rows); NOT applied (F212N''s error): shift [2.97, -0.13] mas, full matrix [[18.4,
+#       61.2], [-37.1, 12.1]] ppm', '[10678 F480M] nrcb: rotation +18.95 +- 1.04 urad applied = measured onto uncorrected F212N +12.88
+#       (tile scatter 8.6) + F212N module rotation of its rows +6.07 (4 rows); NOT applied (F212N''s error): shift [-2.8, -0.18] mas,
+#       full matrix [[19.1, -12.7], [13.1, 35.7]] ppm']
 # schema: astropy-2.0
 program detector filter pupil distortion_ref anchor_filter t_v2_mas t_v3_mas m22_ppm m23_ppm m32_ppm m33_ppm t_err_mas m_err_ppm n_tiles
-10678 NRCA1 F212N CLEAR jwst_nircam_distortion_0228.asdf SELFCAL+ROMAN_F213 -2.819 0.285 -9.83 -9.72 9.72 -9.83 0.275 1.74 67
-10678 NRCA2 F212N CLEAR jwst_nircam_distortion_0234.asdf SELFCAL+ROMAN_F213 -3.469 -0.389 -9.83 -9.72 9.72 -9.83 0.272 1.74 67
-10678 NRCA3 F212N CLEAR jwst_nircam_distortion_0182.asdf SELFCAL+ROMAN_F213 -2.14 -0.378 -9.83 -9.72 9.72 -9.83 0.139 1.74 67
-10678 NRCA4 F212N CLEAR jwst_nircam_distortion_0283.asdf SELFCAL+ROMAN_F213 -2.805 -1.043 -9.83 -9.72 9.72 -9.83 0.137 1.74 67
-10678 NRCB1 F212N CLEAR jwst_nircam_distortion_0305.asdf SELFCAL+ROMAN_F213 2.812 -0.282 -9.83 -9.72 9.72 -9.83 0.274 1.74 67
-10678 NRCB2 F212N CLEAR jwst_nircam_distortion_0257.asdf SELFCAL+ROMAN_F213 3.473 0.382 -9.83 -9.72 9.72 -9.83 0.273 1.74 67
-10678 NRCB3 F212N CLEAR jwst_nircam_distortion_0307.asdf SELFCAL+ROMAN_F213 2.145 0.378 -9.83 -9.72 9.72 -9.83 0.14 1.74 67
-10678 NRCB4 F212N CLEAR jwst_nircam_distortion_0209.asdf SELFCAL+ROMAN_F213 2.803 1.048 -9.83 -9.72 9.72 -9.83 0.137 1.74 67
-10678 NRCALONG F480M CLEAR jwst_nircam_distortion_0269.asdf F212N 0.0 0.0 0.0 39.44 -39.44 0.0 0.0 1.05 68
-10678 NRCBLONG F480M CLEAR jwst_nircam_distortion_0314.asdf F212N 0.0 0.0 0.0 -22.6 22.6 0.0 0.0 1.04 68
+10678 NRCA1 F212N CLEAR jwst_nircam_distortion_0228.asdf SELFCAL -1.777 -0.794 0.0 0.0 0.0 0.0 0.02 0.0 68
+10678 NRCA2 F212N CLEAR jwst_nircam_distortion_0234.asdf SELFCAL -3.46 -2.447 0.0 0.0 0.0 0.0 0.024 0.0 68
+10678 NRCA3 F212N CLEAR jwst_nircam_distortion_0182.asdf SELFCAL -0.844 0.146 0.0 0.0 0.0 0.0 0.019 0.0 68
+10678 NRCA4 F212N CLEAR jwst_nircam_distortion_0283.asdf SELFCAL -1.76 -1.87 0.0 0.0 0.0 0.0 0.016 0.0 68
+10678 NRCB1 F212N CLEAR jwst_nircam_distortion_0305.asdf SELFCAL 2.744 -0.603 0.0 0.0 0.0 0.0 0.024 0.0 68
+10678 NRCB2 F212N CLEAR jwst_nircam_distortion_0257.asdf SELFCAL 3.507 2.555 0.0 0.0 0.0 0.0 0.03 0.0 68
+10678 NRCB3 F212N CLEAR jwst_nircam_distortion_0307.asdf SELFCAL 0.603 -0.088 0.0 0.0 0.0 0.0 0.025 0.0 68
+10678 NRCB4 F212N CLEAR jwst_nircam_distortion_0209.asdf SELFCAL 0.986 3.101 0.0 0.0 0.0 0.0 0.023 0.0 68
+10678 NRCALONG F480M CLEAR jwst_nircam_distortion_0269.asdf F212N 0.0 0.0 0.0 46.13 -46.13 0.0 0.0 1.05 68
+10678 NRCBLONG F480M CLEAR jwst_nircam_distortion_0314.asdf F212N 0.0 0.0 0.0 -18.95 18.95 0.0 0.0 1.04 68

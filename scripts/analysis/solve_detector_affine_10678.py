@@ -26,13 +26,18 @@ affine is kept in the table notes.  The stored values are the CORRECTION to
 add to F480M (F212N minus F480M).
 
 The anchor is the CORRECTED F212N.  Its rows (``solve_f212n_module_translation_
-10678.py``) carry a rigid focal-plane rotation as well as translations, and a
-rotation of the anchor does change the fitted matrix.  So when the F212N
-catalogs are uncorrected (no ``DAFFCORR``), the rotation of the F212N rows of
-the same module (the antisymmetric part of their matrix, read from
-``--anchor-table``) is added to the measured one; when they are all corrected
-it is already in the measurement and nothing is added; a mix is refused.  The
-F212N scale and translations are F212N's own error and are not added.
+10678.py``, read from ``--anchor-table``) move each of the four SW detectors of
+a module on its own, and a pattern of detector shifts that turns about the
+module centre rotates the anchor as F480M's same-star fit sees it.  So when the
+F212N catalogs are uncorrected (no ``DAFFCORR``), that rotation is added to the
+measured one: the antisymmetric part of the least-squares affine fitted to the
+F212N rows' correction over a uniform grid of each detector's pixels (each row's
+own shift and matrix about its own detector centre; :func:`anchor_rotation`,
+detector geometry from one F212N ``_cal`` GWCS per detector).  For rows that are
+one rigid similarity of the module this is exactly its rotation.  When the F212N
+catalogs are all corrected it is already in the measurement and nothing is
+added; a mix is refused.  The F212N scale and module translations are F212N's
+own error and are not added.
 
 The table must be solved on UNCORRECTED F480M.  Once tiles are regenerated
 with the table applied, their catalogs and frames measure only the residual,
@@ -138,21 +143,64 @@ def measure(args):
                 rms=per[0]['rms'], xc=per[0]['xc'], pivot=per[0]['pivot'])
 
 
-def anchor_rotation(table_path, mod):
-    """Rotation (urad) of this program's F212N rows on module ``mod``: the mean
-    antisymmetric part of their matrices; 0 if there are none."""
+def sw_detector_grids(root, rows, n=16):
+    """``{detector: (v, p)}`` for the F212N rows ``rows``: ``v`` the V2V3 (arcsec) of an
+    ``n`` x ``n`` grid over the full-frame pixels and ``p`` the V2V3 of the full-frame
+    centre, through ``detector -> v2v3`` of one ``_cal`` frame with the row's
+    distortion reference."""
+    from astropy.io import fits
+    from stdatamodels.jwst import datamodels
+    from jwst_gc_pipeline.reduction.distortion_rotation_correction import (
+        _pivot_pixel, _ref_basename)
+    out = {}
+    xx, yy = np.meshgrid(np.linspace(0, 2047, n), np.linspace(0, 2047, n))
+    for r in rows:
+        det = str(r['detector']).upper()
+        want = _ref_basename(r['distortion_ref'])
+        cal = next((c for c in sorted(glob.glob(
+            f'{root}/{ANCHOR}/pipeline/jw{PROGRAM}*_{det.lower()}_cal.fits'))
+            if _ref_basename(fits.getheader(c, 0).get('R_DISTOR')) == want), None)
+        if cal is None:
+            raise SystemExit(f'no {PROGRAM} {ANCHOR} {det} _cal frame with R_DISTOR {want} '
+                             f'under {root}; needed for the anchor rows\' geometry')
+        with datamodels.open(cal) as dm:
+            t = dm.meta.wcs.get_transform('detector', 'v2v3')
+            v2, v3 = t(xx.ravel(), yy.ravel())
+            p = t(*_pivot_pixel(dm.meta.subarray.xstart, dm.meta.subarray.ystart))
+        out[det] = (np.c_[v2, v3], np.asarray(p, float))
+    return out
+
+
+def anchor_rotation(table_path, mod, grids=None, root=FIELD_ROOT):
+    """Rotation (urad) that this program's F212N rows on module ``mod`` give the module
+    as a whole: the antisymmetric part of the least-squares affine fitted to their
+    correction, each row's ``t`` and ``M`` about its own detector centre, over a
+    uniform grid of every detector's pixels (``grids``, :func:`sw_detector_grids`).
+    Returns ``(rotation, n_rows)``; ``(0, 0)`` if there are no rows."""
     from jwst_gc_pipeline.reduction.detector_affine_correction import load_affine_table
     t = load_affine_table(table_path)
     sel = [r for r in t if str(r['program']) == PROGRAM and r['filter'] == ANCHOR
            and str(r['detector']).upper().startswith(mod.upper())]
     if not sel:
         return 0.0, 0
-    return float(np.mean([(r['m32_ppm'] - r['m23_ppm']) / 2 for r in sel])), len(sel)
+    if grids is None:
+        grids = sw_detector_grids(root, sel)
+    vs, ds = [], []
+    for r in sel:
+        v, p = grids[str(r['detector']).upper()]
+        M = 1e-6 * np.array([[r['m22_ppm'], r['m23_ppm']], [r['m32_ppm'], r['m33_ppm']]], float)
+        vs.append(v)
+        ds.append((v - p) @ M.T + 1e-3 * np.array([r['t_v2_mas'], r['t_v3_mas']], float))
+    v, d = np.vstack(vs), np.vstack(ds)
+    coef = np.linalg.lstsq(np.c_[np.ones(len(v)), v - v.mean(0)], d, rcond=None)[0]
+    G = coef[1:].T                                  # rows (dV2, dV3), columns (V2, V3)
+    return float(1e6 * (G[1, 0] - G[0, 1]) / 2), len(sel)
 
 
-def aggregate(lines, anchor_table=None):
+def aggregate(lines, anchor_table=None, grids=None, root=FIELD_ROOT):
     """One table row per LW detector from the per-tile lines.  ``anchor_table``: the
-    table holding the F212N rows whose rotation is added (see the module notes)."""
+    table holding the F212N rows whose rotation is added (see the module notes);
+    ``grids``/``root``: their detector geometry (:func:`anchor_rotation`)."""
     from astropy.table import Table
     from jwst_gc_pipeline.reduction.detector_affine_correction import (
         MARKER, TABLE, TABLE_COLUMNS)
@@ -184,7 +232,8 @@ def aggregate(lines, anchor_table=None):
         w = (Mx[:, 1, 0] - Mx[:, 0, 1]) / 2
         w_meas, w_err = float(w.mean()), float(w.std(ddof=1) / np.sqrt(n))
         w_anchor, n_anchor = ((0.0, 0) if anchor_corrected
-                              else anchor_rotation(anchor_table or TABLE, mod))
+                              else anchor_rotation(anchor_table or TABLE, mod, grids=grids,
+                                                   root=root))
         w_mean = w_meas + w_anchor
         t, m = T.mean(0), Mx.mean(0)
         rows.append((PROGRAM, f'{mod.upper()}LONG', BAND, 'CLEAR', refs.pop(), ANCHOR,
@@ -192,7 +241,7 @@ def aggregate(lines, anchor_table=None):
                      0.0, round(w_err, 2), n))
         notes.append(f'{pre} {mod}: rotation {w_mean:+.2f} +- {w_err:.2f} urad applied = measured '
                      f'onto {"corrected" if anchor_corrected else "uncorrected"} {ANCHOR} '
-                     f'{w_meas:+.2f} (tile scatter {w.std(ddof=1):.1f}) + {ANCHOR} row rotation '
+                     f'{w_meas:+.2f} (tile scatter {w.std(ddof=1):.1f}) + {ANCHOR} module rotation of its rows '
                      f'{w_anchor:+.2f} ({n_anchor} rows); NOT applied (F212N\'s error): shift '
                      f'{t.round(2).tolist()} mas, full matrix {m.round(1).tolist()} ppm')
     tbl = Table(rows=rows, names=TABLE_COLUMNS)
@@ -236,7 +285,7 @@ def main(argv=None):
     for r in lines:
         if 'error' in r:
             print(f"o{r['obs']} {r['mod']}: {r['error']}")
-    tbl = aggregate(lines, a.anchor_table or a.write)
+    tbl = aggregate(lines, a.anchor_table or a.write, root=a.root)
     print('\n'.join(tbl.meta['comments']))
     tbl.pprint(max_width=200)
     if a.write:
