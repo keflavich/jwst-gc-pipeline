@@ -69,7 +69,10 @@ can: the band against itself, and external references.
      Roman's (-6.4, -0.9) and not the within-band (-3.9, -2.5)
      (JWST-GC/data-qa#394 item 4).  Left uncorrected it leaves F212N's A - B
      ~(-2.5, +1.6) mas off Roman, and F212N-minus-F480M module offsets of about
-     (+1.0, -1.4) (NRCA) and (-0.8, +1.1) mas (NRCB), within the 5 mas m7 gate.
+     (+1.0, -1.4) (NRCA) and (-0.8, +1.1) mas (NRCB) averaged over the tiles.
+     Each m7 record adds its own F212N-F480M tie (about +-1 mas): a probe on
+     the existing catalogs passes four of the five failing records and leaves
+     o112 nrca at 5.12 mas against the 5 mas tolerance.
      ``solve_f212n_module_translation_10678.py --anchor selfcal+roman`` writes
      the rows with ``S`` for when Roman becomes the reference.
 3. The module ROTATION of F480M is F480M's.  Measured as reference minus
@@ -104,10 +107,11 @@ WHAT THE TABLE HOLDS
   - Not corrected: ``S`` (item 2) and any uniform scale or rotation of the
     focal plane, which self-calibration cannot see.
   - The common part of the eight detectors is the field tie, which the offsets
-    table owns.  The two module shifts are equal and opposite, so the visit
-    bulk in the offsets table (one row per visit and filter) moves only by the
-    star-count imbalance between the modules times ~2.3 mas (<~0.5 mas), and
-    the m2 checkpoint re-measures it.  Its per-detector rows absorb part of
+    table owns.  The eight shifts sum to zero and the two module means are
+    equal and opposite, so the visit bulk in the offsets table (one row per
+    visit and filter) moves only by the star-weighted mean of the shifts
+    (median 0.12 mas over the tiles, 0.61 mas at most, o040), and the m2
+    checkpoint re-measures it.  Its per-detector rows absorb part of
     the within-module placement today (the ``full`` minus ``dva`` D, <= 0.6
     mas); a regenerated frame carries those old rows on top of the new ones
     until the m2 checkpoint re-measures them.
@@ -121,8 +125,8 @@ WHAT THE TABLE HOLDS
   rotation self-calibration cannot see (Roman: +12 / +10 urad).  No shift and
   no scale.  Anchor: F212N.
 
-With both applied, F212N and F480M agree with each other to the module offsets
-of item 2 (~1.4-1.7 mas), within the m7 cross-filter gate.
+With both applied, the F212N-F480M module offsets of item 2 average ~1.4-1.7
+mas over the tiles; per m7 record see item 2 (o112 nrca predicted 5.12 mas).
 
 The offsets table holds one translation per (visit, filter) for both modules,
 so it cannot remove a per-module shift, scale or rotation.

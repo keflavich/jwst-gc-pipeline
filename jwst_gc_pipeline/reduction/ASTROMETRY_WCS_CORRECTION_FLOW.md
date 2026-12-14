@@ -768,8 +768,12 @@ references.
     F212N's module rotation (Roman: +12 / +10 µrad).
   - There is no shift and no scale.
 
-With both applied, F212N and F480M agree with each other to within the module
-offsets of item 2 (~1.4–1.7 mas), inside the m7 cross-filter gate.
+With both applied, the F212N−F480M module offsets of item 2 average
+~1.4–1.7 mas over the 68 tiles. Each m7 record also carries its own
+F212N−F480M tie, which spreads records by about ±1 mas around that mean. A
+probe on the existing catalogs (PR #1452 review at fc8c7b77) passes four of
+the five failing records and leaves o112 nrca at 5.12 mas against the 5 mas
+tolerance.
 
 **Why a new correction.** None of the existing tools can remove a per-module
 term:
@@ -777,22 +781,24 @@ term:
 - `distortion_rotation`/`distortion_scale` act about a detector centre they
   cannot move.
 - `filter_frame_correction` removes the module mean. For a LW module that is
-  everything there is, and for SW it is exactly the term here.
+  everything there is. For SW it is the module mean of the rows here, not the
+  per-detector pattern within a module.
 
 The new correction works at module level:
 - For LW the detector IS the module, so an affine about the detector centre
   plus a shift of that centre is exactly a module-level affine.
-- For SW, one translation on all four detectors of a module is a module
-  translation.
+- For SW, each detector gets its own translation. The module mean of the
+  four is the module translation; the remainder moves the detectors within
+  the module.
 
 **Not a per-module tie.** The module-lock policy above still holds: the
 offsets table keeps one row per (visit, filter). This is a static
 instrument-frame term, measured once on all tiles, keyed on the distortion
 reference, and applied before the tie. It is the same class as
-`filter_frame_correction`. The F212N module shifts are equal and opposite.
-The visit bulk the table holds therefore moves only by the star-count
-imbalance between the modules times ~2.3 mas (≲0.5 mas), and the m2
-checkpoint re-measures it.
+`filter_frame_correction`. The eight F212N shifts sum to zero, and the two
+module means are equal and opposite. The visit bulk the table holds therefore
+moves only by the star-weighted mean of the shifts: median 0.12 mas over the
+68 tiles, 0.61 mas at most (o040). The m2 checkpoint re-measures it.
 
 **The correction.** `v' = p + (I + M·1e-6)(v − p) + t·1e-3` arcsec, applied to
 the `detector → v2v3` stage only, where `p` is the V2/V3 of pixel
@@ -823,14 +829,16 @@ the `detector → v2v3` stage only, where `p` is the V2/V3 of pixel
 
 Solvers (each replaces only its own rows via `merge_table_rows`), in order:
 1. `scripts/analysis/solve_within_band_selfcal_10678.py pairs`, then `solve
-   --json`: the within-band module term.
+   --json`: the within-band per-detector shifts.
 2. F212N: `scripts/analysis/solve_f212n_module_translation_10678.py
    --within-band <json>`.
 3. F480M: `scripts/analysis/solve_detector_affine_10678.py`. It reads the
    F212N rows' rotation from the table (`--anchor-table`), so it runs after
    step 2.
 
-Steps 2 and 3 run with `--jsonl`, then `--from-jsonl … --write`.
+Step 2 needs only `--within-band` (the default `--anchor selfcal`; the
+Roman mode `--anchor selfcal+roman` also takes `--jsonl`). Step 3 runs with
+`--jsonl`, then `--from-jsonl … --write`.
 
 ---
 

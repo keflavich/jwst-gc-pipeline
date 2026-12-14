@@ -8,6 +8,7 @@ import ast
 import importlib.util
 import json
 import pathlib
+import types
 
 import numpy as np
 import pytest
@@ -910,3 +911,141 @@ def test_within_band_within_module_summary():
     assert out['NRCA1']['V2'] == pytest.approx([-1.5, 0.0, 3])
     assert out['NRCA4']['V3'] == pytest.approx([3.0, 0.0, 3])
     assert out['NRCB2']['V2'] == pytest.approx([-0.5, 0.0, 2])
+
+
+def _wb_solver():
+    path = _REPO / 'scripts' / 'analysis' / 'solve_within_band_selfcal_10678.py'
+    spec = importlib.util.spec_from_file_location('solve_within_band_selfcal_10678', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_within_band_run_solve_writes_the_within_module_summary(tmp_path):
+    """Noise-free pairs over three tiles whose module term differs per tile: run_solve
+    stores, for every variant, D' = D - module mean of each detector, unchanged by the
+    per-tile module term."""
+    wb = _wb_solver()
+    D0 = {d.lower(): v for d, v in _selfcal_D().items()}
+    dets = sorted(D0)
+    exps = (('1', '1'), ('1', '2'), ('2', '1'))
+    with open(tmp_path / 'selfcal_o001_F212N.jsonl', 'w') as fh:
+        for k, tile in enumerate(('001', '002', '003')):
+            D = {d: D0[d] + (0.4 * k if d[3] == 'a' else -0.4 * k) for d in dets}
+            E = {e: np.array([0.3 * j, -0.2 * j]) for j, e in enumerate(exps)}
+            for i, e1 in enumerate(exps):
+                for e2 in exps[i + 1:]:
+                    for d1 in dets:
+                        for d2 in dets:
+                            dv = (E[e2] + D[d2]) - (E[e1] + D[d1])
+                            val = dict(dv2=float(dv[0]), dv3=float(dv[1]), ev2=0.05, ev3=0.05)
+                            fh.write(json.dumps(dict(
+                                kind='pair', obs=tile, obs2=tile, band='F212N', d1=d1, d2=d2,
+                                v1=e1[0], e1=e1[1], v2=e2[0], e2=e2[1],
+                                **{var: val for var in wb.VARIANTS})) + '\n')
+    out = wb.run_solve(str(tmp_path), 'F212N')
+    for var in wb.VARIANTS:
+        summ = out['variants'][var]['per_tile_within_module']
+        for m in 'ab':
+            mu = np.mean([D0[f'nrc{m}{i}'] for i in range(1, 5)], 0)
+            for i in range(1, 5):
+                d = f'nrc{m}{i}'
+                for ax, j in (('V2', 0), ('V3', 1)):
+                    med, sd, n = summ[d.upper()][ax]
+                    assert med == pytest.approx(D0[d][j] - mu[j], abs=1e-6)
+                    assert sd == pytest.approx(0, abs=1e-6) and n == 3
+
+
+def test_sw_selfcal_distortion_refs_refuse_a_detector_without_r_distor(tmp_path):
+    s = _sw_solver()
+    pipe = tmp_path / s.BAND / 'pipeline'
+    pipe.mkdir(parents=True)
+    for obs in ('001', '002'):
+        for det, ref in _refs().items():
+            h = fits.PrimaryHDU()
+            if det != 'NRCB4':
+                h.header['R_DISTOR'] = 'crds://' + ref
+            fits.HDUList([h, fits.ImageHDU(name='SCI')]).writeto(
+                pipe / f'jw{s.PROGRAM}{obs}001_02101_00001_{det.lower()}_cal.fits')
+    with pytest.raises(SystemExit, match="not one each.*NRCB4.*None"):
+        s.distortion_refs(str(tmp_path))
+
+
+def test_sw_selfcal_is_the_cli_default(tmp_path, monkeypatch):
+    """Without --anchor, main writes the self-calibration rows (no Roman input read)."""
+    s = _sw_solver()
+    seen = {}
+    monkeypatch.setattr(s, 'distortion_refs', lambda root: (_refs(), 16))
+    monkeypatch.setattr(s, '_report_and_write', lambda tbl, path: seen.update(tbl=tbl))
+    s.main(['--within-band', str(_wb_json(tmp_path)), '--root', str(tmp_path)])
+    assert set(seen['tbl']['anchor_filter']) == {s.ANCHOR_SELFCAL}
+
+
+def test_sw_detector_grids_use_a_frame_with_the_rows_distortion_ref(tmp_path, monkeypatch):
+    """The anchor geometry comes from a _cal frame whose R_DISTOR matches the row's, not
+    the first frame of that detector; none matching is refused."""
+    from stdatamodels.jwst import datamodels
+    s = _solver()
+    pipe = tmp_path / s.ANCHOR / 'pipeline'
+    pipe.mkdir(parents=True)
+    for obs, ref, off in (('001', 'jwst_nircam_distortion_old.asdf', 100.0),
+                          ('002', 'jwst_nircam_distortion_A1.asdf', 0.0)):
+        h = fits.PrimaryHDU()
+        h.header['R_DISTOR'] = 'crds://' + ref
+        h.header['OFFSET'] = off
+        fits.HDUList([h]).writeto(pipe / f'jw{s.PROGRAM}{obs}001_02101_00001_nrca1_cal.fits')
+
+    class _DM:
+        def __init__(self, path):
+            off = fits.getheader(path, 0)['OFFSET']
+            self.meta = types.SimpleNamespace(
+                subarray=types.SimpleNamespace(xstart=1, ystart=1),
+                wcs=types.SimpleNamespace(get_transform=lambda a, b: (
+                    lambda x, y: (np.asarray(x) * 0.031 + off, np.asarray(y) * 0.031))))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(datamodels, 'open', _DM)
+    rows = [dict(detector='NRCA1', distortion_ref='jwst_nircam_distortion_A1.asdf')]
+    v, p = s.sw_detector_grids(str(tmp_path), rows, n=4)['NRCA1']
+    assert v.shape == (16, 2) and v[:, 0].max() < 100
+    assert p == pytest.approx([1023.5 * 0.031, 1023.5 * 0.031])
+    rows = [dict(detector='NRCA1', distortion_ref='jwst_nircam_distortion_new.asdf')]
+    with pytest.raises(SystemExit, match='R_DISTOR'):
+        s.sw_detector_grids(str(tmp_path), rows)
+
+
+def test_sw_selfcal_note_pattern_reports_rotation_with_its_sign(tmp_path):
+    """D with detectors 30 ppm too far out AND rotated +20 urad about each module centre:
+    the note's correction pattern is -30 ppm and -20 urad."""
+    s = _sw_solver()
+    D = {}
+    for m, sign in (('A', 1), ('B', -1)):
+        for i in range(1, 5):
+            x, y = _LAYOUT[f'{m}{i}']
+            D[f'NRC{m}{i}'] = (sign * np.array([1.95, 1.25])
+                               + 1e-3 * (30.0 * np.array([x, y]) + 20.0 * np.array([-y, x])))
+    tbl = s.selfcal_rows(s.load_detector_shifts(_wb_json(tmp_path, D=D)), _refs(), n_cal=10)
+    assert any('-30.0 / -30.0 ppm and -20.0 / -20.0 urad' in c for c in tbl.meta['comments'])
+
+
+def test_within_band_within_module_summary_is_median_and_scaled_mad():
+    """Per detector: median of D' over tiles and 1.4826 x MAD, not mean and raw MAD."""
+    wb = _wb_solver()
+    per_det = []
+    for ax in (0, 1):
+        D = {}
+        for tile, a in zip(('001', '002', '003', '004', '005'), (0.0, 1.0, 2.0, 3.0, 10.0)):
+            for m in 'ab':
+                for i in range(1, 5):
+                    v = {('a', 1): a, ('a', 2): -a}.get((m, i), 0.0)
+                    D[(tile, f'nrc{m}{i}')] = (v, 0.01)
+        per_det.append(D)
+    out = wb.within_module_summary(per_det)
+    assert out['NRCA1']['V2'] == pytest.approx([2.0, 1.4826, 5])
+    assert out['NRCA2']['V3'] == pytest.approx([-2.0, 1.4826, 5])
+    assert out['NRCB3']['V2'] == pytest.approx([0.0, 0.0, 5])
