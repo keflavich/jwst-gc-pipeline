@@ -97,6 +97,7 @@ Usage:
 import argparse
 import datetime
 import glob
+import hashlib
 import json
 import multiprocessing
 import os
@@ -314,8 +315,9 @@ def load_overlap_module_term(fit_path, wb_path, label=OVERLAP_LABEL,
     catalogs come from frames that carry the offsets table's per-detector rows; those rows
     move the self-calibration module term from ``variant`` to ``full``, so their share,
     ``full - variant`` from the within-band JSON ``wb_path``, is subtracted."""
-    with open(fit_path) as fh:
-        recs = [r for r in json.load(fh) if r.get('label') == label]
+    with open(fit_path, 'rb') as fh:
+        raw = fh.read()
+    recs = [r for r in json.loads(raw) if r.get('label') == label]
     if len(recs) != 1 or 'dV2' not in recs[0] or 'dV3' not in recs[0]:
         raise SystemExit(f'{fit_path}: need exactly one fit labelled {label!r} with dV2/dV3')
     r = recs[0]
@@ -332,6 +334,7 @@ def load_overlap_module_term(fit_path, wb_path, label=OVERLAP_LABEL,
     e_m2 = np.hypot([mf['V2'][1], mf['V3'][1]], [mv['V2'][1], mv['V3'][1]])
     return dict(delta=prod - m2, err=np.hypot(e_prod, e_m2), production=prod,
                 production_err=e_prod, offsets_rows=m2, label=label, path=fit_path,
+                sha1=hashlib.sha1(raw).hexdigest(),
                 npairs=r.get('npairs'), sA=r.get('sA'), sB=r.get('sB'),
                 selfcal=np.array([mv['V2'][0], mv['V3'][0]]))
 
@@ -459,7 +462,7 @@ def selfcal_rows(shifts, refs, variant=WITHIN_BAND_VARIANT, n_cal=None, module_t
         'Roman input.',
         f'{pre} module term delta = mean(D_B) - mean(D_A) = ({dl[0]:+.2f} +- {de[0]:.2f}, '
         f'{dl[1]:+.2f} +- {de[1]:.2f}) mas: the production tile-overlap fit '
-        f'"{mt["label"]}" ({mt["npairs"]} tile pairs; {mt["path"]}) gives '
+        f'"{mt["label"]}" ({mt["npairs"]} tile pairs; {mt["path"]}, sha1 {mt["sha1"][:12]}) gives '
         f'({mt["production"][0]:+.2f} +- {mt["production_err"][0]:.2f}, '
         f'{mt["production"][1]:+.2f} +- {mt["production_err"][1]:.2f}) in production frames, '
         f'minus the share of the offsets table\'s per-detector rows, self-calibration full - '

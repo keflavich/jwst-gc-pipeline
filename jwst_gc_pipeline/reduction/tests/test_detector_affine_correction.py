@@ -5,6 +5,7 @@ Hermetic: the synthetic GWCS and ImageModel builders are shared with the
 rotation-correction tests.
 """
 import ast
+import hashlib
 import importlib.util
 import json
 import pathlib
@@ -1087,6 +1088,14 @@ def test_overlap_module_term_is_converted_to_the_table_frame(tmp_path):
                                    label='self-cal D (full), same-module pairs only')
     with pytest.raises(SystemExit, match='exactly one fit'):
         s.load_overlap_module_term(str(_overlap_fit(tmp_path)), str(wb), label='nope')
+    fit = _overlap_fit(tmp_path)
+    recs = json.loads(fit.read_text())
+    fit.write_text(json.dumps(recs + [dict(recs[1], dV2=[-7.0, 0.2])]))
+    with pytest.raises(SystemExit, match='exactly one fit'):
+        s.load_overlap_module_term(str(fit), str(wb))
+    fit.write_text(json.dumps(recs))
+    assert s.load_overlap_module_term(str(fit), str(wb))['sha1'] == \
+        hashlib.sha1(fit.read_bytes()).hexdigest()
     with pytest.raises(SystemExit, match='not 10678 F212N'):
         s.load_overlap_module_term(str(_overlap_fit(tmp_path)),
                                    str(_wb_json(tmp_path, full=True, band='F480M')))
@@ -1100,7 +1109,7 @@ def test_sw_selfcal_rows_with_overlap_module_term(tmp_path):
     mt = dict(delta=np.array([-6.0, -0.85]), err=np.array([0.2, 0.24]),
               production=np.array([-5.6, -1.0]), production_err=np.array([0.18, 0.23]),
               offsets_rows=np.array([0.4, -0.15]), label='self-cal D (full), all pairs',
-              path='fit_results.json', npairs=249)
+              path='fit_results.json', npairs=249, sha1='0123456789abcdef')
     tbl = s.selfcal_rows(s.load_detector_shifts(_wb_json(tmp_path)), _refs(), n_cal=10,
                          module_term=mt)
     assert set(tbl['anchor_filter']) == {s.ANCHOR_OVERLAP}
@@ -1121,4 +1130,4 @@ def test_sw_selfcal_rows_with_overlap_module_term(tmp_path):
                 np.hypot(1.2533 * 0.1 / np.sqrt(68), 0.12)), abs=1e-3)
     notes = ' '.join(tbl.meta['comments'])
     assert '(-6.00 +- 0.20, -0.85 +- 0.24)' in notes and 'No Roman input' in notes
-    assert '--anchor selfcal+overlap' in notes
+    assert '--anchor selfcal+overlap' in notes and 'sha1 0123456789ab)' in notes

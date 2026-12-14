@@ -807,8 +807,9 @@ instrument-frame term, measured once on all tiles, keyed on the distortion
 reference, and applied before the tie. It is the same class as
 `filter_frame_correction`. The eight F212N shifts sum to zero, and the two
 module means are equal and opposite. The visit bulk the table holds therefore
-moves only by the star-weighted mean of the shifts: median 0.12 mas over the
-68 tiles, 0.61 mas at most (o040). The m2 checkpoint re-measures it.
+moves only by the star-weighted mean of the shifts: median 0.14 mas over the
+68 tiles, above 0.5 mas on six (o040 0.72, o137 0.57, o108, o111, o112 and
+o122 0.52–0.53). The m2 checkpoint re-measures it.
 
 **The correction.** `v' = p + (I + M·1e-6)(v − p) + t·1e-3` arcsec, applied to
 the `detector → v2v3` stage only, where `p` is the V2/V3 of pixel

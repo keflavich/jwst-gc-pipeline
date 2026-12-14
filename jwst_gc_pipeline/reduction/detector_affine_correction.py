@@ -121,7 +121,8 @@ WHAT THE TABLE HOLDS
     table owns.  The eight shifts sum to zero and the two module means are
     equal and opposite, so the visit bulk in the offsets table (one row per
     visit and filter) moves only by the star-weighted mean of the shifts
-    (median 0.12 mas over the tiles, 0.61 mas at most, o040), and the m2
+    (median 0.14 mas over the 68 tiles, above 0.5 mas on six, at most
+    0.72 mas on o040), and the m2
     checkpoint re-measures it.  Its per-detector rows absorb part of
     the within-module placement today (the ``full`` minus ``dva`` D, <= 0.6
     mas); a regenerated frame carries those old rows on top of the new ones
