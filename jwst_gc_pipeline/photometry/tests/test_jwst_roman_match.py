@@ -112,3 +112,21 @@ def test_frame_blocks_exceed_tolerance_ignores_unaccepted_blocks():
               dict(ok=True, off_mas=12.0), dict(ok=None, off_mas=None)]
     bad = m.frame_blocks_exceed_tolerance(blocks)
     assert [b['off_mas'] for b in bad] == [55.0]
+
+
+def test_roman_reference_ok_excludes_clip_rescued_rows():
+    # v4.1: a rescued row has a real n_astro, so only the flag keeps it out
+    confused = np.array([False, False, False, True, False])
+    pos_astro = np.array([True, True, False, True, True])
+    n_astro = np.array([5, 5, 5, 5, 2])
+    rescued = np.array([False, True, False, False, False])
+    assert m.roman_reference_ok(confused, pos_astro, n_astro, rescued).tolist() == [
+        True, False, False, False, False]
+
+
+def test_roman_reference_ok_v4_input_has_no_rescued_column():
+    # v4 has no astro_clip_rescued column: the rule is the v4 one, unchanged
+    confused = np.array([False, False, True])
+    pos_astro = np.array([True, True, True])
+    n_astro = np.array([3, 0, 9])
+    assert m.roman_reference_ok(confused, pos_astro, n_astro).tolist() == [True, False, False]

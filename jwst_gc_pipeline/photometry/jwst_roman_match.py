@@ -164,6 +164,26 @@ def match_roman_to_jwst(roman_ra, roman_dec, jwst_ra, jwst_dec, jwst_flux_jy=Non
                 n_within_crowd=n_crowd, sum_truncated=truncated, flux_sum=flux_sum)
 
 
+def roman_reference_ok(confused, pos_from_astro_bands, n_astro, astro_clip_rescued=None):
+    """Roman 1054 objects whose position may serve as an astrometric reference.
+
+    ``~confused & pos_from_astro_bands & n_astro >= 3``, and from v4.1 on also
+    ``~astro_clip_rescued``.  In v4 the 175,137 objects whose every astrometric
+    detection was rejected by the 3-sigma clip were left at the projection centre
+    (266.37, -28.73) with infinite errors and ``n_astro == 0``, so the ``n_astro``
+    cut already excluded them.  v4.1 gives them the unclipped mean of detections
+    that disagree (median astro_rchi2 ~51) and a real ``n_astro``: 64,744 would pass
+    the old cut.  They are valid detections for a crossmatch but not references.
+    ``astro_clip_rescued=None`` (a v4 input, which has no such column) applies the
+    v4 rule unchanged.
+    """
+    ok = (~np.asarray(confused, bool) & np.asarray(pos_from_astro_bands, bool)
+          & (np.asarray(n_astro) >= 3))
+    if astro_clip_rescued is not None:
+        ok &= ~np.asarray(astro_clip_rescued, bool)
+    return ok
+
+
 def galactic_lb(ra_deg, dec_deg):
     """Galactic (l, b) in degrees from ICRS degrees (l wrapped to -180..180)."""
     from astropy import units as u

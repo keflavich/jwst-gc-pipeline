@@ -90,6 +90,8 @@ def load_roman(path, limit=None):
             'min_nn_dist_arcsec']
     for b in jrm.ROMAN_BANDS:
         cols += [f'{b}_mag', f'{b}_mag_err', f'{b}_n']
+    if 'astro_clip_rescued' in pq.read_schema(path).names:   # v4.1 and later
+        cols.append('astro_clip_rescued')
     t = pq.read_table(path, columns=cols)
     if limit:
         t = t.slice(0, limit)
@@ -153,7 +155,11 @@ def build(args):
     confused = _col(rom, 'confused', fill=False).astype(bool)
     pos_astro = _col(rom, 'pos_from_astro_bands', fill=False).astype(bool)
     n_astro = _col(rom, 'n_astro', fill=0)
-    r_ref_ok = ~confused & pos_astro & (n_astro >= 3)
+    rescued = (_col(rom, 'astro_clip_rescued').astype(bool)
+               if 'astro_clip_rescued' in rom.column_names else None)
+    r_ref_ok = jrm.roman_reference_ok(confused, pos_astro, n_astro, rescued)
+    if rescued is not None:
+        _log(f'{int(rescued.sum())} astro_clip_rescued rows: matched, never a reference')
 
     f213 = _col(rom, 'f213_mag')
     ref = (r_ref_ok & (f213 >= ROMAN_REF_MAG[0]) & (f213 <= ROMAN_REF_MAG[1])
@@ -201,6 +207,7 @@ def build(args):
         'pos_from_astro_bands': pos_astro,
         'confused': confused,
         'r_ref_ok': r_ref_ok,
+        'astro_clip_rescued': (rescued if rescued is not None else np.zeros(n, bool)),
         'n_det': _col(rom, 'n_det').astype(np.int16),
         'n_visits': _col(rom, 'n_visits').astype(np.int16),
         'mjd_mean': _col(rom, 'mjd_mean', np.float64),
@@ -243,12 +250,12 @@ def build(args):
 
     table = pa.table({k: (v if isinstance(v, (pa.Array, pa.ChunkedArray)) else pa.array(v))
                       for k, v in cols.items()})
-    meta = {b'description': b'JWST-GC (10678) joint m8_dedup catalog matched onto Roman 1054 v4 '
-                            b'(one row per Roman object); all magnitudes AB; j_* = nearest JWST '
-                            b'source within the match radius'}
+    meta = {b'description': (f'JWST-GC (10678) joint m8_dedup catalog matched onto Roman 1054 '
+                             f'{Path(args.roman).name} (one row per Roman object); all magnitudes '
+                             f'AB; j_* = nearest JWST source within the match radius').encode()}
     table = table.replace_schema_metadata(meta)
     args.out.mkdir(parents=True, exist_ok=True)
-    final = args.out / f'{OUT_NAME}.parquet'
+    final = args.out / f'{args.out_name}.parquet'
     tmp = final.with_suffix('.parquet.tmp')
     pq.write_table(table, tmp, compression='zstd', row_group_size=1 << 20)
     os.replace(tmp, final)
@@ -267,7 +274,7 @@ def build(args):
                                               'roll_corrected', 'dedup_radius_arcsec', 'winner_rule')},
         frame_check=frame, positions_shifted=False,
         elapsed_s=round(time.time() - t0, 1))
-    (args.out / f'{OUT_NAME}.prov.json').write_text(json.dumps(prov, indent=1))
+    (args.out / f'{args.out_name}.prov.json').write_text(json.dumps(prov, indent=1))
     _log(f'wrote {final} ({final.stat().st_size / 1e9:.2f} GB) in {time.time() - t0:.0f}s')
 
 
@@ -277,6 +284,8 @@ def main():
     ap.add_argument('--neighbours', default=NEIGH_DEFAULT)
     ap.add_argument('--jwst', default=JWST_DEFAULT)
     ap.add_argument('--out', type=Path, required=True)
+    ap.add_argument('--out-name', default=OUT_NAME,
+                    help='output basename (e.g. gctreasury10678_x_roman1054v4.1 for a v4.1 input)')
     ap.add_argument('--radius', type=float, default=jrm.DEFAULT_RADIUS_ARCSEC)
     ap.add_argument('--crowd-radius', type=float, default=jrm.DEFAULT_CROWD_RADIUS_ARCSEC)
     ap.add_argument('--workers', type=int, default=int(os.environ.get('SLURM_CPUS_PER_TASK', -1)))
