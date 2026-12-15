@@ -1816,7 +1816,8 @@ def merge_catalogs(tbls, catalog_type='crowdsource', module='nrca',
             replace_saturated(tbl, filtername=wl, target=target, basepath=basepath,
                               proposal_id=satstar_proposal_id, field=satstar_field,
                               phase=iteration_label,
-                              frame_variants=_frame_variants)
+                              frame_variants=_frame_variants,
+                              module=module)
 
             crds = tbl['skycoord']
             matches, sep, _ = basecrds.match_to_catalog_sky(crds, nthneighbor=1)
@@ -2218,8 +2219,7 @@ def merge_individual_frames(module='merged', suffix="", desat=False, filtername=
         # at merge time: module='nrcb' expanded only to nrcb1..4 and the literal
         # 'nrcb', so f335m/f470n/f480m '*_nrcblong_*' files were never found ->
         # "No tables found" crash.  Regression from the SW per-detector fix.)
-        modules = ([module] + [f'{module}{n}' for n in range(1, 5)]
-                   + [f'{module}long'])
+        modules = list(module_detector_tokens(module))
     else:
         modules = (module, )
 
@@ -2524,7 +2524,8 @@ def merge_individual_frames(module='merged', suffix="", desat=False, filtername=
                           fwhm_basepath=fwhm_basepath, basepath=basepath,
                           proposal_id=progid, field=field,
                           phase=iteration_label,
-                          frame_variants=_frame_variants)
+                          frame_variants=_frame_variants,
+                          module=module)
         if m2_registration_summary is not None:
             # Saturated-star rows come from the satstar catalogs, which are not
             # per-frame catalogs and have no m2 entry: their positions are not
@@ -3486,6 +3487,168 @@ def satstar_in_observation_footprint(skycoord, catalog_paths,
     return inside
 
 
+#: A NIRCam module as a per-module merge is asked for it (``--modules nrca``).
+_NIRCAM_MODULE_RE = re.compile(r'^nrc[ab]$')
+#: One NIRCam detector (``nrca1``..``nrcb4``, ``nrcalong``, ``nrcblong``).
+_NIRCAM_DETECTOR_RE = re.compile(r'^nrc[ab](?:[1-4]|long)$')
+#: The detector token of an observatory exposure name
+#: (``jw<PPPPP><OOO><VVV>_<group>_<exp>_<detector>``).
+_SATSTAR_DETECTOR_RE = re.compile(r'^jw\d+_\d+_\d+_(?P<detector>[A-Za-z0-9]+)')
+#: A per-exposure satstar catalog carrying the iteration token the pipeline
+#: writes (the same filter ``load_satstar_catalog`` applies).
+_SATSTAR_ITERATION_FILE_RE = re.compile(r'_m\d+_satstar_catalog\.fits$')
+
+
+def module_detector_tokens(module):
+    """The detector tokens a per-module merge reads, or ``None``.
+
+    ``module`` is the merge's module label.  ``'nrca'``/``'nrcb'`` read the
+    module's four short-wave detectors, its long-wave detector, and the bare
+    label (the per-frame catalogs of a filter are only ever one family, so the
+    other one matches nothing).  A single detector (``'nrcalong'``,
+    ``'nrcb3'``) reads itself.  Anything else (``'merged'``, ``'mirimage'``,
+    ``'nis'``, ``None``) is not a per-module merge and returns ``None``: it
+    reads every frame of its filter, so there is nothing to restrict a
+    satstar catalog to.
+
+    The per-frame glob in :func:`merge_individual_frames` and the satstar
+    restriction in :func:`restrict_satstar_to_module` both take their detector
+    set from here, so they cannot disagree about what "this module" is.
+    """
+    label = str(module) if module is not None else ''
+    if _NIRCAM_MODULE_RE.match(label):
+        return ((label,) + tuple(f'{label}{n}' for n in range(1, 5))
+                + (f'{label}long',))
+    if _NIRCAM_DETECTOR_RE.match(label):
+        return (label,)
+    return None
+
+
+def satstar_catalog_detector(path):
+    """The detector (``'nrca3'``, ``'nrcblong'``) a per-exposure satstar
+    catalog was fit on, from the observatory exposure name; ``None`` when the
+    name is not one."""
+    match = _SATSTAR_DETECTOR_RE.match(os.path.basename(str(path)))
+    return match.group('detector') if match is not None else None
+
+
+def _satstar_catalogs_read_by_merge(filtername, basepath, proposal_id=None,
+                                    field=None, phase=None, frame_variants=None):
+    """The per-exposure satstar catalogs :func:`load_satstar_catalog` builds
+    (or validates) the consolidated catalog from, without its reporting.
+
+    Same selection, in the same order: the pipeline directory's
+    ``*satstar_catalog.fits``, scoped to the observation on a shared tree,
+    restricted to those with an iteration token, then one phase and frame
+    variant per exposure.  Empty when there are none.
+    """
+    obs_scope = satstar_obs_scope(proposal_id, field)
+    files = sorted(glob.glob(
+        f'{basepath}/{filtername.upper()}/pipeline/*satstar_catalog.fits'))
+    if obs_scope:
+        files = [f for f in files
+                 if satstar_catalog_in_observation(f, proposal_id, obs_scope)]
+    files = [f for f in files
+             if _SATSTAR_ITERATION_FILE_RE.search(os.path.basename(f))]
+    if not files:
+        return []
+    selected, _report = select_satstar_phase_files(
+        files, phase=phase, frame_variants=frame_variants)
+    return selected
+
+
+def restrict_satstar_to_module(satstar_cat, module, *, filtername, basepath,
+                               proposal_id=None, field=None, phase=None,
+                               frame_variants=None):
+    """Cut a consolidated satstar catalog to one module's exposures (#1465).
+
+    :func:`load_satstar_catalog` builds ONE catalog per filter (per
+    observation on a shared tree) from every module's exposures.  A merge of a
+    single NIRCam module (``module`` = ``'nrca'``, ``'nrcb'``, or one
+    detector) measured only that module's frames, yet ``replace_saturated``
+    appends every unmatched satstar as a new row: brick 2221 o001's per-module
+    m7 catalogs each carried the other module's 700-3000 saturated stars per
+    band.  The observation footprint guard of #925 cannot help, since it only
+    runs for a shared tree and the observation spans both modules.
+
+    The cut keeps a row inside the union of the footprints of the module's own
+    exposures, grown by ``SATSTAR_FOOTPRINT_MARGIN_ARCSEC`` (so an off-FOV
+    star whose wings or spikes reach the module's frames stays).  The footprint
+    is that of :func:`satstar_in_observation_footprint`: each frame's GWCS
+    traced along its detector edge.  It is applied to the table AFTER the
+    shared consolidated catalog is read, so the cache is neither forked per
+    module nor re-keyed.
+
+    The module's exposures are the ones behind this merge's per-exposure
+    satstar catalogs (the same selection as :func:`load_satstar_catalog`) whose
+    detector belongs to ``module``.  A frame with no saturated star writes no
+    satstar catalog, so it adds no footprint of its own: a row is kept if it
+    lies in the footprint of any of the module's exposures that DID write one.
+    A star seen saturated only in the other module, yet lying in a frame of
+    this one that saw no saturation, is dropped; this module has no satstar
+    measurement of it either way.
+
+    Parameters
+    ----------
+    satstar_cat : `~astropy.table.Table` or None
+        The consolidated catalog; needs ``skycoord_fit``.
+    module : str or None
+        The merge's module label.  ``'merged'`` and every label that is not a
+        NIRCam module or detector (:func:`module_detector_tokens`) leave the
+        catalog untouched.
+    filtername, basepath, proposal_id, field, phase, frame_variants
+        As for :func:`load_satstar_catalog`; they pick the per-exposure
+        catalogs, so they must be the ones the catalog was loaded with.
+
+    Returns
+    -------
+    `~astropy.table.Table` or None
+        ``satstar_cat`` itself when there is nothing to cut.
+
+    Raises
+    ------
+    SatstarFootprintError
+        If the tree has no per-exposure satstar catalog to take the module's
+        exposures from, a catalog name does not carry a detector, or a frame
+        has no usable GWCS.  The cut never degrades to "keep everything".
+    """
+    detectors = module_detector_tokens(module)
+    if detectors is None or satstar_cat is None or len(satstar_cat) == 0:
+        return satstar_cat
+    catalogs = _satstar_catalogs_read_by_merge(
+        filtername, basepath, proposal_id=proposal_id, field=field,
+        phase=phase, frame_variants=frame_variants)
+    if not catalogs:
+        raise SatstarFootprintError(
+            f'cannot restrict the {filtername} satstar catalog to module '
+            f'{module}: no per-exposure satstar catalog in '
+            f'{basepath}/{str(filtername).upper()}/pipeline to take its '
+            f'exposures from')
+    nameless = [c for c in catalogs if satstar_catalog_detector(c) is None]
+    if nameless:
+        raise SatstarFootprintError(
+            f'cannot tell which module {len(nameless)} satstar catalog(s) '
+            f'belong to (no detector in the exposure name), e.g. '
+            f'{os.path.basename(nameless[0])}')
+    own = [c for c in catalogs if satstar_catalog_detector(c) in detectors]
+    if not own:
+        print(f"WARNING: replace_saturated: none of the {len(catalogs)} "
+              f"{filtername} per-exposure satstar catalog(s) is of module "
+              f"{module} ({', '.join(detectors)}), so none of the "
+              f"{len(satstar_cat)} consolidated row(s) was measured in its "
+              f"exposures; keeping none of them", flush=True)
+        return satstar_cat[:0]
+    inside = satstar_in_observation_footprint(satstar_cat['skycoord_fit'], own)
+    n_out = int((~inside).sum())
+    if n_out:
+        print(f"replace_saturated: per-module footprint cut dropped {n_out} "
+              f"of {len(satstar_cat)} {filtername} satstar row(s) outside the "
+              f"{module} exposures ({len(own)} satstar catalog(s); margin "
+              f"{SATSTAR_FOOTPRINT_MARGIN_ARCSEC}\")", flush=True)
+        return satstar_cat[inside]
+    return satstar_cat
+
+
 def _primary_satstar_catalog_path(filtername, target, basepath,
                                   proposal_id=None, field=None):
     """The NIRCam ``merged_i2d`` satstar catalog a merge reads, or ``None``.
@@ -3552,6 +3715,11 @@ def load_satstar_catalog(filtername, target='brick',
     catalog (:func:`_primary_satstar_catalog_path`), when it exists, is read
     whole and ignores ``frame_variants``: it is one product per target and
     filter, not one per exposure and variant.
+
+    The catalog spans every module's exposures.  A merge of one NIRCam module
+    cuts it to that module's footprint afterwards
+    (:func:`restrict_satstar_to_module`, called by ``replace_saturated``); the
+    consolidated cache itself is shared and never per-module (#1465).
     """
     obs_scope = satstar_obs_scope(proposal_id, field)
     _primary = _primary_satstar_catalog_path(filtername, target, basepath,
@@ -5091,7 +5259,7 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
                       fwhm_basepath=None,
                       basepath='/blue/adamginsburg/adamginsburg/jwst/brick/',
                       proposal_id=None, field=None, phase=None,
-                      frame_variants=None):
+                      frame_variants=None, module=None):
     # ``basepath`` locates the satstar catalogs (the cutout's own, for cutout
     # runs).  ``fwhm_basepath`` is unused (the fwhm_table.ecsv read it located
     # was dead compute and has been removed); retained for signature
@@ -5101,6 +5269,10 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
     # that phase's satstar catalog, not the brightest of every phase on disk.
     # ``frame_variants`` is the frame variant(s) the merge reads: only satstar
     # catalogs fit on those frames are used (load_satstar_catalog, #1194).
+    # ``module`` is the merge's module label: a per-module merge (nrca, nrcb,
+    # or one detector) measured only that module's frames, so the whole-field
+    # consolidated catalog is cut to their footprint below (#1465).  'merged'
+    # and None leave it whole.
     satstar_cat = load_satstar_catalog(filtername, target=target, basepath=basepath,
                                        proposal_id=proposal_id, field=field,
                                        phase=phase, frame_variants=frame_variants)
@@ -5121,6 +5293,14 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
         return
 
     print(f"Loaded saturated star catalog for {filtername} with {len(satstar_cat)} rows")
+
+    # Per-module merge: only the saturated stars of this module's own
+    # exposures.  After the cache read (the consolidated catalog is shared by
+    # every module), before anything is matched or appended.
+    satstar_cat = restrict_satstar_to_module(
+        satstar_cat, module, filtername=filtername, basepath=basepath,
+        proposal_id=proposal_id, field=field, phase=phase,
+        frame_variants=frame_variants)
 
     # POSITION-ONLY stars (#925 item 3): every exposure that measured this star
     # did so from a sibling seed, so NO exposure of this band saw it saturated.
