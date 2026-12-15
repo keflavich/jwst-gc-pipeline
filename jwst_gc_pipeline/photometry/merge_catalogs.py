@@ -3492,8 +3492,11 @@ _NIRCAM_MODULE_RE = re.compile(r'^nrc[ab]$')
 #: One NIRCam detector (``nrca1``..``nrcb4``, ``nrcalong``, ``nrcblong``).
 _NIRCAM_DETECTOR_RE = re.compile(r'^nrc[ab](?:[1-4]|long)$')
 #: The detector token of an observatory exposure name
-#: (``jw<PPPPP><OOO><VVV>_<group>_<exp>_<detector>``).
-_SATSTAR_DETECTOR_RE = re.compile(r'^jw\d+_\d+_\d+_(?P<detector>[A-Za-z0-9]+)')
+#: (``jw<PPPPP><OOO><VVV>_<group>_<exp>_<detector>``).  The visit group is
+#: hexadecimal-like, not all digits: ``0210b`` / ``0310e`` occur in wd1, sickle,
+#: g028/g033/g041/g054, crowded_l3/l20 and w51, so it must not be ``\d+``.
+_SATSTAR_DETECTOR_RE = re.compile(
+    r'^jw\d+_[0-9A-Za-z]+_\d+_(?P<detector>[A-Za-z0-9]+)')
 #: A per-exposure satstar catalog carrying the iteration token the pipeline
 #: writes (the same filter ``load_satstar_catalog`` applies).
 _SATSTAR_ITERATION_FILE_RE = re.compile(r'_m\d+_satstar_catalog\.fits$')

@@ -122,6 +122,12 @@ def test_per_frame_glob_and_satstar_cut_share_one_detector_set():
      'nrca3'),
     ('/x/jw10678132001_02101_00001_nrcblong_destreak_o132_crf_m12_satstar_catalog.fits',
      'nrcblong'),
+    # A visit group with a letter (wd1, sickle, g028, w51, ...): it used to
+    # parse as no detector, and the module cut raised on those trees.
+    ('jw01905001001_0210b_00001_nrca1_destreak_o001_crf_resbgsub_m7_satstar_catalog.fits',
+     'nrca1'),
+    ('/x/jw01182004001_0310e_00002_nrcblong_destreak_o004_crf_m7_satstar_catalog.fits',
+     'nrcblong'),
     ('cut_o132_crf_m7_satstar_catalog.fits', None),
 ])
 def test_satstar_catalog_detector_reads_the_exposure_name(name, detector):
