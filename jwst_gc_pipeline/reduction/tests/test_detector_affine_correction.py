@@ -1296,3 +1296,83 @@ def test_overlap_dettest_pairs_same_stars_only_after_a_verified_tie():
             assert len(ia) > 0.9 * n and np.mean(ia == ib) > 0.99
         else:
             assert ia is None and ib is None and isinstance(g, str)
+
+
+def _dense_pair(shift_e_mas, shift_n_mas, n=4000, seed=5, jitter_mas=2.0):
+    """A dense synthetic field and the same stars shifted by (E, N) mas in a random order:
+    returns a, b and perm with b[j] = shifted a[perm[j]]."""
+    import astropy.units as u
+    from astropy.coordinates import SkyCoord
+    rng = np.random.default_rng(seed)
+    ra0, dec0 = 266.5, -28.7
+    x, y = rng.uniform(-30, 30, n), rng.uniform(-30, 30, n)
+    a = SkyCoord((ra0 + x / 3600 / np.cos(np.radians(dec0))) * u.deg, (dec0 + y / 3600) * u.deg)
+    perm = rng.permutation(n)
+    jit = rng.normal(0, jitter_mas, (2, n)) / 3.6e6
+    b = SkyCoord((a.ra.deg[perm] + (shift_e_mas / 3.6e6 + jit[0]) / np.cos(np.radians(dec0))) * u.deg,
+                 (a.dec.deg[perm] + shift_n_mas / 3.6e6 + jit[1]) * u.deg)
+    return a, b, perm
+
+
+def test_overlap_dettest_pair_indices_point_at_the_same_star():
+    """ia indexes a and ib indexes b: with b in a different order, b[ib] is a[ia] shifted."""
+    od = _script('overlap_dettest_10678')
+    a, b, perm = _dense_pair(10.0, -5.0)
+    ia, ib, g = od.same_star_pairs(a, b)
+    assert len(ia) > 0.9 * len(a)
+    assert np.mean(perm[ib] == ia) > 0.99
+    assert (g['dra'], g['ddec']) == pytest.approx((10.0, -5.0), abs=1.0)    # tie is b - a
+
+
+def test_overlap_dettest_refuses_unverified_ties_and_passes_its_settings(monkeypatch):
+    """A tie that is not ok, swept, or >= 45 mas is refused before any pairing; a good tie
+    is requested with confirm_windows and paired at 0.15 arcsec in one giant cell."""
+    import astropy.units as u
+    from jwst_gc_pipeline.photometry import astrometry_offsets as ao
+    od = _script('overlap_dettest_10678')
+    calls = {}
+
+    def fake_lrm(a, b, g, **kw):
+        calls['lrm'] = kw
+        return dict(pairs=dict(ia=[0, 1], ib=[1, 0]))
+
+    monkeypatch.setattr(ao, 'local_residual_map', fake_lrm)
+    for tie, refused in ((dict(ok=False, swept=False, off=5.0), True),
+                         (dict(ok=True, swept=True, off=5.0), True),
+                         (dict(ok=True, swept=False, off=45.5), True),
+                         (dict(ok=True, swept=False, off=44.5), False)):
+        calls.clear()
+
+        def fake_mo(a, b, **kw):
+            calls['mo'] = kw
+            return tie
+
+        monkeypatch.setattr(ao, 'measure_offset', fake_mo)
+        ia, ib, g = od.same_star_pairs('A', 'B')
+        assert calls['mo']['confirm_windows'] is True
+        if refused:
+            assert ia is None and isinstance(g, str) and 'lrm' not in calls
+        else:
+            assert ia.tolist() == [0, 1] and ib.tolist() == [1, 0] and g is tie
+            assert calls['lrm']['match_radius'] == 0.15 * u.arcsec
+            assert calls['lrm']['cell_arcsec'] >= 3600 and calls['lrm']['return_pairs'] is True
+    monkeypatch.setattr(ao, 'measure_offset', lambda a, b, **kw: None)
+    assert od.same_star_pairs('A', 'B')[2] == 'tie not verified'
+
+
+def test_overlap_dettest_job_offset_sign_and_window(monkeypatch):
+    """job() reports b - a, and its 80 mas window is centred on the tie: a (42, 15) mas
+    shift (inside the 45 mas tie limit) survives, which a window centred on minus the
+    tie (89 mas away) would drop."""
+    od = _script('overlap_dettest_10678')
+    a, b, _ = _dense_pair(42.0, 15.0, jitter_mas=1.0)
+    monkeypatch.setattr(od, 'coords', lambda path: a if '_o040_' in path else b)
+    box = dict(det='nrca1', exp='00001', ra=list(266.5 + np.array([-1, 1, 1, -1]) * 0.02),
+               dec=list(-28.7 + np.array([-1, -1, 1, 1]) * 0.02))
+    geo = {o: dict(obs=o, polys=[box]) for o in ('040', '041')}
+    rows = od.job((('040', 'nrca'), ('041', 'nrca'), geo, '/nonexistent'))
+    allrow = [r for r in rows if r['da'] == 'ALL']
+    assert len(allrow) == 1 and allrow[0]['n'] > 0.9 * len(a)
+    assert (allrow[0]['E'], allrow[0]['N']) == pytest.approx((42.0, 15.0), abs=0.2)
+    det = [r for r in rows if r['da'] == 'nrca1' and r['db'] == 'nrca1']
+    assert len(det) == 1 and det[0]['fa1'] == det[0]['fb1'] == 1.0
