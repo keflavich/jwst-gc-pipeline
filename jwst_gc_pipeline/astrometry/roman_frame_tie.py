@@ -168,6 +168,12 @@ def tie_frame(xi, eta, ref_xi, ref_eta, ref_tree, bulk_arcsec, radii=(0.10, 0.06
     ii, jr = pairs
     X, Y = apply_linear(C, xi[ii], eta[ii])
     rx, ry = (ref_xi[jr] - X) * 1e3, (ref_eta[jr] - Y) * 1e3
+    # Frame offset (reference - frame) over the final pairs: the translation the shift-only map
+    # applies, and the linear map's displacement at the pairs' centroid (least squares with an
+    # intercept leaves zero-mean residuals).  C[:, 2] is NOT this: it is the linear map's
+    # translation at the TILE tangent origin, which differs from the frame offset by the frame's
+    # rotation/scale times its distance from the tile centre (5 mas for 10" at 100").
+    shift = np.array([np.mean(ref_xi[jr] - xi[ii]), np.mean(ref_eta[jr] - eta[ii])])
     rsig = max(_robust_sigma(rx), _robust_sigma(ry))
     if rsig > max_rsig_mas:
         # random pairs inside the final radius scatter ~r/2 per axis: the seed did not lock onto the same stars
@@ -192,13 +198,14 @@ def tie_frame(xi, eta, ref_xi, ref_eta, ref_tree, bulk_arcsec, radii=(0.10, 0.06
     info.update(n_used=int(len(ii)), rms_mas=[float(rx.std()), float(ry.std())],
                 rsig_mas=[float(_robust_sigma(rx)), float(_robust_sigma(ry))],
                 err_shift_mas=[float(rx.std() / np.sqrt(len(ii))), float(ry.std() / np.sqrt(len(ii)))],
-                shift_mas=[float(C[0, 2] * 1e3), float(C[1, 2] * 1e3)],
+                shift_mas=[float(shift[0] * 1e3), float(shift[1] * 1e3)],
+                C_origin_mas=[float(C[0, 2] * 1e3), float(C[1, 2] * 1e3)],
                 # sky-handed (xi east, eta north): rotation positive from North toward East
                 rot_arcsec=float(0.5 * (b - c) * RAD2AS), scale_ppm=float(0.5 * (a + e) * 1e6),
                 skew_ppm=float(0.5 * (b + c) * 1e6), aniso_ppm=float(0.5 * (a - e) * 1e6), cv_rsig_mas=cv,
                 model=model)
     if model == 'shift':
-        C = np.array([[1.0, 0.0, np.mean(ref_xi[jr] - xi[ii])], [0.0, 1.0, np.mean(ref_eta[jr] - eta[ii])]])
+        C = np.array([[1.0, 0.0, shift[0]], [0.0, 1.0, shift[1]]])
     return C, info, pairs
 
 

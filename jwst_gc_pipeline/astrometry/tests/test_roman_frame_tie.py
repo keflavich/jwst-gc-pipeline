@@ -86,6 +86,35 @@ def test_tie_frame_shift_model_is_translation():
         R.tie_frame(fx, fy, rx, ry, cKDTree(np.c_[rx, ry]), (0.0, 0.0), model='quadratic')
 
 
+def test_shift_mas_is_frame_offset_off_tile_centre():
+    """A frame far from the tile tangent origin and rotated: the logged shift is the frame's offset.
+
+    The linear map's translation C[:, 2] sits at the tile origin, so for a frame 360" away with a
+    10" rotation it differs from the frame offset by ~17 mas; ``shift_mas`` must be the mean
+    (reference - frame) of the final pairs, and the shift model must apply exactly that.
+    """
+    rng = np.random.default_rng(5)
+    n = 20000
+    cx, cy = 300.0, -200.0                       # frame centre in the tile tangent plane, arcsec
+    rx = cx + rng.uniform(-60, 60, n)
+    ry = cy + rng.uniform(-60, 60, n)
+    roll = np.radians(10.0 / 3600)
+    M = np.array([[1.0, roll], [-roll, 1.0]])
+    off = np.array([0.002, -0.001])
+    fx, fy = np.linalg.inv(M) @ (np.c_[rx, ry] - off).T
+    fx = fx + rng.normal(0, 3e-3, n)
+    fy = fy + rng.normal(0, 3e-3, n)
+    true_mas = np.array([np.mean(rx - fx), np.mean(ry - fy)]) * 1e3
+    tree = cKDTree(np.c_[rx, ry])
+    C, info, (ii, jr) = R.tie_frame(fx, fy, rx, ry, tree, tuple(true_mas / 1e3))
+    np.testing.assert_allclose(info['shift_mas'], true_mas, atol=0.1)
+    assert np.hypot(*(np.array(info['C_origin_mas']) - true_mas)) > 10.0   # the trap is real
+    np.testing.assert_allclose(info['C_origin_mas'], off * 1e3, atol=0.3)
+    Cs, infos, _ = R.tie_frame(fx, fy, rx, ry, tree, tuple(true_mas / 1e3), model='shift')
+    np.testing.assert_allclose(Cs[:, 2] * 1e3, infos['shift_mas'], atol=1e-9)
+    np.testing.assert_allclose(infos['shift_mas'], true_mas, atol=0.1)
+
+
 def test_large_offset_needs_histogram_seed():
     """A frame shifted by more than the reference's nearest-neighbour spacing (~0.85" here).
 
