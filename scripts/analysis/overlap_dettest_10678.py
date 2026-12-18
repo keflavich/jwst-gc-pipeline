@@ -6,11 +6,20 @@ fit gives the B - A module term of the F212N detector-affine rows
 (``solve_f212n_module_translation_10678.py --anchor selfcal+overlap``).
 
 For every pair of 10678 F212N m7 vetted catalogs from different tiles whose footprints
-overlap, match stars, assign each star to a detector in each view from the crf
+overlap, pair the same stars, assign each star to a detector in each view from the crf
 ``S_REGION`` footprints (all dither exposures), and write per-(pair, det_a, det_b) group
 offsets ``b - a`` (E, N; mas).  Each tile is pinned to Gaia + VIRAC2 by a shift in
 production, so a module scale error appears as ``s * (c_a - c_b)`` instead of being
 absorbed by free per-exposure shifts.
+
+SAME-STAR PAIRS (CLAUDE.md astrometry rule #1): both catalogs are dense, so the pairs
+come from the sanctioned path, never a hand-rolled nearest-neighbour match: a verified
+``measure_offset`` tie (``confirm_windows=True``, not swept, < 45 mas), then the pairs of
+``local_residual_map`` in one giant cell (match radius 0.15 arcsec).  This is the
+measurement ``module_check.py`` made per pair.  Pairs more than 80 mas from the tie and
+3-sigma outliers in E or N are dropped before grouping.  (The 2026-12-14 run that the
+table's ``fit_results.json`` came from used a hand-rolled mutual-nearest-neighbour match
+within 0.15 arcsec instead; see the PR 1452 history.)
 
 Also writes, per tile, the V2V3 -> sky (E, N) Jacobian and the module geometric centres
 from the footprints.
@@ -46,6 +55,8 @@ from matplotlib.path import Path
 FIELD_ROOT = '/orange/adamginsburg/jwst/gc-treasury'
 PAIRS_LOG = (f'{FIELD_ROOT}/distortion_comparison_10678/reference_comparison_20261214/'
              'romanv4_compare/module_check_55451700.log')
+MATCH_RADIUS = 0.15    # arcsec, same-star pairing after the verified tie
+MAX_TIE_MAS = 45.0     # module_check.py's limit; local_residual_map needs < MATCH_RADIUS / 3
 COLUMNS = ('a', 'ma', 'b', 'mb', 'da', 'db', 'n', 'E', 'N', 'eE', 'eN', 'ra', 'dec',
            'fa1', 'fa2', 'fa3', 'fa4', 'fb1', 'fb2', 'fb3', 'fb4')
 
@@ -116,19 +127,31 @@ def clip(v, n=5):
     return m
 
 
+def same_star_pairs(a, b, radius=MATCH_RADIUS):
+    """Indices (ia, ib) of same-star pairs and the verified tie, or (None, None, reason).
+
+    measure_offset (offset-histogram peak, density-immune) must give a verified small
+    tie first; only then does local_residual_map pair stars (it refuses otherwise)."""
+    from jwst_gc_pipeline.photometry.astrometry_offsets import local_residual_map, measure_offset
+    g = measure_offset(a, b, maxsep=3.0 * u.arcsec, confirm_windows=True)
+    if g is None or not g['ok'] or g['swept'] or g['off'] > MAX_TIE_MAS:
+        return None, None, ('tie not verified' if g is None
+                            else f"ok={g['ok']} swept={g['swept']} off={g['off']:.1f}")
+    m = local_residual_map(a, b, g, cell_arcsec=3600.0, match_radius=radius * u.arcsec,
+                           min_stars=10, return_pairs=True)
+    return np.asarray(m['pairs']['ia']), np.asarray(m['pairs']['ib']), g
+
+
 def job(args):
     (oa, ma), (ob, mb), geo, catdir = args
     warnings.simplefilter('ignore', AstropyWarning)
     a, b = coords(catpath(catdir, oa, ma)), coords(catpath(catdir, ob, mb))
-    idx, sep, _ = a.match_to_catalog_sky(b)
-    jdx, _, _ = b.match_to_catalog_sky(a)
-    ok = (sep < 0.15 * u.arcsec) & (jdx[idx] == np.arange(len(a)))
-    ia, ib = np.where(ok)[0], idx[ok]
-    if len(ia) < 50:
+    ia, ib, g = same_star_pairs(a, b)
+    if ia is None or len(ia) < 50:
         return []
     dE, dN = a[ia].spherical_offsets_to(b[ib])
     E, N = dE.to(u.mas).value, dN.to(u.mas).value
-    k = (np.hypot(E - np.median(E), N - np.median(N)) < 80)
+    k = (np.hypot(E - g['dra'], N - g['ddec']) < 80)
     k &= clip(E) & clip(N)
     ia, ib, E, N = ia[k], ib[k], E[k], N[k]
     ra, dec = a[ia].ra.deg, a[ia].dec.deg

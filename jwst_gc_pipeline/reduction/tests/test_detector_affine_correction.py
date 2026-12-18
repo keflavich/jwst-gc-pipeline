@@ -1272,3 +1272,27 @@ def test_overlap_dettest_detector_fractions_and_pair_list(tmp_path):
         dict(kind='jj', a='040_nrcb', b='046_nrcb', error='tie not verified'),
         dict(kind='ref', obs='040', band='f212n', mod='nrca', E=0.1, N=0.2))) + '\nnot json\n')
     assert od.read_pairs(str(log)) == [(('040', 'nrca'), ('041', 'nrcb'))]
+
+
+def test_overlap_dettest_pairs_same_stars_only_after_a_verified_tie():
+    """Dense field (CLAUDE.md astrometry rule #1): pairs come from measure_offset +
+    local_residual_map, so a small shift pairs each star with itself and a shift beyond
+    the tie limit is refused instead of being collapsed by nearest neighbours."""
+    import astropy.units as u
+    from astropy.coordinates import SkyCoord
+    od = _script('overlap_dettest_10678')
+    rng = np.random.default_rng(3)
+    n = 4000                                              # ~1.1 star / arcsec^2 over 60" x 60"
+    ra0, dec0 = 266.5, -28.7
+    x, y = rng.uniform(-30, 30, n), rng.uniform(-30, 30, n)          # arcsec
+    a = SkyCoord((ra0 + x / 3600 / np.cos(np.radians(dec0))) * u.deg, (dec0 + y / 3600) * u.deg)
+    for shift_mas, ok in ((10.0, True), (200.0, False)):
+        jit = rng.normal(0, 2.0, (2, n)) / 3.6e6                    # 2 mas per star, deg
+        b = SkyCoord((a.ra.deg + (shift_mas / 3.6e6 + jit[0]) / np.cos(np.radians(dec0))) * u.deg,
+                     (a.dec.deg - 0.5 * shift_mas / 3.6e6 + jit[1]) * u.deg)
+        ia, ib, g = od.same_star_pairs(a, b)
+        if ok:
+            assert g['off'] == pytest.approx(np.hypot(shift_mas, 0.5 * shift_mas), abs=3)
+            assert len(ia) > 0.9 * n and np.mean(ia == ib) > 0.99
+        else:
+            assert ia is None and ib is None and isinstance(g, str)
