@@ -841,15 +841,19 @@ the `detector → v2v3` stage only, where `p` is the V2/V3 of pixel
 Solvers (each replaces only its own rows via `merge_table_rows`), in order:
 1. `scripts/analysis/solve_within_band_selfcal_10678.py pairs`, then `solve
    --json`: the within-band per-detector shifts.
-2. F212N: `scripts/analysis/solve_f212n_module_translation_10678.py
+2. The module term from production tile overlaps (read-only, production m7
+   F212N catalogs): `scripts/analysis/overlap_dettest_10678.py OUTDIR`, then
+   `scripts/analysis/fit_overlaps_10678.py OUTDIR`, which writes
+   `OUTDIR/fit_results.json`.
+3. F212N: `scripts/analysis/solve_f212n_module_translation_10678.py
    --within-band <json>`.
-3. F480M: `scripts/analysis/solve_detector_affine_10678.py`. It reads the
+4. F480M: `scripts/analysis/solve_detector_affine_10678.py`. It reads the
    F212N rows' rotation from the table (`--anchor-table`), so it runs after
-   step 2.
+   step 3.
 
-Step 2 takes `--within-band` and, in the default `--anchor
+Step 3 takes `--within-band` and, in the default `--anchor
 selfcal+overlap`, the overlap fit (`--overlap-fit`, `--overlap-label`); the
-Roman mode `--anchor selfcal+roman` also takes `--jsonl`. Step 3 runs with
+Roman mode `--anchor selfcal+roman` also takes `--jsonl`. Step 4 runs with
 `--jsonl`, then `--from-jsonl … --write`.
 
 ---

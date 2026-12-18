@@ -1131,3 +1131,144 @@ def test_sw_selfcal_rows_with_overlap_module_term(tmp_path):
     notes = ' '.join(tbl.meta['comments'])
     assert '(-6.00 +- 0.20, -0.85 +- 0.24)' in notes and 'No Roman input' in notes
     assert '--anchor selfcal+overlap' in notes and 'sha1 0123456789ab)' in notes
+
+
+# --- the production tile-overlap fit (overlap_dettest_10678 -> fit_overlaps_10678) ---------
+
+def _script(name):
+    path = _REPO / 'scripts' / 'analysis' / f'{name}.py'
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+OVL_TRUTH = dict(sA=20.0, sB=25.0, wA=12.0, wB=-8.0, dV2=-5.6, dV3=-1.0)   # ppm, urad, mas
+
+
+def _overlap_inputs(fo, Dp, truth=OVL_TRUTH, noise=0.01, seed=7):
+    """Tile-overlap groups from the documented per-view model, written independently of
+    ``fit_overlaps_10678.design``:  y = M(view b) - M(view a), with
+    M = s_m (x - c) + w_m rot(x - c) + [m == B] J delta + J sum_k f_k D'_mk,
+    rot(E, N) = (N, -E) (N -> E), x - c in mas on the tangent plane of the module centre."""
+    rng = np.random.default_rng(seed)
+    geo = {}
+    for i in range(6):
+        obs = f'{40 + i:03d}'
+        th = np.radians(2.0 + 5.0 * i)
+        ra0, dec0 = 266.5 + 0.03 * i, -28.7 + 0.004 * (i % 2)
+        geo[obs] = dict(obs=obs, polys=[], J=[[np.cos(th), np.sin(th)], [-np.sin(th), np.cos(th)]],
+                        cen={'nrca': (ra0 - 0.0125, dec0), 'nrcb': (ra0 + 0.0125, dec0)})
+
+    def M(obs, mod, ra, dec, f):
+        g = geo[obs]
+        J = np.asarray(g['J'])
+        c = g['cen'][mod]
+        x = np.array([(ra - c[0]) * np.cos(np.radians(c[1])) * 3.6e6, (dec - c[1]) * 3.6e6])
+        m = mod[-1].upper()
+        out = 1e-6 * truth[f's{m}'] * x + 1e-6 * truth[f'w{m}'] * np.array([x[1], -x[0]])
+        if m == 'B':
+            out = out + J @ np.array([truth['dV2'], truth['dV3']])
+        return out + J @ sum(f[k] * np.asarray(Dp[f'{mod}{k + 1}']) for k in range(4))
+
+    rows = []
+    obs = sorted(geo)
+    for i in range(len(obs) - 1):
+        oa, ob = obs[i], obs[i + 1]
+        for ma in ('nrca', 'nrcb'):
+            for mb in ('nrca', 'nrcb'):
+                for _ in range(6):
+                    ra = 0.5 * (geo[oa]['cen'][ma][0] + geo[ob]['cen'][mb][0]) + rng.uniform(-0.01, 0.01)
+                    dec = 0.5 * (geo[oa]['cen'][ma][1] + geo[ob]['cen'][mb][1]) + rng.uniform(-0.01, 0.01)
+                    fa, fb = rng.dirichlet(np.ones(4)), rng.dirichlet(np.ones(4))
+                    y = M(ob, mb, ra, dec, fb) - M(oa, ma, ra, dec, fa) + rng.normal(0, noise, 2)
+                    r = dict(a=oa, ma=ma, b=ob, mb=mb, da=f'{ma}{fa.argmax() + 1}',
+                             db=f'{mb}{fb.argmax() + 1}', n=int(rng.integers(30, 300)),
+                             E=float(y[0]), N=float(y[1]), eE=0.1, eN=0.1, ra=float(ra), dec=float(dec))
+                    for k in range(4):
+                        r[f'fa{k + 1}'], r[f'fb{k + 1}'] = float(fa[k]), float(fb[k])
+                    rows.append(r)
+    cols = ('a', 'ma', 'b', 'mb', 'da', 'db', 'n', 'E', 'N', 'eE', 'eN', 'ra', 'dec',
+            'fa1', 'fa2', 'fa3', 'fa4', 'fb1', 'fb2', 'fb3', 'fb4')
+    return Table(rows=[[r[c] for c in cols] for r in rows], names=cols), geo
+
+
+def test_overlap_fit_recovers_module_scale_rotation_and_offset():
+    """Fixed self-cal D': the fit returns the scales, rotations and B - A put in."""
+    fo = _script('fit_overlaps_10678')
+    Dp = fo.within_module(fo.SELFCAL['full'])
+    t, geo = _overlap_inputs(fo, Dp)
+    A, y, pid, names, pairs = fo.design(t, geo, dfix=Dp)
+    p, keep, sd = fo.fit(A, y, fo.weights(t, pid), pid)
+    got = dict(zip(names, p))
+    assert keep.mean() > 0.97 and sd < 0.03
+    for k in ('sA', 'sB', 'wA', 'wB'):
+        assert got[k] == pytest.approx(OVL_TRUTH[k], abs=0.3)
+    for k in ('dV2', 'dV3'):
+        assert got[k] == pytest.approx(OVL_TRUTH[k], abs=0.01)
+    # Without the detector pattern removed, the fit is biased (D' is not a nuisance).
+    A0, y0, pid0, names0, _ = fo.design(t, geo)
+    p0, _, sd0 = fo.fit(A0, y0, fo.weights(t, pid0), pid0)
+    assert sd0 > 10 * sd
+
+
+def test_overlap_fit_free_detector_shifts_recover_the_pattern():
+    fo = _script('fit_overlaps_10678')
+    Dp = fo.within_module(fo.SELFCAL['dva'])
+    t, geo = _overlap_inputs(fo, Dp, seed=11)
+    A, y, pid, names, _ = fo.design(t, geo, dfree=True)
+    p, keep, sd = fo.fit(A, y, fo.weights(t, pid), pid)
+    got = dict(zip(names, p))
+    for d in ('nrca1', 'nrca2', 'nrca3', 'nrcb1', 'nrcb2', 'nrcb3'):
+        assert (got[f'{d}_V2'], got[f'{d}_V3']) == pytest.approx(tuple(Dp[d]), abs=0.02)
+    assert (got['dV2'], got['dV3']) == pytest.approx((OVL_TRUTH['dV2'], OVL_TRUTH['dV3']), abs=0.02)
+
+
+def test_overlap_fit_output_feeds_the_f212n_solver(tmp_path, capsys):
+    """main() -> fit_results.json -> load_overlap_module_term: the label the solver reads
+    exists, carries dV2/dV3 in mas and w in arcsec, and the offsets-row share is removed."""
+    fo = _script('fit_overlaps_10678')
+    t, geo = _overlap_inputs(fo, fo.within_module(fo.SELFCAL['full']))
+    t.write(tmp_path / 'overlap_groups.ecsv')
+    with open(tmp_path / 'tile_geometry.json', 'w') as fh:
+        json.dump(list(geo.values()), fh)
+    fo.main([str(tmp_path), '--roman-pertile', '', '--nboot', '20'])
+    with open(tmp_path / 'fit_results.json') as fh:
+        recs = json.load(fh)
+    labels = [r['label'] for r in recs]
+    assert labels[:6] == ['no detector correction, all pairs', 'self-cal D (full), all pairs',
+                          'self-cal D (dva), all pairs', 'self-cal D (full), same-module pairs only',
+                          'self-cal D (full), cross-module pairs only', 'detector shifts free, all pairs']
+    assert len(recs) == 6                                      # Roman-anchored fits skipped
+    assert 'dV2' not in recs[3] and 'dV2' in recs[4]           # same-module pairs carry no B - A
+    full = recs[1]
+    assert full['wA'][0] == pytest.approx(OVL_TRUTH['wA'] * 0.206265, abs=0.07)
+    s = _sw_solver()
+    mt = s.load_overlap_module_term(str(tmp_path / 'fit_results.json'), _wb_json(tmp_path, full=True))
+    assert mt['production'] == pytest.approx([OVL_TRUTH['dV2'], OVL_TRUTH['dV3']], abs=0.02)
+    assert mt['delta'] == pytest.approx(mt['production'] - np.array([0.4, -0.15]), abs=1e-9)
+    assert mt['npairs'] == len({(r['a'], r['ma'], r['b'], r['mb']) for r in t})
+    assert 'scale fixed: Roman' in capsys.readouterr().out
+
+
+def test_overlap_dettest_detector_fractions_and_pair_list(tmp_path):
+    od = _script('overlap_dettest_10678')
+    sq = lambda x0, y0: (list(266.5 + np.array([x0, x0 + 0.01, x0 + 0.01, x0])),
+                         list(-28.7 + np.array([y0, y0, y0 + 0.01, y0 + 0.01])))
+    polys = []
+    for det, (x0, y0), nexp in (('nrca1', (0.0, 0.0), 2), ('nrca2', (0.005, 0.0), 1), ('nrcb1', (0.0, 0.0), 3)):
+        ra, dec = sq(x0, y0)
+        polys += [dict(det=det, exp=f'{e:05d}', ra=ra, dec=dec) for e in range(1, nexp + 1)]
+    ra = np.array([266.502, 266.507, 266.520])         # nrca1 only; nrca1 x2 + nrca2 x1; outside
+    dec = np.array([-28.695, -28.695, -28.695])
+    f, tot = od.fractions(ra, dec, polys, 'nrca')
+    assert tot.tolist() == [2, 3, 0]
+    assert f[0] == pytest.approx([1, 0, 0, 0]) and f[1] == pytest.approx([2 / 3, 1 / 3, 0, 0])
+    assert f[2] == pytest.approx([0, 0, 0, 0])
+    log = tmp_path / 'module_check.log'
+    log.write_text('\n'.join(json.dumps(r) for r in (
+        dict(kind='info', n_candidate_pairs=3),
+        dict(kind='jj', a='040_nrca', b='041_nrcb', E=1.0, N=2.0),
+        dict(kind='jj', a='040_nrcb', b='046_nrcb', error='tie not verified'),
+        dict(kind='ref', obs='040', band='f212n', mod='nrca', E=0.1, N=0.2))) + '\nnot json\n')
+    assert od.read_pairs(str(log)) == [(('040', 'nrca'), ('041', 'nrcb'))]

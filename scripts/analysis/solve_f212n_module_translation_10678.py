@@ -306,8 +306,8 @@ def _read_rdistor(path):
 def load_overlap_module_term(fit_path, wb_path, label=OVERLAP_LABEL,
                              variant=WITHIN_BAND_VARIANT):
     """The B - A module ERROR (mas, V2V3) in the frame the table acts in, from the fit of
-    production tile-overlap offsets (JWST-GC/data-qa#394 item 4; ``fit_overlaps.py`` in
-    the directory of ``fit_path``).
+    production tile-overlap offsets (JWST-GC/data-qa#394 item 4;
+    ``scripts/analysis/overlap_dettest_10678.py`` then ``fit_overlaps_10678.py``).
 
     That fit holds each tile at its Gaia + VIRAC2 alignment shift, fixes the within-module
     detector pattern from self-calibration (``label`` names which), and fits per-module
