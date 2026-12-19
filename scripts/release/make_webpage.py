@@ -1820,8 +1820,8 @@ def render_exposures(field, exposures, base, app_link, multi,
     On the bundle: there is no tarball, here or anywhere else on this site, and
     that is a size decision rather than an oversight.  One field-filter is
     ~20 GB of frames and the release is several hundred GB of them; a
-    pre-built archive would double that on disk for data that is symlinked
-    precisely so it is NOT duplicated, and it would go stale the moment the
+    pre-built archive would double that on disk for data already in the
+    release tree, and for linked frames it would go stale the moment the
     pipeline re-headers a frame.  The Globus folder link transfers the whole
     group in one action, resumably, which is what the archive would have been
     for.
@@ -1854,15 +1854,26 @@ def render_exposures(field, exposures, base, app_link, multi,
         f"({human_size(total)}) {provenance} Use these to re-drizzle, re-fit, or "
         f"chase a per-exposure systematic.</p>")
     out.append(_coverage_note(field, exposures))
+    # How the frames were placed is per frame (`link_mode`): frozen copies
+    # under `stage_release.py --copy-exposures`, links otherwise (issue #1399).
+    if all(f.get("link_mode") == "copy" for f in exposures):
+        placement = ("These are frozen copies made when the release was staged, "
+                     "verified against their source as they were copied and "
+                     "covered by <code>CHECKSUMS.sha256</code>; a later "
+                     "re-reduction does not change them.")
+    else:
+        placement = ("These are the pipeline's live products rather than "
+                     "frozen copies: a re-reduction can replace a frame, so a "
+                     "frame here can become an older generation than the "
+                     "pipeline now holds, or rewrite it in place, so it changes "
+                     "under this page; they are not covered by "
+                     "<code>CHECKSUMS.sha256</code>.")
     out.append(
         "<p class=muted>The last detector-frame product differs by field and "
         "filter: <code>_crf</code> is the Stage-3 outlier/CR-flagged frame where "
         "one was written, otherwise the <code>_destreak</code> / "
         "<code>_align</code> / <code>_cal</code> frame the mosaic was drizzled "
-        "from directly. These are the pipeline's live products rather than "
-        "frozen copies, so a re-reduction writes a new file beside them and a "
-        "frame here can become an older generation than the pipeline now holds; "
-        "they are not covered by <code>CHECKSUMS.sha256</code>. Each file "
+        f"from directly. {placement} Each file "
         "records its own provenance in the keywords below, so a downloaded "
         "frame can be identified without reference to this page.</p>")
     out.append(_frame_recipe(exposures))
@@ -2010,10 +2021,11 @@ def render_astrometry(field, files, base, manifest_built=None):
         if table.get("sha256"):
             out.append(f"<p class=checksum>sha256 {html.escape(table['sha256'])}</p>")
         out.append(
-            "<p class=muted>The table ships as a <b>frozen, checksummed copy</b>; the "
-            "detector frames do not, because a re-reduction rewrites their headers in "
-            "place. This table, not the FITS, is what makes this version's astrometry "
-            "reconstructible after the frames have moved on.</p>")
+            "<p class=muted>The table ships as a <b>frozen, checksummed copy</b>. "
+            "Detector frames staged as links are not frozen -- a re-reduction can "
+            "rewrite them -- so this table, not the FITS, is what keeps this "
+            "version's astrometry reconstructible after linked frames have moved "
+            "on.</p>")
     ties = record.get("ties") or {}
     if ties:
         out.append("<table><tr><th>Filter</th><th>vs Gaia (sparse)</th>"

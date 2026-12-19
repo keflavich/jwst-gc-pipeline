@@ -310,14 +310,24 @@ Each tile records how it carries the field roll (`roll_source` in the provenance
 ## 5. Versioning & provenance
 - MANIFEST per-file version bumped; webpage version column updated.
 - `exposures/` (the detector frames behind each mosaic; on by default,
-  `--no-exposures` to omit) is **symlinks, never copies, even under `--copy`**,
-  and is deliberately absent from `CHECKSUMS.sha256` — a re-reduction rewrites
-  those frames' headers in place, so a frozen hash of one is a claim the
-  release cannot keep. `MANIFEST.json` records this as `exposure_mode`. Two
-  consequences to check:
-  - A dangling link under `exposures/` means the pipeline moved a frame; a
-    dangling link under `images/` is a real defect, because that tree must be
-    `--copy`. Audit both with
+  `--no-exposures` to omit) must be **FROZEN COPIES** in a release: stage with
+  `--copy-exposures` (implied by `--copy`; also accepted by `--exposures-only`).
+  Each frame is copied, verified against its source's SHA-256 as it is copied,
+  and listed in `CHECKSUMS.sha256`; free space is checked first, with 2% of the
+  filesystem kept in reserve (gc-treasury's frame set is ~470 GB). Without the
+  flag the frames are HARDLINKS, which are not frozen: the pipeline rewrites
+  some frames in place (`shutil.copy` onto the existing crf, `fits.open(mode=
+  'update')`), and a hardlink shares that inode — gc-treasury v1.9 had 3680 of
+  4040 linked frames rewritten after staging, v1.8 1872 of 2178 (issue #1399).
+  Linked frames are left out of `CHECKSUMS.sha256` for that reason.
+  `MANIFEST.json` records the placement as `exposure_mode` (`copy`,
+  `hardlink`, `symlink` or `mixed`) and per frame as `link_mode`. To check:
+  - `exposure_mode` is `copy` for anything published. v1.8 and v1.9
+    gc-treasury frames were linked and are already rewritten; this flag does
+    not repair them.
+  - A dangling link under `exposures/` (linked staging only) means the
+    pipeline moved a frame; a dangling link under `images/` is a real defect,
+    because that tree must be `--copy`. Audit both with
     `find <field> -type l ! -exec test -e {} \; -print`.
   - `EXPOSURE PROVENANCE:` lines at staging name mosaics whose input list
     could not be established, so their frames are not offered. The list is read
@@ -335,7 +345,9 @@ Each tile records how it carries the field roll (`roll_source` in the provenance
     Globus-transfer-only — the HTTPS data plane will not serve a symlink
     pointing out of the release tree — and the page and README say so. Audit a
     staged field with `stage_release.py --check-exposures --field <field>`,
-    which also reports frames whose source has been rewritten since staging.
+    which also reports linked frames whose source has been rewritten since
+    staging and frozen copies that are missing or the wrong size;
+    `sha256sum -c CHECKSUMS.sha256` checks the copies' bytes.
 
 ## ⛔ 5b. HiPS layers current AND astrometrically correct (BLOCKING for 10678)
 
