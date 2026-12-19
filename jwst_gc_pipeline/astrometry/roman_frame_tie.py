@@ -60,7 +60,7 @@ __all__ = ['tangent_arcsec', 'untangent_arcsec', 'parse_frame_name', 'fit_linear
            'measure_bulk', 'tie_frame', 'collate', 'run_tile', 'wcs_table_rows', 'main']
 
 RAD2AS = 206264.80624709636
-FRAME_RE = re.compile(r'^(?P<filt>f\d+[nmw])_(?P<det>nrc[ab][1-5](?:long)?)_(?P<tile>o\d{3})_visit(?P<visit>\d{3})_'
+FRAME_RE = re.compile(r'^(?P<filt>f\d+[nmw])_(?P<det>nrc[ab](?:[1-5]|long))_(?P<tile>o\d{3})_visit(?P<visit>\d{3})_'
                       r'vgroup(?P<vgroup>\d{5})_exp(?P<exp>\d{5})_(?P<rest>.+)\.fits$')
 DEFAULT_STAGE = 'resbgsub_hybpsf_m7_daophot_basic'
 # reference stars searched around a frame for the bulk histogram: beyond the widest

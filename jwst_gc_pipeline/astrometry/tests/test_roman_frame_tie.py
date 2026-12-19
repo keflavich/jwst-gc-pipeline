@@ -20,6 +20,10 @@ def test_parse_frame_name():
     m = R.parse_frame_name('f212n_nrca1_o063_visit001_vgroup02101_exp00001_resbgsub_hybpsf_m7_daophot_basic.fits')
     assert m['det'] == 'nrca1' and m['tile'] == 'o063' and m['exp'] == '00001'
     assert R.parse_frame_name('basic_merged_indivexp_photometry_tables_merged_o063.fits') is None
+    # long-wavelength frames carry no detector digit (F480M: nrcalong / nrcblong)
+    m = R.parse_frame_name('f480m_nrcalong_o063_visit001_vgroup02101_exp00001_resbgsub_hybpsf_m7_daophot_basic.fits')
+    assert m is not None and m['det'] == 'nrcalong' and m['exp'] == '00001'
+    assert R.parse_frame_name('f480m_nrcblong_o063_visit001_vgroup02101_exp00002_resbgsub_hybpsf_m7_daophot_basic.fits')['det'] == 'nrcblong'
 
 
 def _synthetic(n_ref=20000, noise_mas=3.0, seed=2, half_width=120.0):
