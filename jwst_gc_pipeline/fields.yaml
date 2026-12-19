@@ -50,9 +50,17 @@ fields:
         filters: [f115w, f200w, f356w, f444w]
       '2221':
         reference_catalog:
-          '002':
-            - catalogs/pipeline_based_nircam-f182m_reference_astrometric_catalog.fits
-            - catalogs/twomass.fits
+          # 002 is the MIRI F2550W observation (the NIRCam o002 prime is cloudc's).
+          # It used to point at pipeline_based_nircam-f182m_..., which an
+          # unreviewed 2026-09-04 note (commit bccd5966) reports ~129 mas off the
+          # Gaia frame, against this same VIRAC2 refcat.  That figure has NOT been
+          # re-measured with the sanctioned estimators (offset-histogram detection,
+          # same-star refine); if re-measuring does not confirm it, revert this
+          # entry.  Meanwhile this uses the Gaia/VIRAC2 refcat the NIRCam
+          # observation 001 of this field already uses.  twomass.fits is no
+          # longer a registered candidate; PipelineMIRI still falls back to
+          # catalogs/twomass.fits when no registered candidate exists on disk.
+          '002': catalogs/gaia_virac2_refcat_epoch2022.70.fits
           '001': catalogs/gaia_virac2_refcat_epoch2022.70.fits
         nvisits: 2
         # No frame token.  2221 aligns from the locked offsets table declared in
@@ -67,9 +75,9 @@ fields:
         filters: [f182m, f187n, f212n, f405n, f410m, f466n, f2550w]
       '3958':
         reference_catalog:
-          '003':
-            - catalogs/pipeline_based_nircam-f182m_reference_astrometric_catalog.fits
-            - catalogs/twomass.fits
+          # Same repoint, same caveat, as 2221/002 above (brick MIRI, unmeasured
+          # ~129 mas f182m-refcat claim).
+          '003': catalogs/gaia_virac2_refcat_epoch2022.70.fits
         reference_frame: VIRAC2
         obsids:
           miri: ['003']
