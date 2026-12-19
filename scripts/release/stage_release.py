@@ -3751,7 +3751,18 @@ def _refuse_external_overwrite(field_dir, manifest, product):
                if f.get("product") == product
                or str(f.get("dest", "")).startswith(f"catalogs/{product}/")]
     recorded = product in ((manifest or {}).get("external_catalogs") or {})
-    if product_dir.exists() or product_dir.is_symlink() or claimed or recorded:
+    on_disk = product_dir.exists() or product_dir.is_symlink()
+    if on_disk and not claimed and not recorded:
+        # `stage_external_catalog` rolls back a failed manifest / checksum /
+        # README write, so this is a run killed between the rename and those
+        # writes.  Say so: "already staged" would point at the wrong cause.
+        raise ExternalCatalogGateError(
+            f"{product_dir} exists but {field_dir / 'MANIFEST.json'} does not "
+            f"record '{product}' -- an earlier staging of it was interrupted "
+            f"after the copy and before the manifest was written.  It is not "
+            f"a staged product.  Check nothing else is staging this release, "
+            f"remove that directory, and re-run.")
+    if on_disk or claimed or recorded:
         raise ExternalCatalogGateError(
             f"'{product}' is already staged in {field_dir} "
             f"({product_dir if product_dir.exists() else 'MANIFEST.json'}) -- "
@@ -3759,11 +3770,28 @@ def _refuse_external_overwrite(field_dir, manifest, product):
             f"new release version, not a rewrite of this one.")
 
 
-def _copy_verified(src_dir, dest_dir, files):
-    """Copy ``files`` (``external_catalog`` summary entries) from ``src_dir``
-    into ``dest_dir`` and re-hash every copy against the digest the candidate
-    gate verified.  A source rewritten between the gate and the copy is
-    caught here, not shipped."""
+def _write_bytes_atomic(path, data):
+    """Write ``data`` to ``path`` through a temporary sibling and a rename, so
+    a failed write leaves the previous file whole rather than truncated."""
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+def _write_text_atomic(path, text):
+    _write_bytes_atomic(path, text.encode())
+
+
+def _copy_verified(src_dir, dest_dir, files, sums_sha256):
+    """Copy ``files`` (``external_catalog`` summary entries) and the
+    candidate's ``SHA256SUMS`` from ``src_dir`` into ``dest_dir``, and re-hash
+    every copy against the digest the candidate gate took (``sums_sha256`` for
+    ``SHA256SUMS`` itself).  A source rewritten between the gate and the copy
+    is caught here, not shipped."""
     for entry in files:
         src = src_dir / entry["name"]
         dest = dest_dir / entry["name"]
@@ -3774,8 +3802,14 @@ def _copy_verified(src_dir, dest_dir, files):
             raise ExternalCatalogGateError(
                 f"{src} changed while it was being staged: the copy hashes "
                 f"{digest}, the candidate gate verified {entry['sha256']}")
-    shutil.copy2(src_dir / external_catalog.CANDIDATE_SUMS,
-                 dest_dir / external_catalog.CANDIDATE_SUMS)
+    sums_copy = dest_dir / external_catalog.CANDIDATE_SUMS
+    shutil.copy2(src_dir / external_catalog.CANDIDATE_SUMS, sums_copy)
+    digest = sha256sum(sums_copy)
+    if digest != sums_sha256:
+        raise ExternalCatalogGateError(
+            f"{src_dir / external_catalog.CANDIDATE_SUMS} changed while it was "
+            f"being staged: the copy hashes {digest}, the candidate gate read "
+            f"{sums_sha256}")
 
 
 def stage_external_catalog(field, version, release_root, product, candidate_dir,
@@ -3797,7 +3831,13 @@ def stage_external_catalog(field, version, release_root, product, candidate_dir,
     the overwrite refusal would then block.  ``MANIFEST.json`` gains one row
     per file (``product`` set; ``kind`` from ``EXTERNAL_CATALOG_KINDS``) and an
     ``external_catalogs[product]`` summary; ``CHECKSUMS.sha256`` gains one line
-    per file; ``README.md`` is regenerated.
+    per file; ``README.md`` is regenerated.  Those three are written through
+    temporary files and renames, and if any step after the product directory
+    is renamed into place fails, all three are restored to what they held
+    before and the product directory is removed, so a retry starts clean.
+    (A run KILLED in that window leaves the directory without a manifest row;
+    ``_refuse_external_overwrite`` names that case rather than calling it
+    staged.)
 
     ``dry_run=True`` runs every gate and returns without writing.
     Returns ``(field_dir, summary)``.
@@ -3832,12 +3872,47 @@ def stage_external_catalog(field, version, release_root, product, candidate_dir,
     staging = product_dir.parent / f".{product}.staging-{os.getpid()}"
     src_dir = Path(summary["candidate_dir"])
     try:
-        _copy_verified(src_dir, staging, summary["files"])
+        _copy_verified(src_dir, staging, summary["files"],
+                       summary["sums_sha256"])
         os.rename(staging, product_dir)
     except (ExternalCatalogGateError, OSError):
         shutil.rmtree(staging, ignore_errors=True)
         raise
 
+    # From here on the product directory is in place but nothing records it.
+    # Snapshot what the writes below replace, and put it all back -- and take
+    # the directory away -- unless every write completes.
+    rollback = {name: ((field_dir / name).read_bytes()
+                       if (field_dir / name).is_file() else None)
+                for name in ("MANIFEST.json", "CHECKSUMS.sha256", "README.md")}
+    completed = False
+    try:
+        _record_external_catalog(field, version, field_dir, manifest, product,
+                                 summary, product_rel, src_dir)
+        completed = True
+    finally:
+        if not completed:
+            # The directory first: on a full disk that frees the space the
+            # restores below may need.  A file the failed run never replaced
+            # is left alone rather than rewritten with the same bytes.
+            shutil.rmtree(product_dir, ignore_errors=True)
+            for name, before in rollback.items():
+                path = field_dir / name
+                if before is None:
+                    path.unlink(missing_ok=True)
+                elif not path.is_file() or path.read_bytes() != before:
+                    _write_bytes_atomic(path, before)
+    subprocess.run(["chmod", "-R", "a+rX", str(field_dir)], check=True)
+    return field_dir, summary
+
+
+def _record_external_catalog(field, version, field_dir, manifest, product,
+                             summary, product_rel, src_dir):
+    """The MANIFEST.json / CHECKSUMS.sha256 / README.md writes of
+    `stage_external_catalog`, run once the product directory is in place
+    (which rolls them back if this raises)."""
+    product_dir = field_dir / product_rel
+    manifest_path = field_dir / "MANIFEST.json"
     new_items = []
     sums_entry = {"name": external_catalog.CANDIDATE_SUMS,
                   "role": external_catalog.EXTERNAL_SUPPORT_KIND,
@@ -3870,19 +3945,17 @@ def stage_external_catalog(field, version, release_root, product, candidate_dir,
     record["staged_at"] = datetime.datetime.now().astimezone().isoformat()
     manifest.setdefault("external_catalogs", {})[product] = record
     # `built` is NOT touched -- see `stage_joint_catalog`.
-    manifest_path.write_text(json.dumps(manifest, indent=2))
+    _write_text_atomic(manifest_path, json.dumps(manifest, indent=2))
 
     checksums = field_dir / "CHECKSUMS.sha256"
     existing = [ln for ln in (checksums.read_text().splitlines()
                               if checksums.is_file() else []) if ln.strip()]
-    checksums.write_text("\n".join(
+    _write_text_atomic(checksums, "\n".join(
         existing + [f"{it['sha256']}  {it['dest']}" for it in new_items]) + "\n")
 
     write_readme(field_dir, field, manifest.get("version", version),
                  manifest["files"], manifest.get("mode", "copy"),
                  built_at=manifest.get("built"))
-    subprocess.run(["chmod", "-R", "a+rX", str(field_dir)], check=True)
-    return field_dir, summary
 
 
 def latest_staged_version(field, release_root):
@@ -3986,15 +4059,22 @@ def external_catalog_readme_lines(items):
                   f"from the release candidate `{candidate}`.  The candidate's "
                   f"own `MANIFEST.json` and `SHA256SUMS` are in the directory "
                   f"(`cd catalogs/{product} && sha256sum -c SHA256SUMS`).", ""]
+        def in_product(it):
+            # the path inside `catalogs/<product>/`, subdirectories kept
+            prefix = f"catalogs/{product}/"
+            dest = str(it["dest"])
+            return dest[len(prefix):] if dest.startswith(prefix) \
+                else Path(dest).name
+
         if note is not None:
-            lines += [f"Release note: `{Path(note['dest']).name}`.", ""]
+            lines += [f"Release note: `{in_product(note)}`.", ""]
         for it in sorted(cats, key=lambda it: it["dest"]):
             prov = it.get("external_catalog") or {}
             code = prov.get("code") or {}
             astro = prov.get("astrometry") or {}
             lines += [
-                f"- `{Path(it['dest']).name}` (provenance: "
-                f"`{Path(it['dest']).name}.prov.json`)",
+                f"- `{in_product(it)}` (provenance: "
+                f"`{in_product(it)}.prov.json`)",
                 f"  - Tool: {_code_phrase(code.get('tool'))}; runner: "
                 f"{_code_phrase(code.get('runner'))}.",
                 f"  - Reference frame: {astro.get('reference_frame', '?')}; "

@@ -75,6 +75,7 @@ this module's: it needs the release tree.
 import datetime
 import hashlib
 import json
+import math
 import re
 from pathlib import Path
 
@@ -235,6 +236,8 @@ def check_astrometry_declaration(astrometry):
             isinstance(epoch, (int, float))
             or (isinstance(epoch, str) and epoch.strip())):
         problems.append("astrometry.epoch is missing")
+    elif isinstance(epoch, float) and not math.isfinite(epoch):
+        problems.append(f"astrometry.epoch is {epoch!r}, not an epoch")
     if not isinstance(astrometry.get("pm_propagated"), bool):
         problems.append("astrometry.pm_propagated is missing (true/false: "
                         "were positions propagated by proper motion?)")
@@ -350,9 +353,12 @@ def check_candidate(candidate_dir, product, field=None):
     # ---- SHA256SUMS: every file listed, every listing present and verified
     sums_path = candidate_dir / CANDIDATE_SUMS
     sums = {}
+    sums_digest = None
     if not sums_path.is_file():
         problems.append(f"no {CANDIDATE_SUMS}")
     else:
+        # the stager re-hashes its copy of SHA256SUMS against this
+        sums_digest = sha256_file(sums_path)
         try:
             sums = parse_sha256sums(sums_path)
         except ExternalCatalogGateError as err:
@@ -434,13 +440,14 @@ def check_candidate(candidate_dir, product, field=None):
     # ---- '-dirty' anywhere it was recorded
     for rel in on_disk:
         path = candidate_dir / rel
-        if rel.endswith(".json"):
+        if rel.lower().endswith(".json"):
             if rel not in parsed:      # not already read (and reported) above
                 parsed[rel] = _read_json(path, problems, rel)
             if parsed[rel] is not None:
                 problems.extend(f"{rel}: '{DIRTY_MARK}' recorded at {d}"
                                 for d in dirty_strings(parsed[rel]))
-        elif rel.lower().endswith((".fits", ".fits.gz", ".fit")):
+        elif rel.lower().endswith((".fits", ".fits.gz", ".fits.fz", ".fit",
+                                   ".fts")):
             dirty, problem = fits_dirty_cards(path)
             if problem:
                 problems.append(f"{rel}: {problem}")
@@ -467,6 +474,7 @@ def check_candidate(candidate_dir, product, field=None):
         "description": description,
         "release_note": release_note,
         "files": files,
+        "sums_sha256": sums_digest,
         "catalogs": per_catalog,
         "code": shared_code,
     }

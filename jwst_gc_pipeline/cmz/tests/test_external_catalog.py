@@ -293,6 +293,71 @@ def test_refuses_another_fields_candidate(ec, tmp_path):
         _refusal(ec, cand, field='brick')
 
 
+def test_refuses_a_sha256sums_path_outside_the_candidate(ec, tmp_path):
+    """An entry `../x` would let a candidate vouch for a file it does not hold."""
+    cand = make_candidate(tmp_path)
+    with open(cand / 'SHA256SUMS', 'a') as handle:
+        handle.write(f"{'0' * 64}  ../outside.fits\n")
+    assert "'../outside.fits' is not a relative path inside the candidate" in \
+        _refusal(ec, cand)
+
+
+def test_refuses_a_name_listed_twice_in_sha256sums(ec, tmp_path):
+    cand = make_candidate(tmp_path)
+    note = cand / 'RELEASE_NOTE.md'
+    with open(cand / 'SHA256SUMS', 'a') as handle:
+        handle.write(f"{_sha(note)}  RELEASE_NOTE.md\n")
+    assert "lists 'RELEASE_NOTE.md' twice" in _refusal(ec, cand)
+
+
+def test_refuses_catalogs_from_two_builds_in_one_candidate(ec, tmp_path):
+    """One candidate is one build: two catalogs recording different tool
+    shas cannot share one directory tag and one README line."""
+    cand = make_candidate(tmp_path, sums=False)
+    from astropy.table import Table
+    Table({'ra': [266.4], 'dec': [-29.3]}).write(cand / 'second.fits')
+    other = _prov()
+    other['code']['tool']['sha'] = '3' * 40
+    (cand / 'second.fits.prov.json').write_text(json.dumps(other))
+    manifest = json.loads((cand / 'MANIFEST.json').read_text())
+    manifest['catalogs'].append('second.fits')
+    (cand / 'MANIFEST.json').write_text(json.dumps(manifest))
+    write_sums(cand)
+    assert 'the catalogs record different tool/runner tag+sha' in \
+        _refusal(ec, cand)
+
+
+def test_refuses_a_release_note_that_is_not_in_the_candidate(ec, tmp_path):
+    cand = make_candidate(tmp_path, manifest_extra={'release_note': 'NOTES.md'})
+    assert "release_note 'NOTES.md' is not a file in" in _refusal(ec, cand)
+
+
+def test_refuses_a_directory_date_that_is_not_a_date(ec, tmp_path):
+    name = '2026-13-45_v3.0.1_allframes'
+    cand = make_candidate(tmp_path, name=name,
+                          manifest_extra={'candidate': name})
+    assert "'2026-13-45' is not a date" in _refusal(ec, cand)
+
+
+@pytest.mark.parametrize('epoch,expect', [
+    (True, 'astrometry.epoch is missing'),
+    (float('nan'), 'not an epoch'),
+    (float('inf'), 'not an epoch'),
+])
+def test_refuses_an_epoch_that_is_not_one(ec, tmp_path, epoch, expect):
+    """`True` is an int to Python and NaN is a float; neither is an epoch."""
+    prov = _prov()
+    prov['astrometry']['epoch'] = epoch
+    assert expect in _refusal(ec, make_candidate(tmp_path, prov=prov))
+
+
+def test_refuses_dirty_in_an_upper_case_json_file(ec, tmp_path):
+    cand = make_candidate(tmp_path, sums=False)
+    (cand / 'gates' / 'RUN.JSON').write_text(json.dumps({'tag': 'v3-dirty'}))
+    write_sums(cand)
+    assert "gates/RUN.JSON: '-dirty' recorded" in _refusal(ec, cand)
+
+
 def test_every_problem_is_reported_at_once(ec, tmp_path):
     """One run should tell the builder everything to fix."""
     prov = _prov()
@@ -456,6 +521,98 @@ def test_refuses_overwrite_when_only_the_manifest_claims_the_product(
                                   cand, allow_older=True)
 
 
+def test_a_product_directory_with_no_manifest_row_is_named_as_interrupted(
+        sr, tmp_path, monkeypatch):
+    """A run killed between the rename and the manifest write leaves the
+    directory and no row.  Refuse, but say that is what happened rather than
+    calling it a staged product."""
+    root = _release(sr, monkeypatch, tmp_path)
+    field_dir = _existing_release(root)
+    (field_dir / 'catalogs' / 'peppar_v3').mkdir()
+    cand = make_candidate(tmp_path / 'candidates')
+    with pytest.raises(sr.ExternalCatalogGateError,
+                       match='was interrupted after the copy'):
+        sr.stage_external_catalog('zz_ext', 'v9.1-test', root, 'peppar_v3',
+                                  cand, allow_older=True)
+
+
+def _release_files(field_dir):
+    return {name: ((field_dir / name).read_bytes()
+                   if (field_dir / name).is_file() else None)
+            for name in ('MANIFEST.json', 'CHECKSUMS.sha256', 'README.md')}
+
+
+@pytest.mark.parametrize('fail_at', ['manifest', 'readme'])
+def test_a_failed_record_write_is_rolled_back_and_a_retry_stages(
+        sr, tmp_path, monkeypatch, fail_at):
+    """The disk filling up after the product directory is in place (the
+    manifest write, or the README after manifest and checksums are written)
+    must leave the release as it was -- not a directory the overwrite
+    refusal then blocks every retry on."""
+    import errno
+    root = _release(sr, monkeypatch, tmp_path)
+    field_dir = _existing_release(root)
+    before = _release_files(field_dir)
+    cand = make_candidate(tmp_path / 'candidates')
+
+    def full_disk(*args, **kwargs):
+        raise OSError(errno.ENOSPC, 'No space left on device')
+
+    with monkeypatch.context() as patch:
+        if fail_at == 'manifest':
+            patch.setattr(sr, '_write_text_atomic', full_disk)
+        else:
+            patch.setattr(sr, 'write_readme', full_disk)
+        with pytest.raises(OSError, match='No space left'):
+            sr.stage_external_catalog('zz_ext', 'v9.1-test', root,
+                                      'peppar_v3', cand, allow_older=True)
+    assert _release_files(field_dir) == before
+    assert sorted(p.name for p in (field_dir / 'catalogs').iterdir()) == \
+        ['joint.fits']
+
+    sr.stage_external_catalog('zz_ext', 'v9.1-test', root, 'peppar_v3', cand,
+                              allow_older=True)
+    manifest = json.loads((field_dir / 'MANIFEST.json').read_text())
+    assert 'peppar_v3' in manifest['external_catalogs']
+
+
+def test_a_sha256sums_that_changes_during_the_copy_is_not_shipped(
+        sr, tmp_path, monkeypatch):
+    root = _release(sr, monkeypatch, tmp_path)
+    cand = make_candidate(tmp_path / 'candidates')
+    real_copy2 = sr.shutil.copy2
+
+    def corrupting_copy2(src, dest, *a, **kw):
+        out = real_copy2(src, dest, *a, **kw)
+        if str(src).endswith('SHA256SUMS'):
+            with open(dest, 'a') as handle:
+                handle.write(f"{'0' * 64}  extra.fits\n")
+        return out
+
+    monkeypatch.setattr(sr.shutil, 'copy2', corrupting_copy2)
+    with pytest.raises(sr.ExternalCatalogGateError,
+                       match='SHA256SUMS changed while'):
+        sr.stage_external_catalog('zz_ext', 'v9.1-test', root, 'peppar_v3', cand)
+    assert list((root / 'v9.1-test' / 'zz_ext' / 'catalogs').iterdir()) == []
+
+
+def test_readme_keeps_a_catalog_subdirectory(sr, tmp_path, monkeypatch):
+    root = _release(sr, monkeypatch, tmp_path)
+    cand = make_candidate(tmp_path / 'candidates', sums=False)
+    (cand / 'tables').mkdir()
+    for name in ('gctreasury_peppar.fits', 'gctreasury_peppar.fits.prov.json'):
+        (cand / name).rename(cand / 'tables' / name)
+    manifest = json.loads((cand / 'MANIFEST.json').read_text())
+    manifest['catalogs'] = ['tables/gctreasury_peppar.fits']
+    (cand / 'MANIFEST.json').write_text(json.dumps(manifest))
+    write_sums(cand)
+    field_dir, _ = sr.stage_external_catalog('zz_ext', 'v9.1-test', root,
+                                             'peppar_v3', cand)
+    readme = (field_dir / 'README.md').read_text()
+    assert ('- `tables/gctreasury_peppar.fits` (provenance: '
+            '`tables/gctreasury_peppar.fits.prov.json`)') in readme
+
+
 def test_a_refused_candidate_writes_nothing(sr, tmp_path, monkeypatch):
     root = _release(sr, monkeypatch, tmp_path)
     prov = _prov()
@@ -566,6 +723,20 @@ def test_cli_gates_every_candidate_before_staging_any(sr, tmp_path, monkeypatch)
                '--external-catalog', f'peppar_v3={good}',
                '--external-catalog', f'jwst1pass={bad}')
     assert rc == 2
+    assert not root.exists()
+
+
+def test_cli_refuses_the_same_product_named_twice(sr, tmp_path, monkeypatch,
+                                                  capsys):
+    root = _release(sr, monkeypatch, tmp_path)
+    first = make_candidate(tmp_path / 'a')
+    second = make_candidate(tmp_path / 'b')
+    with pytest.raises(SystemExit) as info:
+        _main(sr, '--release-root', str(root), '--stage',
+              '--external-catalog', f'peppar_v3={first}',
+              '--external-catalog', f'peppar_v3={second}')
+    assert info.value.code == 2
+    assert 'a PRODUCT is named twice' in capsys.readouterr().err
     assert not root.exists()
 
 
