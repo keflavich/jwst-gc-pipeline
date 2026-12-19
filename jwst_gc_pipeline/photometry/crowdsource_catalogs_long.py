@@ -5629,7 +5629,10 @@ def main(smoothing_scales={'f182m': 0.25, 'f187n':0.25, 'f212n':0.55,
     parser.add_option('--manual-frame-shard', dest='manual_frame_shard',
                       default='',
                       help=('"I/N": in the per-frame fit, process only frames '
-                            'whose index %% N == I.  Lets one phase be fanned out '
+                            'whose shard key %% N == I (the key is the frame\'s '
+                            'position in its pass, or in the filter\'s frame '
+                            'union when another pass also fits the frame).  '
+                            'Lets one phase be fanned out '
                             'across N independent small SLURM array tasks.  Default '
                             'empty = fit all frames (monolithic).'),
                       metavar='manual_frame_shard')
