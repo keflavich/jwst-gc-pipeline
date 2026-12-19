@@ -6025,6 +6025,8 @@ def main(smoothing_scales={'f182m': 0.25, 'f187n':0.25, 'f212n':0.55,
     from jwst_gc_pipeline.versioning.tags import assert_runnable_version
     _run_tag = assert_runnable_version('cataloging')
     print(f"cataloging: running under pipeline tag {_run_tag}")
+    from jwst_gc_pipeline.versioning.env_switches import collect_env_switches
+    print(f"cataloging: environment switches {collect_env_switches()}", flush=True)
 
     # Mosaic-mode photometry is retired: it cannot fit saturated stars (the
     # DQ_SATURATED gate only means something in the per-frame cal files) and
