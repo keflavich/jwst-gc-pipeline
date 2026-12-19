@@ -1448,6 +1448,36 @@ def test_guard_survives_a_two_digit_minor(sr, tmp_path):
     assert sr.refuse_older_version('v1.10-2026.12', root, False, 'f')[0]
 
 
+def test_a_new_two_digit_minor_is_newer_than_v1_9(sr, tmp_path):
+    """The ordering fallback (no staged copy of this field yet) compared names
+    as strings, so a NEW v1.10 was refused as 'older than v1.9'.  Found staging
+    the peppar v3 external catalog: `--version v1.10-2026.12` with v1.0-v1.9
+    on disk exited 2."""
+    root = _release_root(tmp_path, ('v1.0-2026.06', 'v1.8-2026.09',
+                                    'v1.9-2026.10'))
+    _staged_field(root, 'v1.9-2026.10')
+    for field in ('f', 'other', None):
+        assert not sr.refuse_older_version('v1.10-2026.12', root, False,
+                                           field)[0]
+    # A point release above v1.9 is newer as well.
+    assert not sr.refuse_older_version('v1.9.1-2026.12', root, False, 'f')[0]
+    # The fallback still refuses a NEW version that is genuinely older, and
+    # names the numerically newest release, not the lexicographic maximum.
+    (root / 'v1.10-2026.12').mkdir()
+    refuse, why = sr.refuse_older_version('v1.9.1-2026.12', root, False, 'f')
+    assert refuse and "('v1.10-2026.12')" in why
+    refuse, why = sr.refuse_older_version('v1.8.1-2026.12', root, False, None)
+    assert refuse and "('v1.10-2026.12')" in why
+
+
+def test_release_version_key_orders_numerically(sr):
+    names = ['v1.9-2026.10', 'v1.10-2026.12', 'v1.2-2026.08', 'v2.0-x',
+             'v1.9.1-2026.12']
+    assert sorted(names, key=sr.release_version_key) == [
+        'v1.2-2026.08', 'v1.9-2026.10', 'v1.9.1-2026.12', 'v1.10-2026.12',
+        'v2.0-x']
+
+
 def test_allow_older_version_is_what_permits_a_recut(sr, tmp_path):
     root = _release_root(tmp_path)
     _staged_field(root, 'v1.0-2026.06')
