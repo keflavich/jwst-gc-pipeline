@@ -17,7 +17,7 @@ from jwst_gc_pipeline.reduction import roman_tie_wcs as RT
 STEM = 'jw10678063001_02101_00001_nrca1'
 
 
-def _synthetic_frame(path, n=64, scale=0.031, v2_ref=-82.0, v3_ref=-497.0):
+def _synthetic_frame(path, n=64, scale=0.031, v2_ref=-82.0, v3_ref=-497.0, dec_ref=-28.97):
     from astropy import coordinates as coord
     from astropy import units as u
     from astropy.modeling import models as M
@@ -32,7 +32,7 @@ def _synthetic_frame(path, n=64, scale=0.031, v2_ref=-82.0, v3_ref=-497.0):
     m.meta.observation.visit_number = '001'
     wi = m.meta.wcsinfo
     wi.v2_ref, wi.v3_ref, wi.roll_ref = v2_ref, v3_ref, 90.2
-    wi.ra_ref, wi.dec_ref = 266.42, -28.97
+    wi.ra_ref, wi.dec_ref = 266.42, dec_ref
     wi.v3yangle, wi.vparity = -0.55, -1
     det2v = ((M.Shift(-n / 2) & M.Shift(-n / 2)) | (M.Scale(scale) & M.Scale(scale))
              | (M.Shift(wi.v2_ref) & M.Shift(wi.v3_ref)))
@@ -226,11 +226,8 @@ def test_fix_alignment_hook_order():
 # End to end: per-frame catalogue -> wcs_table_rows (crf GWCS + histogram bulk + tie) -> table ->
 # ensure_roman_frame_tie on the aligned frame -> the frame's WCS lands on the reference.
 
-def test_measure_then_apply_lands_on_reference(tmp_path):
-    from jwst_gc_pipeline.astrometry import roman_frame_tie as RF
-
-    n = 2048
-    crf = _synthetic_frame(tmp_path / f'{STEM}_destreak_o063_crf.fits', n=n)
+def _measure_inputs(tmp_path, crf, n, cat_name):
+    """Reference + per-frame catalogue for ``crf``: the true sky is the frame's WCS followed by a known map."""
     w, _ = _wcs(crf)
     rng = np.random.default_rng(7)
     ns = 4000
@@ -266,9 +263,22 @@ def test_measure_then_apply_lands_on_reference(tmp_path):
                 fits.Column(name='skycoord_centroid.dec', format='D', array=w(xn, yn)[1])]
     cat = fits.BinTableHDU.from_columns(cat_cols)
     cat.header['FILENAME'] = crf
-    catp = str(tmp_path / 'f212n_nrca1_o063_visit001_vgroup02101_exp00001_resbgsub_hybpsf_m7_daophot_basic.fits')
+    catp = str(tmp_path / cat_name)
     cat.writeto(catp)
+    return catp, refp, x, y, rat, dect
 
+
+CAT_NAME = 'f212n_nrca1_o063_visit001_vgroup02101_exp00001_resbgsub_hybpsf_m7_daophot_basic.fits'
+
+
+def test_measure_then_apply_lands_on_reference(tmp_path):
+    from jwst_gc_pipeline.astrometry import roman_frame_tie as RF
+
+    n = 2048
+    crf = _synthetic_frame(tmp_path / f'{STEM}_destreak_o063_crf.fits', n=n)
+    w, _ = _wcs(crf)
+    catp, refp, x, y, rat, dect = _measure_inputs(tmp_path, crf, n, CAT_NAME)
+    ra, dec = w(x, y)
     ref = RF.read_reference(refp, -9.6, -6.0)
     rows, flogs = RF.wcs_table_rows('o063', [catp], ref, 'f212n')
     assert len(rows) == 1 and flogs[0]['ok'] and flogs[0]['cat_vs_crf_mas'] < 1e-6
@@ -290,3 +300,64 @@ def test_measure_then_apply_lands_on_reference(tmp_path):
     assert np.sqrt(np.mean(dev ** 2)) < 0.15 and dev.max() < 0.4
     before = RT._sep_mas(ra, dec, rat, dect)
     assert before.min() > 3.0                                   # the uncorrected frame was several mas off
+
+
+def test_crf_dir_measures_on_the_regenerated_frame(tmp_path):
+    """A catalogue made on an older crf: --crf-dir measures (and fingerprints) the regenerated frame."""
+    from jwst_gc_pipeline.astrometry import roman_frame_tie as RF
+
+    n = 2048
+    old = _synthetic_frame(tmp_path / f'{STEM}_destreak_o063_crf.fits', n=n)
+    regen_dir = tmp_path / 'regen'
+    regen_dir.mkdir()
+    # the frame regenerated from _cal since the catalogue was made sits 5 mas north of the old one
+    regen = _synthetic_frame(regen_dir / f'{STEM}_destreak_o063_crf.fits', n=n, dec_ref=-28.97 + 5 / 3.6e6)
+    catp, refp, x, y, rat, dect = _measure_inputs(tmp_path, old, n, CAT_NAME)
+    ref = RF.read_reference(refp, -9.6, -6.0)
+
+    rows_old, _ = RF.wcs_table_rows('o063', [catp], ref, 'f212n')
+    rows, flogs = RF.wcs_table_rows('o063', [catp], ref, 'f212n', crf_dir=str(regen_dir))
+    assert len(rows) == 1 and flogs[0]['ok']
+    assert 4.0 < flogs[0]['cat_vs_crf_mas'] < 6.0               # the catalogue's sky vs the regenerated WCS
+    wr, shape = _wcs(regen)
+    fra, fdec = RT.fingerprint(wr, *RT.fingerprint_pixels(shape))
+    assert RT._sep_mas(np.asarray(rows[0]['fp_ra']), np.asarray(rows[0]['fp_dec']), fra, fdec).max() < 1e-6
+
+    def aligned_copy(name):
+        dst = str(tmp_path / name / f'{STEM}_destreak.fits')
+        os.makedirs(os.path.dirname(dst))
+        with open(regen, 'rb') as fi, open(dst, 'wb') as fo:
+            fo.write(fi.read())
+        return dst
+
+    # the map measured on the OLD crf is refused on the regenerated frame ...
+    t_old = str(tmp_path / 'old.ecsv')
+    Table(rows=rows_old).write(t_old, format='ascii.ecsv')
+    with pytest.raises(RuntimeError, match='differs from the one'):
+        RT.ensure_roman_frame_tie(aligned_copy('a'), t_old, verbose=False)
+    # ... the --crf-dir map applies, and lands the regenerated frame on the reference
+    t_new = str(tmp_path / 'new.ecsv')
+    Table(rows=rows).write(t_new, format='ascii.ecsv')
+    fn = aligned_copy('b')
+    assert RT.ensure_roman_frame_tie(fn, t_new, verbose=False) is not None
+    w1, _ = _wcs(fn)
+    dev = RT._sep_mas(*w1(x, y), rat, dect)
+    assert np.sqrt(np.mean(dev ** 2)) < 0.15
+
+    # the CLI passes --crf-dir through and records it
+    t_cli = str(tmp_path / 'cli.ecsv')
+    RF.main(['--catalog-dir', str(tmp_path), '--tiles', 'o063', '--reference', refp, '--wcs-table', t_cli,
+             '--crf-dir', str(regen_dir)])
+    tc = Table.read(t_cli)
+    assert RT._sep_mas(np.asarray(tc['fp_ra'][0]), np.asarray(tc['fp_dec'][0]), fra, fdec).max() < 1e-6
+    assert tc.meta['crf_dir'] == os.path.realpath(regen_dir)
+
+    # every frame must have been regenerated: a missing one is an error, not a skip
+    os.remove(regen)
+    with pytest.raises(FileNotFoundError, match='regenerate every'):
+        RF.wcs_table_rows('o063', [catp], ref, 'f212n', crf_dir=str(regen_dir))
+    # --crf-dir is image mode only: an argparse error (exit 2), not a catalogue-mode run
+    with pytest.raises(SystemExit) as ex:
+        RF.main(['--catalog-dir', str(regen_dir), '--tiles', 'o063', '--reference', refp,
+                 '--out-dir', str(tmp_path / 'o'), '--crf-dir', str(regen_dir)])
+    assert ex.value.code == 2
