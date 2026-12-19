@@ -2754,6 +2754,18 @@ class FrozenReleaseError(RuntimeError):
     """Writing into a release directory that already exists, without saying so."""
 
 
+def release_version_key(name):
+    """Sort key for a release directory name such as ``v1.10-2026.12``.
+
+    Orders by the numeric version parts, then by the full name, so ``v1.10``
+    sorts above ``v1.9``.  A plain string sort inverts at the first two-digit
+    minor.  Non-numeric parts count as 0.
+    """
+    version = name.split("-", 1)[0].lstrip("v")
+    parts = tuple(int(p) if p.isdigit() else 0 for p in version.split("."))
+    return (parts, name)
+
+
 def refuse_older_version(version, release_root, allow_older, field=None):
     """``(refuse, why)`` for writing into ``version``.
 
@@ -2764,9 +2776,11 @@ def refuse_older_version(version, release_root, allow_older, field=None):
       with no flag.  Of the four field directories written on 2026-08-17 it
       would have stopped three; ``v1.3-2026.08/arches`` was already
       ``max(existing)`` and stayed open, and still is.
-    * the comparison is lexicographic, so it inverts at the first two-digit
-      minor: with ``v1.9`` and ``v1.10`` on disk, ``v1.9`` (frozen) is writable
-      and ``v1.10`` (newest) is refused.
+    * the comparison was lexicographic, so it inverted at the first two-digit
+      minor: with ``v1.9`` and ``v1.10`` on disk, ``v1.9`` (frozen) was writable
+      and ``v1.10`` (newest) was refused -- as was a NEW ``v1.10`` with only
+      ``v1.9`` on disk.  The ordering fallback below now uses
+      ``release_version_key``.
 
     A directory holding a ``MANIFEST.json`` has been staged before, whatever its
     version string sorts as, so re-cutting it is the deliberate act the flag is
@@ -2786,11 +2800,13 @@ def refuse_older_version(version, release_root, allow_older, field=None):
                           f"({manifest}); re-cutting it rewrites a MANIFEST, "
                           f"README and CHECKSUMS whose checksums are cited")
     root = Path(release_root)
-    existing = sorted(p.name for p in root.iterdir()
-                      if p.is_dir() and p.name.startswith("v")) if root.is_dir() else []
-    if existing and version < max(existing):
-        return True, (f"'{version}', which is older than the newest release on "
-                      f"disk ('{max(existing)}')")
+    existing = [p.name for p in root.iterdir()
+                if p.is_dir() and p.name.startswith("v")] if root.is_dir() else []
+    if existing:
+        newest = max(existing, key=release_version_key)
+        if release_version_key(version) < release_version_key(newest):
+            return True, (f"'{version}', which is older than the newest release "
+                          f"on disk ('{newest}')")
     return False, ""
 
 
@@ -4185,13 +4201,7 @@ def latest_staged_version(field, release_root):
                    / "MANIFEST.json").is_file()]
     if not staged:
         return None
-
-    def key(name):
-        version = name.split("-", 1)[0].lstrip("v")
-        parts = tuple(int(p) if p.isdigit() else 0
-                      for p in version.split("."))
-        return (parts, name)
-    return max(staged, key=key)
+    return max(staged, key=release_version_key)
 
 
 def check_exposures(field, version, release_root):
