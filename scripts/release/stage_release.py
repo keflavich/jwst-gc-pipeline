@@ -2759,10 +2759,13 @@ def release_version_key(name):
 
     Orders by the numeric version parts, then by the full name, so ``v1.10``
     sorts above ``v1.9``.  A plain string sort inverts at the first two-digit
-    minor.  Non-numeric parts count as 0.
+    minor.  Non-numeric parts count as 0, so a malformed name sorts below the
+    real releases instead of blocking them.  ``isdecimal`` rather than
+    ``isdigit``: the latter accepts characters such as '²' that ``int``
+    rejects.
     """
     version = name.split("-", 1)[0].lstrip("v")
-    parts = tuple(int(p) if p.isdigit() else 0 for p in version.split("."))
+    parts = tuple(int(p) if p.isdecimal() else 0 for p in version.split("."))
     return (parts, name)
 
 

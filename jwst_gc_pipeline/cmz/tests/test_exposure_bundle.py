@@ -1478,6 +1478,32 @@ def test_release_version_key_orders_numerically(sr):
         'v2.0-x']
 
 
+def test_same_numeric_version_later_suffix_is_newer(sr):
+    assert (sr.release_version_key('v1.9-2026.10')
+            < sr.release_version_key('v1.9-2026.12'))
+
+
+def test_malformed_label_sorts_below_numeric_ones(sr):
+    """A malformed directory must never become 'the newest release on disk'
+    and refuse every real version.  `isdigit()` is true for '²' but `int()`
+    raises on it, so the key uses `isdecimal()`."""
+    k = sr.release_version_key
+    assert k('vNext') < k('v1.0-2026.06')
+    assert k('v1.9rc1-2026.12') < k('v1.9-2026.10')
+    assert k('v1.9²-2026.12') < k('v1.9-2026.10')
+
+
+def test_malformed_dir_on_disk_does_not_block_a_new_version(sr, tmp_path):
+    for name in ('v1.9-2026.10', 'vNext', 'v1.9rc1-2026.12',
+                 'v1.9²-2026.12'):
+        (tmp_path / name).mkdir()
+    assert not sr.refuse_older_version('v1.10-2026.12', tmp_path, False,
+                                       None)[0]
+    refuse, why = sr.refuse_older_version('v1.8-2026.12', tmp_path, False,
+                                          None)
+    assert refuse and "('v1.9-2026.10')" in why
+
+
 def test_allow_older_version_is_what_permits_a_recut(sr, tmp_path):
     root = _release_root(tmp_path)
     _staged_field(root, 'v1.0-2026.06')
