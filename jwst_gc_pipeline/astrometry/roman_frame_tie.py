@@ -34,6 +34,11 @@ Usage::
     python -P -m jwst_gc_pipeline.astrometry.roman_frame_tie \\
         --catalog-dir /orange/.../gc-treasury/F212N --filter f212n --tiles o063,o064 \\
         --reference roman_ref_radec.fits --out-dir /orange/.../prototype
+
+IMAGE MODE (``--wcs-table T.ecsv`` instead of ``--out-dir``) measures the same per-frame
+6-parameter maps from each frame's CURRENT crf GWCS and writes them, with a fingerprint
+of that WCS, for ``reduction.roman_tie_wcs`` to apply in ``fix_alignment``
+(``ROMAN_FRAME_TIE=1``).
 """
 import argparse
 import glob
@@ -52,7 +57,7 @@ from jwst_gc_pipeline.photometry.astrometry_offsets import measure_offset
 from jwst_gc_pipeline.reduction.roll_correction import _tangent, _untangent
 
 __all__ = ['tangent_arcsec', 'untangent_arcsec', 'parse_frame_name', 'fit_linear', 'apply_linear',
-           'measure_bulk', 'tie_frame', 'collate', 'run_tile', 'main']
+           'measure_bulk', 'tie_frame', 'collate', 'run_tile', 'wcs_table_rows', 'main']
 
 RAD2AS = 206264.80624709636
 FRAME_RE = re.compile(r'^(?P<filt>f\d+[nmw])_(?P<det>nrc[ab][1-5](?:long)?)_(?P<tile>o\d{3})_visit(?P<visit>\d{3})_'
@@ -278,6 +283,109 @@ def read_frame(path, qmax):
     return dict(ra=ra[s], dec=dec[s], m=-2.5 * np.log10(flux[s]), q=q[s], flags=flags[s])
 
 
+def _tie_one_frame(F, ref, rxi, reta, rb, tree, flog, tie_qmax, tie_qpct, min_n, model):
+    """Bulk (offset histogram) then same-star 6-parameter tie of one frame; updates ``flog``.
+
+    ``F``: frame dict with ra, dec, xi, eta, q, flags.  Returns (C, info) or raises TieFrameError.
+    """
+    # tie stars: clean fits.  Exposures with degraded PSFs (smear, o071 exp 6 / o072 exp 5-6) have few
+    # rows below the nominal qfit cut, so the cut rises to the frame's tie_qpct percentile.
+    clean = F['flags'] == 0
+    qcut = max(tie_qmax, float(np.percentile(F['q'][clean], tie_qpct))) if clean.any() else tie_qmax
+    cand = np.flatnonzero((F['q'] < qcut) & clean)
+    flog.update(qcut=qcut, n_cand=int(len(cand)), q_median=float(np.median(F['q'])))
+    if len(cand) < min_n:
+        raise TieFrameError(f'only {len(cand)} tie candidates')
+    fx, fy = F['xi'][cand], F['eta'][cand]
+    near = np.flatnonzero((rxi > fx.min() - BULK_REF_MARGIN_ARCSEC) & (rxi < fx.max() + BULK_REF_MARGIN_ARCSEC)
+                          & (reta > fy.min() - BULK_REF_MARGIN_ARCSEC) & (reta < fy.max() + BULK_REF_MARGIN_ARCSEC))
+    sub = cand
+    if len(cand) > BULK_NMAX:
+        sub = np.sort(np.random.default_rng(0).choice(cand, BULK_NMAX, replace=False))
+    bulk = measure_bulk(F['ra'][sub], F['dec'][sub], ref['ra'][near], ref['dec'][near], context=flog['file'])
+    flog.update(bulk_hist_mas=[float(bulk['dra']), float(bulk['ddec'])], bulk_contrast=float(bulk['contrast']),
+                bulk_window_arcsec=float(bulk['window_arcsec']), bulk_swept=bool(bulk['swept']))
+    C, info, _ = tie_frame(fx, fy, rxi[rb], reta[rb], tree, (bulk['dra'] / 1e3, bulk['ddec'] / 1e3),
+                           min_n=min_n, model=model)
+    return C, info
+
+
+def _reference_tree(ref, frames_xieta, ra0, dec0):
+    """Reference tangent coordinates, the indices inside the frames' footprint (+1") and their KD-tree."""
+    rxi, reta = tangent_arcsec(ref['ra'], ref['dec'], ra0, dec0)
+    box = np.zeros(len(rxi), bool)
+    for xi, eta in frames_xieta:
+        box |= ((rxi > xi.min() - 1) & (rxi < xi.max() + 1) & (reta > eta.min() - 1) & (reta < eta.max() + 1))
+    rb = np.flatnonzero(box)
+    return rxi, reta, rb, cKDTree(np.c_[rxi[rb], reta[rb]])
+
+
+def wcs_table_rows(tile, paths, ref, filt, tie_qmax=0.1, tie_qpct=20.0, keep_qmax=1.0, min_n=50):
+    """Per-frame Roman maps for the IMAGE-level tie (``reduction.roman_tie_wcs``).
+
+    Positions come from each frame's CURRENT crf GWCS (the catalogue's FILENAME) at the catalogue's
+    (x_fit, y_fit), not from the catalogue's stored sky columns, so the map and the WCS fingerprint
+    stored with it describe the same WCS.  Returns (rows, frame_log).
+    """
+    from jwst.datamodels import ImageModel
+    from jwst_gc_pipeline.reduction.roman_tie_wcs import fingerprint, fingerprint_pixels, frame_key
+
+    frames = []
+    for p in sorted(paths):
+        meta = parse_frame_name(os.path.basename(p))
+        with fits.open(p, memmap=True) as h:
+            d = h[1].data
+            crf = os.path.normpath(h[1].header['FILENAME'])
+            x, y = np.asarray(d['x_fit'], float), np.asarray(d['y_fit'], float)
+            flux, q, flags = np.asarray(d['flux_fit'], float), np.asarray(d['qfit'], float), np.asarray(d['flags'], int)
+            rac = np.asarray(d['skycoord_centroid.ra'], float)
+            decc = np.asarray(d['skycoord_centroid.dec'], float)
+        s = np.isfinite(x) & np.isfinite(y) & (flux > 0) & np.isfinite(q) & (q < keep_qmax)
+        with ImageModel(crf) as m:
+            w = m.meta.wcs
+            shape = m.data.shape
+        ra, dec = (np.asarray(v, float) for v in w(x[s], y[s]))
+        # fits off the GWCS bounding box evaluate to NaN; one NaN would void every min/max footprint cut below
+        fin = np.isfinite(ra) & np.isfinite(dec)
+        s = np.flatnonzero(s)[fin]
+        ra, dec = ra[fin], dec[fin]
+        ok = np.isfinite(rac[s]) & np.isfinite(decc[s])
+        cat_dev = float(np.max(np.hypot((ra[ok] - rac[s][ok]) * np.cos(np.radians(dec[ok])), dec[ok] - decc[s][ok])) * 3.6e6) \
+            if ok.any() else float('nan')
+        frames.append(dict(meta=meta, path=p, crf=crf, wcs=w, shape=shape, cat_vs_crf_mas=cat_dev,
+                           F=dict(ra=ra, dec=dec, m=-2.5 * np.log10(flux[s]), q=q[s], flags=flags[s])))
+    ra0 = float(np.median(np.concatenate([f['F']['ra'] for f in frames])))
+    dec0 = float(np.median(np.concatenate([f['F']['dec'] for f in frames])))
+    for f in frames:
+        f['F']['xi'], f['F']['eta'] = tangent_arcsec(f['F']['ra'], f['F']['dec'], ra0, dec0)
+    rxi, reta, rb, tree = _reference_tree(ref, [(f['F']['xi'], f['F']['eta']) for f in frames], ra0, dec0)
+    rows, flogs = [], []
+    for f in frames:
+        meta = f['meta']
+        flog = dict(file=os.path.basename(f['path']), crf=os.path.basename(f['crf']), exp=meta['exp'], det=meta['det'],
+                    n_rows=int(len(f['F']['xi'])), cat_vs_crf_mas=f['cat_vs_crf_mas'])
+        try:
+            C, info = _tie_one_frame(f['F'], ref, rxi, reta, rb, tree, flog, tie_qmax, tie_qpct, min_n, 'linear')
+        except TieFrameError as err:
+            flog.update(ok=False, error=str(err))
+            flogs.append(flog)
+            continue
+        fpx, fpy = fingerprint_pixels(f['shape'])
+        fra, fdec = fingerprint(f['wcs'], fpx, fpy)
+        rows.append(dict(frame=frame_key(f['crf']), tile=tile, filter=filt, det=meta['det'], visit=meta['visit'],
+                         exp=meta['exp'], ra0=ra0, dec0=dec0,
+                         c11=C[0, 0], c12=C[0, 1], c13=C[0, 2], c21=C[1, 0], c22=C[1, 1], c23=C[1, 2],
+                         n=int(info['n_used']), rsig_mas=float(max(info['rsig_mas'])),
+                         shift_x_mas=info['shift_mas'][0], shift_y_mas=info['shift_mas'][1],
+                         rot_arcsec=info['rot_arcsec'], scale_ppm=info['scale_ppm'],
+                         fp_x=fpx, fp_y=fpy, fp_ra=fra, fp_dec=fdec,
+                         catalog=os.path.basename(f['path']), crf=os.path.basename(f['crf']),
+                         cat_vs_crf_mas=f['cat_vs_crf_mas']))
+        flog.update(ok=True, **{k: info[k] for k in ('n_used', 'rsig_mas', 'shift_mas', 'rot_arcsec', 'scale_ppm')})
+        flogs.append(flog)
+    return rows, flogs
+
+
 def run_tile(tile, paths, ref, out_dir, tie_qmax=0.1, tie_qpct=20.0, keep_qmax=1.0, collate_r=0.03, min_n=50,
              model='linear'):
     frames = []
@@ -299,26 +407,8 @@ def run_tile(tile, paths, ref, out_dir, tie_qmax=0.1, tie_qpct=20.0, keep_qmax=1
     by_exp = {}
     for meta, p, F in frames:
         flog = dict(file=os.path.basename(p), exp=meta['exp'], det=meta['det'], n_rows=int(len(F['xi'])))
-        # tie stars: clean fits.  Exposures with degraded PSFs (smear, o071 exp 6 / o072 exp 5-6) have few
-        # rows below the nominal qfit cut, so the cut rises to the frame's tie_qpct percentile.
-        clean = F['flags'] == 0
-        qcut = max(tie_qmax, float(np.percentile(F['q'][clean], tie_qpct))) if clean.any() else tie_qmax
-        cand = np.flatnonzero((F['q'] < qcut) & clean)
-        flog.update(qcut=qcut, n_cand=int(len(cand)), q_median=float(np.median(F['q'])))
         try:
-            if len(cand) < min_n:
-                raise TieFrameError(f'only {len(cand)} tie candidates')
-            fx, fy = F['xi'][cand], F['eta'][cand]
-            near = np.flatnonzero((rxi > fx.min() - BULK_REF_MARGIN_ARCSEC) & (rxi < fx.max() + BULK_REF_MARGIN_ARCSEC)
-                                  & (reta > fy.min() - BULK_REF_MARGIN_ARCSEC) & (reta < fy.max() + BULK_REF_MARGIN_ARCSEC))
-            sub = cand
-            if len(cand) > BULK_NMAX:
-                sub = np.sort(np.random.default_rng(0).choice(cand, BULK_NMAX, replace=False))
-            bulk = measure_bulk(F['ra'][sub], F['dec'][sub], ref['ra'][near], ref['dec'][near], context=flog['file'])
-            flog.update(bulk_hist_mas=[float(bulk['dra']), float(bulk['ddec'])], bulk_contrast=float(bulk['contrast']),
-                        bulk_window_arcsec=float(bulk['window_arcsec']), bulk_swept=bool(bulk['swept']))
-            C, info, _ = tie_frame(fx, fy, rxi[rb], reta[rb], tree, (bulk['dra'] / 1e3, bulk['ddec'] / 1e3),
-                                   min_n=min_n, model=model)
+            C, info = _tie_one_frame(F, ref, rxi, reta, rb, tree, flog, tie_qmax, tie_qpct, min_n, model)
             flog.update(ok=True, C=C.tolist(), **info)
             X, Y = apply_linear(C, F['xi'], F['eta'])
         except TieFrameError as err:
@@ -359,30 +449,57 @@ def main(argv=None):
     ap.add_argument('--ref-mag-max', type=float, default=-6.0)
     ap.add_argument('--ref-parity', choices=['even', 'odd'], default=None,
                     help='use only reference rows with even/odd IDX (hold-out tests)')
-    ap.add_argument('--out-dir', required=True)
+    ap.add_argument('--out-dir', help='catalogue mode: directory for the tied/raw collations')
+    ap.add_argument('--wcs-table', help='image mode: write the per-frame map table for reduction.roman_tie_wcs '
+                                        'to this ECSV (refuses to overwrite) instead of collating catalogues')
     ap.add_argument('--tie-qmax', type=float, default=0.1)
     ap.add_argument('--collate-r', type=float, default=0.03, help='arcsec')
     ap.add_argument('--model', choices=['linear', 'shift'], default='linear',
                     help='per-frame map applied: 6-parameter linear, or translation only')
     a = ap.parse_args(argv)
-    cat_dir = os.path.realpath(a.catalog_dir)
-    out_dir = os.path.realpath(a.out_dir)
-    if out_dir == cat_dir or out_dir.startswith(cat_dir + os.sep):
-        sys.exit('refusing to write inside the input catalogue directory')
-    os.makedirs(out_dir, exist_ok=True)
+    if (a.out_dir is None) == (a.wcs_table is None):
+        ap.error('give exactly one of --out-dir (catalogue mode) or --wcs-table (image mode)')
+    if a.wcs_table is not None:
+        if a.model != 'linear':
+            ap.error('--wcs-table writes 6-parameter maps; --model shift is catalogue-mode only')
+        if os.path.exists(a.wcs_table):
+            sys.exit(f'{a.wcs_table} exists; refusing to overwrite a Roman-tie table')
+    else:
+        cat_dir = os.path.realpath(a.catalog_dir)
+        out_dir = os.path.realpath(a.out_dir)
+        if out_dir == cat_dir or out_dir.startswith(cat_dir + os.sep):
+            sys.exit('refusing to write inside the input catalogue directory')
+        os.makedirs(out_dir, exist_ok=True)
     ref = read_reference(a.reference, a.ref_mag_min, a.ref_mag_max, a.ref_parity)
     print(f'reference: {len(ref["ra"])} rows from {ref["file"]}', flush=True)
+    rows, flogs = [], []
     for tile in a.tiles.split(','):
         paths = glob.glob(os.path.join(a.catalog_dir, f'{a.filter}_nrc*_{tile}_visit*_exp*_{a.stage}.fits'))
         paths = [p for p in paths if parse_frame_name(os.path.basename(p)) is not None]
         if not paths:
             print(f'{tile}: no frames', flush=True)
             continue
+        if a.wcs_table is not None:
+            tr, tl = wcs_table_rows(tile, paths, ref, a.filter, tie_qmax=a.tie_qmax)
+            rows += tr
+            flogs += [dict(tile=tile, **f) for f in tl]
+            print(f'{tile}: {len(tr)}/{len(tl)} frames tied', flush=True)
+            continue
         log = run_tile(tile, paths, ref, out_dir, tie_qmax=a.tie_qmax, collate_r=a.collate_r, model=a.model)
         ok = [f for f in log['frames'] if f['ok']]
         rs = np.median([np.mean(f['rsig_mas']) for f in ok]) if ok else np.nan
         print(f"{tile}: {len(ok)}/{len(log['frames'])} frames tied, median per-star rsig {rs:.2f} mas, "
               f"{log['tied_n_stars']} collated stars", flush=True)
+    if a.wcs_table is not None:
+        from astropy.table import Table
+        t = Table(rows=rows)
+        t.meta.update(reference=ref['file'], ref_epoch=ref['epoch'], ref_mag_range=[a.ref_mag_min, a.ref_mag_max],
+                      ref_parity=a.ref_parity, catalog_dir=os.path.realpath(a.catalog_dir), stage=a.stage,
+                      filter=a.filter, tie_qmax=a.tie_qmax, map_convention="xi' = c11 xi + c12 eta + c13, "
+                      "eta' = c21 xi + c22 eta + c23; arcsec, gnomonic about (ra0, dec0), xi east, eta north",
+                      refused=json.loads(json.dumps([f for f in flogs if not f.get('ok')], default=float)))
+        t.write(a.wcs_table, format='ascii.ecsv', overwrite=False)
+        print(f'{a.wcs_table}: {len(t)} frame maps, {sum(not f.get("ok") for f in flogs)} frames refused', flush=True)
 
 
 if __name__ == '__main__':
