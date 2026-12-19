@@ -388,14 +388,35 @@ def purity_estimate(r_on, r_off, r_real, min_contrast=0.2):
 # evaluation of one (field, variant)
 # ---------------------------------------------------------------------------
 
+def subtract_background(img, bg, filt):
+    """``img`` minus its background.
+
+    The background is the run's smoothed-bg map ``bg`` where that map is
+    finite, and a ``6 x FWHM`` median filter of ``img`` where it is not (no
+    map at all, or the map's masked pixels).  Without the fallback a NaN in
+    the map made the pixel NaN, which :func:`matched_filter_snr` reads as zero
+    signal: a star there scores S/N ~0, so a variant whose smoothed-bg map is
+    more heavily masked loses companion confirmations (``r_on``/``r_real``)
+    and residual extrema for a reason that has nothing to do with its
+    photometry.  On the cutab x0500 F480M run with the integrated background
+    the map was 19% finite against 81% for the data mosaic.
+    """
+    size = int(6 * fwhm_pix(filt)) | 1
+    if bg is None:
+        return img - ndimage.median_filter(np.nan_to_num(img), size)
+    out = img - bg
+    hole = ~np.isfinite(bg) & np.isfinite(img)
+    if hole.any():
+        local = img - ndimage.median_filter(np.nan_to_num(img), size)
+        out[hole] = local[hole]
+    return out
+
+
 def _companion_snr_map(rdir, filt, spec, phase=None):
     prod = find_products(rdir, filt, phase)
     img, err, wcs, _ = _image(prod['data'])
-    if prod['smoothed_bg'] is not None:
-        bg = _image(prod['smoothed_bg'])[0]
-        img = img - bg
-    else:
-        img = img - ndimage.median_filter(np.nan_to_num(img), int(6 * fwhm_pix(filt)) | 1)
+    bg = _image(prod['smoothed_bg'])[0] if prod['smoothed_bg'] is not None else None
+    img = subtract_background(img, bg, filt)
     fr = Frame(spec, wcs, img.shape)
     snr, _ = matched_filter_snr(img, err, fwhm_pix(filt), fr.mask())
     return snr, fr
@@ -407,7 +428,8 @@ def _residual_snr(spec, prod):
     ``(frame, inner_mask, snr_map, scale)``."""
     res, err, wcs, _ = _image(prod['residual'])
     if prod['smoothed_bg'] is not None:
-        res = res - _image(prod['smoothed_bg'])[0]
+        res = subtract_background(res, _image(prod['smoothed_bg'])[0],
+                                  spec['filters'][0])
     fr = Frame(spec, wcs, res.shape)
     inner = fr.mask()
     snr_map, scale = matched_filter_snr(res, err, fwhm_pix(spec['filters'][0]), inner)
