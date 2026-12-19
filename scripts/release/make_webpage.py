@@ -1856,18 +1856,24 @@ def render_exposures(field, exposures, base, app_link, multi,
     out.append(_coverage_note(field, exposures))
     # How the frames were placed is per frame (`link_mode`): frozen copies
     # under `stage_release.py --copy-exposures`, links otherwise (issue #1399).
-    if all(f.get("link_mode") == "copy" for f in exposures):
+    n_copied = sum(1 for f in exposures if f.get("link_mode") == "copy")
+    if n_copied == len(exposures):
         placement = ("These are frozen copies made when the release was staged, "
                      "verified against their source as they were copied and "
                      "covered by <code>CHECKSUMS.sha256</code>; a later "
                      "re-reduction does not change them.")
     else:
-        placement = ("These are the pipeline's live products rather than "
-                     "frozen copies: a re-reduction can replace a frame, so a "
-                     "frame here can become an older generation than the "
-                     "pipeline now holds, or rewrite it in place, so it changes "
-                     "under this page; they are not covered by "
-                     "<code>CHECKSUMS.sha256</code>.")
+        live = ("a re-reduction can replace a frame, so a frame here can "
+                "become an older generation than the pipeline now holds, or "
+                "rewrite it in place, so it changes under this page; they are "
+                "not covered by <code>CHECKSUMS.sha256</code>.")
+        placement = (
+            f"These are the pipeline's live products rather than frozen "
+            f"copies: {live}" if not n_copied else
+            f"{n_copied:,} of these {len(exposures):,} frames are frozen "
+            f"copies, made when the release was staged and covered by "
+            f"<code>CHECKSUMS.sha256</code>; the rest are links to the "
+            f"pipeline's live products: {live}")
     out.append(
         "<p class=muted>The last detector-frame product differs by field and "
         "filter: <code>_crf</code> is the Stage-3 outlier/CR-flagged frame where "

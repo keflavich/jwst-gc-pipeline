@@ -342,6 +342,92 @@ def test_readme_states_the_exposures_are_not_frozen(sr, eb, tmp_path, nircam_fie
     assert 'no additional storage' in readme
 
 
+# How the frames were placed, stated from the SET of `link_mode`s: one case
+# per combination, so no combination can borrow another's sentence (a
+# hardlink+symlink tree once read "a MIX of frozen copies and links").
+_PLACEMENT_CASES = [
+    (['hardlink'] * 3,
+     "**These are HARDLINKS to the pipeline's own frames, not frozen copies.**"),
+    (['symlink'] * 3,
+     "**These are SYMLINKS to the pipeline's own frames, not frozen copies.**"),
+    (['hardlink', 'symlink', 'hardlink'],
+     "**These are LINKS (some hard, some symbolic) to the pipeline's own "
+     "frames, not frozen copies.**"),
+    (['copy', 'hardlink', 'hardlink'],
+     "**1 of these 3 frames are FROZEN COPIES, covered by "
+     "`CHECKSUMS.sha256`; the rest are HARDLINKS to the pipeline's own "
+     "frames.**"),
+    (['copy', 'copy', 'symlink'],
+     "**2 of these 3 frames are FROZEN COPIES, covered by "
+     "`CHECKSUMS.sha256`; the rest are SYMLINKS to the pipeline's own "
+     "frames.**"),
+    (['copy', 'hardlink', 'symlink'],
+     "**1 of these 3 frames are FROZEN COPIES, covered by "
+     "`CHECKSUMS.sha256`; the rest are LINKS (some hard, some symbolic) to "
+     "the pipeline's own frames.**"),
+    (['hardlink', None, 'hardlink'],
+     "**These are LINKS to the pipeline's own frames, not frozen copies.**"),
+    (['copy'] * 3, '**These are FROZEN COPIES**'),
+]
+
+
+def _frames_placed(eb, tmp_path, modes):
+    frames = []
+    for i, mode in enumerate(modes):
+        name = f'jw01182001001_01101_0000{i + 1}_nrca1_cal.fits'
+        frames.append({'category': eb.EXPOSURE_CATEGORY,
+                       'kind': eb.EXPOSURE_KIND,
+                       'src': str(tmp_path / 'src' / name),
+                       'dest': 'exposures/F212N/' + name, 'filter': 'F212N',
+                       'observation': None, 'iteration': None,
+                       'size_bytes': 2880, 'link_mode': mode})
+    return frames
+
+
+@pytest.mark.parametrize('modes, headline', _PLACEMENT_CASES,
+                         ids=['+'.join(map(str, m)) for m, _ in _PLACEMENT_CASES])
+def test_readme_states_the_placement_from_the_set_of_modes(sr, eb, tmp_path,
+                                                          modes, headline):
+    sr.write_readme(tmp_path, 'f', 'v9', _frames_placed(eb, tmp_path, modes),
+                    'copy')
+    readme = (tmp_path / 'README.md').read_text()
+    assert headline in readme
+    if 'copy' not in modes:
+        # a tree with no copy must not mention copies as present
+        assert 'FROZEN COPIES' not in readme
+    else:
+        # ...and one with copies must not call them "not frozen copies"
+        assert 'not frozen copies' not in readme
+    if set(modes) != {'copy'}:
+        assert '**These are FROZEN COPIES**' not in readme
+
+
+@pytest.mark.parametrize('modes, expected', [
+    (['hardlink', 'symlink'], "These are the pipeline's live products"),
+    (['copy', 'hardlink', 'symlink'], '1 of these 3 frames are frozen copies'),
+    (['copy', 'copy'], 'These are frozen copies made when the release'),
+])
+def test_page_states_the_placement_from_the_set_of_modes(mw, sr, eb,
+                                                        nircam_field, modes,
+                                                        expected):
+    manifest = _manifest(sr, eb, nircam_field)
+    frames = [f for f in manifest['files']
+              if f['category'] == eb.EXPOSURE_CATEGORY]
+    template = frames[0]
+    manifest['files'] = [f for f in manifest['files'] if f not in frames]
+    for i, mode in enumerate(modes):
+        frame = dict(template, link_mode=mode,
+                     dest=template['dest'].replace('.fits', f'_{i}.fits'))
+        manifest['files'].append(frame)
+    page = mw.render_field_page('f', manifest, None)
+    assert expected in page
+    if 'copy' not in modes:
+        assert 'frames are frozen copies' not in page
+        assert 'These are frozen copies' not in page
+    else:
+        assert 'rather than frozen copies' not in page
+
+
 # ---- frozen copies (--copy-exposures, issue #1399) ----
 def _sha(path):
     return hashlib.sha256(open(path, 'rb').read()).hexdigest()
@@ -443,6 +529,85 @@ def test_copy_space_is_checked_before_anything_is_written(
     assert not (tmp_path / 'releases').exists()
 
 
+def test_a_full_stage_space_refusal_exits_2_and_writes_nothing(
+        sr, eb, tmp_path, nircam_field, monkeypatch, capsys):
+    """`main` stages through `stage_or_refuse`: a refused copy must come back
+    as exit code 2, the code of every other refusal, or a wrapper script
+    reads it as a staged release."""
+    import collections
+    usage = collections.namedtuple('usage', 'total used free')
+    monkeypatch.setattr(eb.shutil, 'disk_usage',
+                        lambda path: usage(10 ** 12, 10 ** 12 - 10, 10))
+    mosaic = _science(nircam_field['mosaic'])
+    mosaic['dest'] = str(sr.assign_dest(mosaic, 'f'))
+    items = [mosaic] + eb.discover_exposures([mosaic])
+    for it in items:
+        it.setdefault('dest', str(sr.assign_dest(it, 'f')))
+        it['size_bytes'] = os.path.getsize(it['src'])
+    root = tmp_path / 'releases'
+    monkeypatch.setattr(sr, 'GLOBUS_COLLECTION_ROOT', root)
+    field_dir, rc = sr.stage_or_refuse(items, 'f', 'v9-test', root, 'copy',
+                                       True, continuity_gate='test',
+                                       copy_exposures=True)
+    assert (field_dir, rc) == (None, 2)
+    assert "REFUSING TO STAGE 'f'" in capsys.readouterr().err
+    assert not root.exists()
+
+
+def test_a_cached_digest_is_reused_only_for_the_same_size(
+        sr, eb, tmp_path, nircam_field):
+    """A kept copy reuses the previous manifest's sha256 only when that entry
+    also records the file's size; a stale entry is re-hashed, not trusted."""
+    field_dir, first = _stage(sr, eb, tmp_path, nircam_field,
+                              copy_exposures=True)
+    frame = next(f for f in first['files']
+                 if f['category'] == eb.EXPOSURE_CATEGORY)
+    frame['sha256'] = '0' * 64
+    frame['size_bytes'] += 1
+    (field_dir / 'MANIFEST.json').write_text(json.dumps(first))
+    _, second = _stage(sr, eb, tmp_path, nircam_field, copy_exposures=True,
+                       allow_older=True)
+    again = next(f for f in second['files'] if f['dest'] == frame['dest'])
+    assert again['sha256'] == _sha(field_dir / frame['dest']) != '0' * 64
+
+
+def test_restaging_recopies_a_source_rewritten_at_the_same_size(
+        sr, eb, tmp_path, nircam_field):
+    """Same size, new bytes, new mtime: the mtime is what says the kept copy
+    is not this source any more (a re-drizzle keeps the byte count)."""
+    field_dir, first = _stage(sr, eb, tmp_path, nircam_field,
+                              copy_exposures=True)
+    frame = next(f for f in first['files']
+                 if f['category'] == eb.EXPOSURE_CATEGORY)
+    src = frame['src']
+    size = os.path.getsize(src)
+    with open(src, 'r+b') as handle:          # same length, different bytes
+        handle.seek(size - 8)
+        handle.write(b'REDUCED!')
+    stat = os.stat(src)
+    os.utime(src, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10 ** 10))
+    assert os.path.getsize(src) == size
+    _, second = _stage(sr, eb, tmp_path, nircam_field, copy_exposures=True,
+                       allow_older=True)
+    again = next(f for f in second['files'] if f['dest'] == frame['dest'])
+    assert (field_dir / frame['dest']).read_bytes() == open(src, 'rb').read()
+    assert again['sha256'] == _sha(src) != frame['sha256']
+
+
+def test_a_symlink_at_dest_is_not_a_frozen_copy(sr, tmp_path):
+    """A symlink to a file that matches the source's size and mtime is still
+    a link: the release would serve whatever it points at later."""
+    import shutil
+    src = tmp_path / 'src.fits'
+    src.write_bytes(b'frame' * 1000)
+    copy = tmp_path / 'copy.fits'
+    shutil.copy2(src, copy)
+    link = tmp_path / 'link.fits'
+    link.symlink_to(copy)
+    assert sr._is_frozen_copy_of(copy, src.stat()) is True
+    assert sr._is_frozen_copy_of(link, src.stat()) is False
+
+
 def test_copy_space_keeps_a_reserve(eb, tmp_path, monkeypatch):
     """Fits in the free space but not with 2% of the filesystem left over."""
     import collections
@@ -464,6 +629,29 @@ def test_copy_frame_refuses_a_copy_that_does_not_verify(eb, tmp_path,
     with pytest.raises(eb.ExposureCopyError, match='does not verify'):
         eb.copy_frame(src, dest)
     assert list(dest.parent.iterdir()) == []      # no dest, no partial file
+
+
+def test_copy_frame_refuses_a_source_rewritten_during_the_copy(eb, tmp_path,
+                                                              monkeypatch):
+    """The copy is hashed from the stream it writes, so a torn copy of a
+    frame being rewritten still verifies against itself.  The source's
+    inode/size/mtime before and after is the check that catches it."""
+    src = tmp_path / 'src.fits'
+    src.write_bytes(b'frame' * 1000)
+    dest = tmp_path / 'out' / 'src.fits'
+    dest.parent.mkdir()
+    real_copystat = eb.shutil.copystat
+
+    def copystat_then_rewrite(a, b, *args, **kwargs):
+        real_copystat(a, b, *args, **kwargs)
+        with open(src, 'ab') as handle:     # a reduction writing meanwhile
+            handle.write(b'more')
+
+    monkeypatch.setattr(eb.shutil, 'copystat', copystat_then_rewrite)
+    with pytest.raises(eb.ExposureCopyError,
+                       match='changed while it was being copied'):
+        eb.copy_frame(src, dest)
+    assert list(dest.parent.iterdir()) == []
 
 
 def test_copy_frame_replaces_a_hardlink_without_touching_the_source(
@@ -504,6 +692,28 @@ def test_exposures_only_copies_and_checksums_the_frames(
         assert f['sha256'] == _sha(field_dir / f['dest'])
 
 
+def test_exposures_only_rehashes_a_kept_copy_with_a_stale_size(
+        sr, eb, tmp_path, nircam_field, monkeypatch):
+    field_dir = _staged_release(sr, eb, tmp_path, nircam_field)
+    monkeypatch.setattr(sr, 'GLOBUS_COLLECTION_ROOT', tmp_path / 'releases')
+    monkeypatch.setattr(sr, 'field_release_dir',
+                        lambda field, version, root: field_dir)
+    monkeypatch.setitem(sr.FIELDS, 'f', {'data_dir': nircam_field['root']})
+    sr.stage_exposures_only('f', 'v9-test', tmp_path / 'releases',
+                            allow_older=True, copy=True)
+    manifest = json.loads((field_dir / 'MANIFEST.json').read_text())
+    frame = next(f for f in manifest['files']
+                 if f['category'] == eb.EXPOSURE_CATEGORY)
+    frame['sha256'] = '0' * 64
+    frame['size_bytes'] += 1
+    (field_dir / 'MANIFEST.json').write_text(json.dumps(manifest))
+    sr.stage_exposures_only('f', 'v9-test', tmp_path / 'releases',
+                            allow_older=True, copy=True)
+    after = json.loads((field_dir / 'MANIFEST.json').read_text())
+    again = next(f for f in after['files'] if f['dest'] == frame['dest'])
+    assert again['sha256'] == _sha(field_dir / frame['dest']) != '0' * 64
+
+
 def test_prune_removes_orphaned_staged_copies_but_not_unknown_files(sr, tmp_path):
     """A copy the previous manifest records is the release's own copy and is
     removed when no longer claimed; a real file nothing recorded is left."""
@@ -533,6 +743,10 @@ def test_check_exposures_on_a_copied_release(sr, eb, tmp_path, nircam_field,
     os.remove(field_dir / frame['dest'])     # but a missing copy is not
     assert sr.check_exposures('f', 'v9-test', tmp_path / 'releases') == 1
     assert 'frozen copy is missing' in capsys.readouterr().out
+    (field_dir / frame['dest']).write_bytes(b'truncated')   # nor a wrong size
+    assert sr.check_exposures('f', 'v9-test', tmp_path / 'releases') == 1
+    assert (f"frozen copy is 9 bytes, MANIFEST says {frame['size_bytes']}"
+            in capsys.readouterr().out)
 
 
 def test_cli_copy_implies_copy_exposures(sr, eb, tmp_path, nircam_field,

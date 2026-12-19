@@ -2687,6 +2687,19 @@ def _exposures_from_disk(field, version, field_dir):
     return items
 
 
+def stage_or_refuse(items, field, *args, **kwargs):
+    """`stage()` as ``main`` runs it: ``(field_dir, 0)``, or ``(None, 2)``
+    with the reason on stderr when a frozen copy is refused (not enough
+    space, a copy that does not verify, a source rewritten mid-copy).  Exit
+    code 2 is every other staging refusal's, so a wrapper script does not
+    read a refused copy as a staged release."""
+    try:
+        return stage(items, field, *args, **kwargs), 0
+    except exposure_bundle.ExposureCopyError as err:
+        print(f"\nREFUSING TO STAGE '{field}': {err}", file=sys.stderr)
+        return None, 2
+
+
 def prune_exposure_orphans(field_dir, keep_dests, staged_copies=()):
     """Remove staged exposure links (and staged copies) this release no longer
     claims.
@@ -2906,7 +2919,12 @@ def stage_exposures_only(field, version, release_root, from_disk=False,
     for it, src, dest, src_stat, kept in plan:
         dest.parent.mkdir(parents=True, exist_ok=True)
         if copy:
-            prior_sha = (prior_frames.get(it["dest"]) or {}).get("sha256")
+            # A kept copy reuses the digest the previous staging recorded
+            # only when that entry also records this size, as `stage()` does.
+            prior_entry = prior_frames.get(it["dest"]) or {}
+            prior_sha = (prior_entry.get("sha256")
+                         if prior_entry.get("size_bytes") == src_stat.st_size
+                         else None)
             it["sha256"] = (prior_sha or sha256sum(dest)) if kept \
                 else exposure_bundle.copy_frame(src, dest)
             it["link_mode"] = "copy"
@@ -3915,11 +3933,40 @@ def check_exposures(field, version, release_root):
 
 
 def _link_mode_phrase(exposures):
-    """How the frames were placed, in README prose -- derived, never asserted."""
-    return {"copy": "FROZEN COPIES", "hardlink": "HARDLINKS",
-            "symlink": "SYMLINKS",
-            "mixed": "a MIX of frozen copies and links"}.get(
-                exposure_bundle.link_mode_summary(exposures), "LINKS")
+    """How the LINKED frames were placed, in README prose -- derived from the
+    set of their `link_mode`s, never asserted.
+
+    Frozen copies are not links and are left out here: a release can hold
+    copies beside links (a re-stage under ``--copy-exposures`` that kept some
+    frames, or an ``--exposures-only`` pass over an older tree), and
+    `_exposure_placement_headline` states the copies separately.  Any mode
+    this does not recognise reads as plain "LINKS" rather than as a claim.
+    """
+    modes = {it.get("link_mode") for it in exposures
+             if it.get("link_mode") != "copy"}
+    if modes == {"hardlink"}:
+        return "HARDLINKS"
+    if modes == {"symlink"}:
+        return "SYMLINKS"
+    if modes == {"hardlink", "symlink"}:
+        return "LINKS (some hard, some symbolic)"
+    return "LINKS"
+
+
+def _exposure_placement_headline(exposures):
+    """The README's bold first line on how the frames were placed, for a
+    release that holds at least one linked (not copied) frame.  Counts come
+    from the entries' `link_mode`s, so a copy is never called a link nor a
+    link a copy (all-copy releases have their own paragraph in
+    `write_readme`)."""
+    n_copied = sum(1 for it in exposures if it.get("link_mode") == "copy")
+    phrase = _link_mode_phrase(exposures)
+    if not n_copied:
+        return (f"**These are {phrase} to the pipeline's own frames, "
+                f"not frozen copies.**")
+    return (f"**{n_copied} of these {len(exposures)} frames are FROZEN "
+            f"COPIES, covered by `CHECKSUMS.sha256`; the rest are {phrase} "
+            f"to the pipeline's own frames.**")
 
 
 def write_readme(field_dir, field, version, items, mode, built_at=None,
@@ -4078,11 +4125,7 @@ def write_readme(field_dir, field, version, items, mode, built_at=None,
             ]
         else:
             exposure_lines += [
-                f"**These are {_link_mode_phrase(exposures)} to the pipeline's "
-                f"own frames"
-                + (f" ({n_copied} of {len(exposures)} are frozen copies)"
-                   if n_copied else "")
-                + ", not frozen copies.**",
+                _exposure_placement_headline(exposures),
                 "A link costs no additional storage, and unlike everything else in",
                 "this release a linked frame is not checksummed and is not",
                 "covered by `CHECKSUMS.sha256`. A re-reduction can replace a frame (the",
@@ -5035,16 +5078,13 @@ def main(argv=None):
             continuity_gate = "not_applicable(images-only)"
 
     mode = "copy" if args.copy else "symlink"
-    try:
-        field_dir = stage(items, args.field, args.version, args.release_root,
-                          mode, not args.no_checksum,
-                          continuity_gate=continuity_gate,
-                          allow_older=args.allow_older_version,
-                          withheld_instruments=withheld or None,
-                          copy_exposures=copy_exposures)
-    except exposure_bundle.ExposureCopyError as err:
-        print(f"\nREFUSING TO STAGE '{args.field}': {err}", file=sys.stderr)
-        return 2
+    field_dir, rc = stage_or_refuse(
+        items, args.field, args.version, args.release_root, mode,
+        not args.no_checksum, continuity_gate=continuity_gate,
+        allow_older=args.allow_older_version,
+        withheld_instruments=withheld or None, copy_exposures=copy_exposures)
+    if rc:
+        return rc
     # Broken out rather than reported as one total: "222 files (mode: copy)"
     # reads as 222 frozen copies when 216 of them are symlinks that --copy did
     # not apply to, which is the one thing about this tree an operator must not
