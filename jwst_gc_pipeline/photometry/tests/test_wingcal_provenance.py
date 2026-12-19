@@ -138,6 +138,29 @@ def test_existing_frozen_copy_is_never_rewritten(tmp_path):
     assert os.path.getmtime(f) == 1.0e9
 
 
+@pytest.mark.parametrize('proposal_id,field,label', [
+    ('10678', '63', '_jw10678_o063'),
+    ('2221', '1', '_jw02221_o001'),        # jw_prefix zero-pads to five digits
+    (2221, '001', '_jw02221_o001'),
+    ('0618', None, '_jw00618'),
+    ('pilot-A', '63', '_pilotA_o063'),     # not a proposal number: no 'jw'
+    (None, None, ''),
+    ('', '', ''),
+])
+def test_obs_label_uses_the_padded_jw_prefix(proposal_id, field, label):
+    assert MC._wingcal_obs_label(proposal_id, field) == label
+
+
+def test_frozen_copy_name_of_a_four_digit_proposal(tmp_path):
+    pdir = _tree(tmp_path)
+    _write_calibrators(pdir)
+    a = MC.apply_pooled_wingcal(_satstar(), 'f410m', basepath=str(tmp_path),
+                                phase='m7', proposal_id='2221', field='1')
+    assert a.meta['WCTABLE'] == (
+        f"f410m_pooled_wingcal_m7_jw02221_o001_{a.meta['WCSHA'][:12]}.ecsv")
+    assert os.path.exists(_frozen_path(tmp_path, a.meta))
+
+
 def test_no_pooled_division_records_none(tmp_path):
     pdir = _tree(tmp_path)
     _write_calibrators(pdir)
