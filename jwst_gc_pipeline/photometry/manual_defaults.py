@@ -166,6 +166,17 @@ MANUAL_DEFAULTS = {
     # (docs/evidence/faint_defaults_on).
     'manual_seed_round_loose_max': 0.0,
     'manual_seed_round_loose_prom_min': 5.0,
+    # daofind peak separation, in FWHM, of the i2d residual seed (coadd) and of
+    # the per-frame residual passes m2..m7.  A local maximum is reported only if
+    # it is the highest pixel of the convolved image within this radius, so a
+    # faint star within it of a brighter pixel (a neighbour, or its
+    # PSF-mismatch residual) is never detected.  photutils 3.0 (commit
+    # 35dcbc5c) changed its own default from 0 to 2.5 FWHM; every catalog made
+    # since the python313 env moved to photutils 3.0 (2026-05-04) used 2.5.
+    # Set explicitly so the result no longer depends on the installed
+    # photutils.  < 0 = whatever the installed photutils defaults to.
+    'manual_seed_min_sep_fwhm': 2.5,
+    'manual_resid_min_sep_fwhm': 2.5,
     'manual_seed_sharp_lo': 0.4,
     'manual_seed_sharp_hi': 1.2,
     # -- per-pass prominence reject (ext-emission NIRCam; 0 = off)
