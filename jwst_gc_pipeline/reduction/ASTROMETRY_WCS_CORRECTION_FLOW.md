@@ -711,7 +711,7 @@ references.
      of it is specific to 10678.
    - Data-qa#393 has the decomposition.
    - Production tile overlaps (JWST-GC/data-qa#394 item 4) give B − A =
-     (−5.64 ± 0.18, −1.01 ± 0.23) mas in production frames. Each tile is held
+     (−5.64 ± 0.18, −1.01 ± 0.24) mas in production frames. Each tile is held
      at its Gaia + VIRAC2 alignment shift, which imposes no scale. This is near
      Roman's (−6.4, −0.9) and the ~−5.8 mas along V2 that F212N-vs-F480M
      implies, and not the within-band (−3.9, −2.5): the within-band solve
@@ -757,7 +757,7 @@ references.
   - Each detector gets `t = −(D − mean(D of its module)) ∓ δ/2` (A / B) and
     `M = 0`. `D` is its within-band shift (`dva` frame), so the first part is
     the within-module placement (item 4), up to 1.9 mas per detector.
-  - `δ` = (−6.06 ± 0.19, −0.86 ± 0.24) mas is the overlap B − A (item 2)
+  - `δ` = (−6.06 ± 0.19, −0.86 ± 0.25) mas is the overlap B − A (item 2)
     minus the share the offsets table's per-detector rows carry in production
     frames (self-calibration `full` − `dva` = (+0.42, −0.15)). It therefore
     refers to the frame the table acts in.
@@ -842,9 +842,11 @@ Solvers (each replaces only its own rows via `merge_table_rows`), in order:
 1. `scripts/analysis/solve_within_band_selfcal_10678.py pairs`, then `solve
    --json`: the within-band per-detector shifts.
 2. The module term from production tile overlaps (read-only, production m7
-   F212N catalogs): `scripts/analysis/overlap_dettest_10678.py OUTDIR`, then
+   F212N catalogs; same-star pairs after a verified `measure_offset` tie):
+   `scripts/analysis/overlap_dettest_10678.py OUTDIR`, then
    `scripts/analysis/fit_overlaps_10678.py OUTDIR`, which writes
-   `OUTDIR/fit_results.json`.
+   `OUTDIR/fit_results.json` (the solver's `--overlap-fit` default is the
+   2026-12-18 run, sha1 2916ed3b3448).
 3. F212N: `scripts/analysis/solve_f212n_module_translation_10678.py
    --within-band <json>`.
 4. F480M: `scripts/analysis/solve_detector_affine_10678.py`. It reads the

@@ -69,7 +69,7 @@ can: the band against itself, and external references.
      comparison with 9257 suggests -6.5 +- 2.5 ppm of it is specific to 10678.
    - Production tile overlaps (JWST-GC/data-qa#394 item 4; each tile held at
      its Gaia + VIRAC2 alignment shift, which imposes no scale) give the module
-     offset B - A = (-5.64 +- 0.18, -1.01 +- 0.23) mas in production frames,
+     offset B - A = (-5.64 +- 0.18, -1.01 +- 0.24) mas in production frames,
      near Roman's (-6.4, -0.9) and the ~-5.8 along V2 that F212N-vs-F480M
      implies, and not the within-band (-3.9, -2.5).  The within-band solve
      misses the part of the module separation that a focal-plane scale moves.
@@ -111,7 +111,7 @@ WHAT THE TABLE HOLDS
   - Each detector gets ``t = -(D - mean(D of its module)) -/+ delta / 2``
     (A / B) and ``M = 0``.  ``D`` is its within-band shift (``dva`` frame), so
     the first part is the within-module placement (item 4, up to 1.9 mas per
-    detector).  ``delta`` = (-6.06 +- 0.19, -0.86 +- 0.24) mas is the overlap
+    detector).  ``delta`` = (-6.06 +- 0.19, -0.86 +- 0.25) mas is the overlap
     B - A (item 2) minus the share the offsets table's per-detector rows carry
     in production frames (self-calibration ``full`` - ``dva`` = (+0.42,
     -0.15)), so it refers to the frame the table acts in.

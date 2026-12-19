@@ -113,8 +113,11 @@ BAND = 'F212N'
 ANCHOR = 'SELFCAL+ROMAN_F213'      # --anchor selfcal+roman
 ANCHOR_SELFCAL = 'SELFCAL'          # --anchor selfcal
 ANCHOR_OVERLAP = 'SELFCAL+OVERLAP'  # --anchor selfcal+overlap (default)
+# overlap_dettest_10678.py + fit_overlaps_10678.py at 90de9c5d (same-star pairs); the
+# 12-14 file beside it (overlap_detector_test/, NN pairs) gives the same rows.
 OVERLAP_FIT = ('/orange/adamginsburg/jwst/gc-treasury/distortion_comparison_10678/'
-               'reference_comparison_20261214/overlap_detector_test/fit_results.json')
+               'reference_comparison_20261214/overlap_detector_test_samestar_20261218/'
+               'fit_results.json')
 OVERLAP_LABEL = 'self-cal D (full), all pairs'
 SELFCAL_VARIANTS = ('dva', 'cal')   # uncorrected frames only; 'full' carries the offsets table
 WITHIN_BAND_VARIANT = 'dva'
