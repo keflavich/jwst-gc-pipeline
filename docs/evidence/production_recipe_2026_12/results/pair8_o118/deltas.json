@@ -1,0 +1,256 @@
+{
+ "onvn_F212N": {
+  "left50": 79,
+  "left100": 16,
+  "left200": 4,
+  "left500": 1,
+  "cr50": 5,
+  "cr100": 2,
+  "cr200": 0,
+  "cr500": 0
+ },
+ "Xvn_F212N": {
+  "left50": 79,
+  "left100": 16,
+  "left200": 4,
+  "left500": 1,
+  "cr50": 5,
+  "cr100": 2,
+  "cr200": 0,
+  "cr500": 0
+ },
+ "Pvn_F212N": {
+  "left50": 74,
+  "left100": 15,
+  "left200": 3,
+  "left500": 1,
+  "cr50": 5,
+  "cr100": 2,
+  "cr200": 0,
+  "cr500": 0
+ },
+ "onvnn_F212N": {
+  "left50": 94,
+  "left100": 18,
+  "left200": 7,
+  "left500": 3,
+  "cr50": 51,
+  "cr100": 39,
+  "cr200": 23,
+  "cr500": 2
+ },
+ "Xvnn_F212N": {
+  "left50": 94,
+  "left100": 18,
+  "left200": 7,
+  "left500": 3,
+  "cr50": 51,
+  "cr100": 39,
+  "cr200": 23,
+  "cr500": 2
+ },
+ "Pvnn_F212N": {
+  "left50": 89,
+  "left100": 17,
+  "left200": 6,
+  "left500": 3,
+  "cr50": 51,
+  "cr100": 39,
+  "cr200": 23,
+  "cr500": 2
+ },
+ "onvf_F480M": {
+  "left50": 44,
+  "left100": 6,
+  "left200": 1,
+  "left500": 0,
+  "cr50": 0,
+  "cr100": 0,
+  "cr200": 0,
+  "cr500": 0
+ },
+ "Xvn_F480M": {
+  "left50": 44,
+  "left100": 6,
+  "left200": 1,
+  "left500": 0,
+  "cr50": 0,
+  "cr100": 0,
+  "cr200": 0,
+  "cr500": 0
+ },
+ "Pvn_F480M": {
+  "left50": 43,
+  "left100": 5,
+  "left200": 0,
+  "left500": 0,
+  "cr50": 0,
+  "cr100": 0,
+  "cr200": 0,
+  "cr500": 0
+ },
+ "onvfn_F480M": {
+  "left50": 111,
+  "left100": 63,
+  "left200": 51,
+  "left500": 45,
+  "cr50": 5,
+  "cr100": 4,
+  "cr200": 4,
+  "cr500": 3
+ },
+ "Xvnn_F480M": {
+  "left50": 111,
+  "left100": 63,
+  "left200": 51,
+  "left500": 45,
+  "cr50": 5,
+  "cr100": 4,
+  "cr200": 4,
+  "cr500": 3
+ },
+ "Pvnn_F480M": {
+  "left50": 110,
+  "left100": 62,
+  "left200": 50,
+  "left500": 45,
+  "cr50": 5,
+  "cr100": 4,
+  "cr200": 4,
+  "cr500": 3
+ },
+ "features_P_vs_X": [
+  {
+   "band": "F212N",
+   "render": "vn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 8431,
+   "y": 673,
+   "value": 50,
+   "other_box": 28,
+   "note": "gained row 643 at 0.1px"
+  },
+  {
+   "band": "F212N",
+   "render": "vn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 7825,
+   "y": 1833,
+   "value": 81,
+   "other_box": 13,
+   "note": "gained row 994 at 0.8px"
+  },
+  {
+   "band": "F212N",
+   "render": "vn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 1937,
+   "y": 2214,
+   "value": 59,
+   "other_box": 9,
+   "note": "gained row 690 at 0.5px"
+  },
+  {
+   "band": "F212N",
+   "render": "vn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 3534,
+   "y": 3444,
+   "value": 60,
+   "other_box": 12,
+   "note": "gained row 759 at 0.8px"
+  },
+  {
+   "band": "F212N",
+   "render": "vn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 220,
+   "y": 4407,
+   "value": 423,
+   "other_box": 349,
+   "note": "gained row 3403 at 0.4px"
+  },
+  {
+   "band": "F212N",
+   "render": "vnn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 8431,
+   "y": 673,
+   "value": 50,
+   "other_box": 28,
+   "note": "gained row 643 at 0.1px"
+  },
+  {
+   "band": "F212N",
+   "render": "vnn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 7825,
+   "y": 1833,
+   "value": 81,
+   "other_box": 13,
+   "note": "gained row 994 at 0.8px"
+  },
+  {
+   "band": "F212N",
+   "render": "vnn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 1937,
+   "y": 2214,
+   "value": 59,
+   "other_box": 9,
+   "note": "gained row 690 at 0.5px"
+  },
+  {
+   "band": "F212N",
+   "render": "vnn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 3534,
+   "y": 3444,
+   "value": 60,
+   "other_box": 12,
+   "note": "gained row 759 at 0.8px"
+  },
+  {
+   "band": "F212N",
+   "render": "vnn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 220,
+   "y": 4407,
+   "value": 423,
+   "other_box": 349,
+   "note": "gained row 3403 at 0.4px"
+  },
+  {
+   "band": "F480M",
+   "render": "vn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 368,
+   "y": 334,
+   "value": 253,
+   "other_box": 19,
+   "note": "gained row 4309 at 1.7px"
+  },
+  {
+   "band": "F480M",
+   "render": "vnn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 368,
+   "y": 334,
+   "value": 253,
+   "other_box": 19,
+   "note": "gained row 4309 at 1.7px"
+  }
+ ]
+}

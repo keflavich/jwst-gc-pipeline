@@ -1,0 +1,15 @@
+# o105 F212N: box 13, leftover threshold 100.0, crater threshold 100.0; mosaic (4737, 11440); source e9nm, references ['e8nm']
+## features of e9nm (n_left 103, n_crater 79) against the e8nm extremum in the same box (regressions)
+  leftover: 103 features; e8nm below the threshold and >1.5x lower (regressions): 0; e8nm >1.5x lower but above the threshold: 0; within 1.5x: 88; e8nm >1.5x higher: 15
+  crater  : 79 features; e8nm below the threshold and >1.5x lower (regressions): 0; e8nm >1.5x lower but above the threshold: 0; within 1.5x: 71; e8nm >1.5x higher: 8
+## features of e8nm (n_left 113, n_crater 79) against the e9nm extremum in the same box (improvements)
+  leftover: 113 features; e9nm below the threshold and >1.5x lower (improvements): 8; e9nm >1.5x lower but above the threshold: 0; within 1.5x: 90; e9nm >1.5x higher: 15
+      (  434, 3684) e8nm     358  e9nm      22  cls=SATSTAR_NEAR d_sat=0.797
+      ( 3245, 3878) e8nm     209  e9nm      21  cls=SATSTAR_NEAR d_sat=0.783
+      (10819, 1743) e8nm     165  e9nm      12  cls=NOT_IN_M7_CATALOG d_sat=1.244
+      ( 6433, 1019) e8nm     153  e9nm      13  cls=SATSTAR_NEAR d_sat=0.754
+      (10751, 1829) e8nm     148  e9nm      18  cls=SATSTAR_NEAR d_sat=0.730
+      (11387, 1148) e8nm     124  e9nm      27  cls=SATSTAR_NEAR d_sat=0.922
+      ( 8931, 1923) e8nm     114  e9nm      62  cls=SATSTAR_NEAR d_sat=0.925
+      ( 4405, 3514) e8nm     113  e9nm      30  cls=SATSTAR_NEAR d_sat=0.588
+  crater  : 79 features; e9nm below the threshold and >1.5x lower (improvements): 0; e9nm >1.5x lower but above the threshold: 0; within 1.5x: 71; e9nm >1.5x higher: 8

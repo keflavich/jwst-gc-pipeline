@@ -1,0 +1,9 @@
+# o118 F480M
+vetted: {'n_e8': 140281, 'n_e9': 140282, 'e9_not_e8_1mas': 2, 'e8_not_e9_1mas': 1, 'added_005': 1, 'lost_005': 0}
+raw: {'n_e8': 160235, 'n_e9': 160236, 'e9_not_e8_1mas': 2, 'e8_not_e9_1mas': 1, 'added_005': 1, 'lost_005': 0}
+bright seeds e8 10 {'RBSNRMIN': 100.0}, e9 12 {'RBSNRMIN': 100.0, 'RBFRACMN': 0.7, 'RBSATEXC': 3.0}; sites {'floor': 2, 'excl': 0, 'rep_e8_only': 0, 'rep_e9_only': 0, 'n_rep_e8': 656, 'n_rep_e9': 656}
+added vetted rows (0.05"): 1 {'floor': 1}
+   flux     4309.4 rep 0 floor      d_floor 0.47 px d_excl inf px d_rep inf" d_satrep9 9.264" d_e8g_only inf" (266.6868257, -28.5373572)
+lost vetted rows (0.05"): 0 {}
+scan e9fin_e8fin  improvements leftover (368,334) e8fin 253 e9fin 19 -> floor (floor 0.41 px, excl inf px, rep inf", e9 replaced row 9.235", e8g-only row inf", added row 0.84 px, lost row inf px)
+scan e9nm_e8nm    improvements leftover (368,334) e8nm 253 e9nm 19 -> floor (floor 0.41 px, excl inf px, rep inf", e9 replaced row 9.235", e8g-only row inf", added row 0.84 px, lost row inf px)

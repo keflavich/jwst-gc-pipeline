@@ -1,0 +1,27 @@
+pr	state	draft	base	head	head_sha	mergeable	title
+1360	OPEN	true	main	mergedcat-residual-guards	675ed9a6	UNKNOWN	Opt-in guards that remove bright-star leftovers and craters from the merged-catalog residual
+1361	OPEN	true	mergedcat-residual-guards	mergedcat-residual-footprint-mask	1424a31e	MERGEABLE	Opt-in footprint mask for the merged-catalog residual i2d (stacked on #1360)
+1362	OPEN	true	mergedcat-residual-footprint-mask	satstar-dao-restore	2ebe41c1	MERGEABLE	Opt-in restore of the daophot row that a dropped satstar row overwrote (SATSTAR_DAO_RESTORE_FRAC_MIN)
+1364	OPEN	true	satstar-dao-restore	footprint-mask-ring-zone	f095649f	MERGEABLE	Add a ring-zone extension to the residual footprint mask (opt-in, stacked on #1362)
+1365	OPEN	true	main	merge-pair-rescue	622fe467	UNKNOWN	combine_singleframe: opt-in flux-aware base-row seeding (MERGE_PAIR_RESCUE_RATIO)
+1366	OPEN	true	main	dedup-nonpositive-winner	459ad0aa	UNKNOWN	m7 post-fit dedup: keep the positive-flux row against a non-positive fit (DAOPHOT_DEDUP_NONPOSITIVE, default off)
+1367	OPEN	true	mergedcat-residual-guards	single-exposure-ramp-events	9733dfc0	MERGEABLE	Opt-in ramp test for single-exposure events (SINGLE_EXPOSURE_EVENT_RAMP)
+1368	OPEN	true	main	satstar-sidelobe-frac	3daf043f	UNKNOWN	Satstar accept gate: opt-in fractional waiver of the sidelobe cut
+1369	OPEN	true	satstar-sidelobe-frac	satstar-sidelobe-maskable	383a1403	MERGEABLE	Satstar accept gate: mark sidelobe-only rejects that a mask can cover (opt-in)
+1370	OPEN	true	footprint-mask-ring-zone	footprint-mask-rejected-satstars	aaeceeac	MERGEABLE	Mask the footprints of maskable gate-rejected satstar fits in the residual i2d
+1371	OPEN	true	main	satstar-fitter-maxiters	60e6f3a0	UNKNOWN	Satstar: opt-in LevMar iteration cap and edge position bound
+1372	OPEN	true	footprint-mask-rejected-satstars	footprint-mask-dqsat	cae05e94	MERGEABLE	Add a DQ_SATURATED dilation to the residual footprint mask
+1373	OPEN	true	footprint-mask-dqsat	footprint-mask-edge-band	9434ba67	MERGEABLE	Add an opt-in guard band along the data footprint edge to the residual footprint mask
+1374	OPEN	true	footprint-mask-edge-band	positive-spike-pixel-mask	56173877	MERGEABLE	Add an opt-in positive one-pixel spike mask for the per-frame residuals
+1375	OPEN	true	footprint-mask-edge-band	footprint-mask-ring-tier2	43d61ec7	MERGEABLE	Add an opt-in second flux/radius tier to the footprint mask ring-zone extension
+1376	OPEN	true	main	relaxed-bright-seeds	770a1a5c	MERGEABLE	Opt-in bright roundness window for the m7 i2d seed (relaxed bright seeds)
+1377	OPEN	true	main	companion-keep-far	e2a7b60a	MERGEABLE	Add an opt-in far-companion exemption to the m7 own-band companion cut
+1392	OPEN	true	positive-spike-pixel-mask	spike-finder-tolerate-unusable	bc04a89a	MERGEABLE	Spike finder: tolerate one unusable neighbour (opt-in POSITIVE_SPIKE_MASK_MAX_UNUSABLE)
+1394	OPEN	true	main	near-saturation-continuous	616a72a7	UNKNOWN	near-saturation filter: opt-in distance from the unrounded fitted position (NEARSAT_CONTINUOUS_DIST)
+1395	OPEN	true	main	merge-partial-box-weight	a230c994	UNKNOWN	combine_singleframe: opt-in exclusion of partial-fit-box rows from the averages (MERGE_PARTIAL_BOX_FRAC_MIN)
+1406	OPEN	true	footprint-mask-ring-tier2	footprint-mask-kfac-per-band	ba523d97	MERGEABLE	Footprint mask: per-band KFAC pairs (F212N=4,F480M=3)
+1408	OPEN	true	mergedcat-residual-guards	negpix-saturated-f212n	b6e6a59b	MERGEABLE	Opt-in SATURATED negative-pixel mask for the F212N mosaics (NEGATIVE_PIXEL_MASK_SATURATED_NSIGMA)
+1410	OPEN	true	main	satstar-snowball-veto	7b0f98e8	MERGEABLE	Opt-in snowball veto of single-exposure satstar rows (SATSTAR_SNOWBALL_VETO_FRAC)
+1411	OPEN	true	footprint-mask-kfac-per-band	footprint-mask-snowball-veto	dd6e3783	MERGEABLE	Footprint mask: leave out the rows the snowball veto vetoes (opt-in, stacked on #1406)
+1413	OPEN	true	relaxed-bright-seeds	bright-seed-frac-perband	32256c5c	MERGEABLE	Bright seed window: per-band fraction floor and opt-in satstar exclusion
+1414	OPEN	true	main	satstar-replace-single-exposure-guard	bd78321f	MERGEABLE	Opt-in single-exposure guard for the replace_saturated second pass

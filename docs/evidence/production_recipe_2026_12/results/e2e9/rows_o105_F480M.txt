@@ -1,0 +1,6 @@
+# o105 F480M
+vetted: {'n_e8': 146356, 'n_e9': 146356, 'e9_not_e8_1mas': 0, 'e8_not_e9_1mas': 0, 'added_005': 0, 'lost_005': 0}
+raw: {'n_e8': 162128, 'n_e9': 162128, 'e9_not_e8_1mas': 0, 'e8_not_e9_1mas': 0, 'added_005': 0, 'lost_005': 0}
+bright seeds e8 6 {'RBSNRMIN': 100.0}, e9 6 {'RBSNRMIN': 100.0, 'RBFRACMN': 0.7, 'RBSATEXC': 3.0}; sites {'floor': 0, 'excl': 0, 'rep_e8_only': 0, 'rep_e9_only': 0, 'n_rep_e8': 1669, 'n_rep_e9': 1669}
+added vetted rows (0.05"): 0 {}
+lost vetted rows (0.05"): 0 {}

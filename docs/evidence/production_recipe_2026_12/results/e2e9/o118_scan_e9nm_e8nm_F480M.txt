@@ -1,0 +1,8 @@
+# o118 F480M: box 13, leftover threshold 100.0, crater threshold 100.0; mosaic (2280, 5640); source e9nm, references ['e8nm']
+## features of e9nm (n_left 62, n_crater 4) against the e8nm extremum in the same box (regressions)
+  leftover: 62 features; e8nm below the threshold and >1.5x lower (regressions): 0; e8nm >1.5x lower but above the threshold: 0; within 1.5x: 60; e8nm >1.5x higher: 2
+  crater  : 4 features; e8nm below the threshold and >1.5x lower (regressions): 0; e8nm >1.5x lower but above the threshold: 0; within 1.5x: 4; e8nm >1.5x higher: 0
+## features of e8nm (n_left 63, n_crater 4) against the e9nm extremum in the same box (improvements)
+  leftover: 63 features; e9nm below the threshold and >1.5x lower (improvements): 1; e9nm >1.5x lower but above the threshold: 0; within 1.5x: 60; e9nm >1.5x higher: 2
+      (  368,  334) e8nm     253  e9nm      19  cls=NOT_IN_M7_CATALOG d_sat=9.235
+  crater  : 4 features; e9nm below the threshold and >1.5x lower (improvements): 0; e9nm >1.5x lower but above the threshold: 0; within 1.5x: 4; e9nm >1.5x higher: 0
