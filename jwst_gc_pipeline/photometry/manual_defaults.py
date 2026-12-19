@@ -174,7 +174,10 @@ MANUAL_DEFAULTS = {
     # 35dcbc5c) changed its own default from 0 to 2.5 FWHM; every catalog made
     # since the python313 env moved to photutils 3.0 (2026-05-04) used 2.5.
     # Set explicitly so the result no longer depends on the installed
-    # photutils.  < 0 = whatever the installed photutils defaults to.
+    # photutils.  < 0 = whatever the installed photutils defaults to.  0 (the
+    # photutils < 3 search) is an opt-in: it recovers more injected companions
+    # but adds rows of lower purity, so it stays off until it has a purity gate
+    # (docs/evidence/daofind_min_sep_zero).
     'manual_seed_min_sep_fwhm': 2.5,
     'manual_resid_min_sep_fwhm': 2.5,
     'manual_seed_sharp_lo': 0.4,
