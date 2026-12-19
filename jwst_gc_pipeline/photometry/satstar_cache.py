@@ -251,14 +251,22 @@ def satstar_content_key(filename, *, path_prefix, use_merged_psf_for_merged=Fals
 
 def _psf_core_signature(header, env=None):
     """``epsf_hybrid.satstar_psf_signature`` for the frame header's detector
-    and filter: the satstar grid's core signature; ``''`` for STPSF, for a
+    and filter: the satstar grid's core signature, with ``;split`` for a split
+    fit (``epsf_hybrid.satstar_split_applies``); ``''`` for STPSF, for a
     filter in the satstar core skip list, and for a non-NIRCam frame."""
     from jwst_gc_pipeline.mast_names import filtername_from_header
-    from jwst_gc_pipeline.photometry.epsf_hybrid import satstar_psf_signature
+    from jwst_gc_pipeline.photometry.epsf_hybrid import (
+        satstar_psf_signature, satstar_split_applies)
     if str(header.get('INSTRUME', '')).upper() != 'NIRCAM':
         return ''
-    return satstar_psf_signature(filtername_from_header(header),
-                                  header.get('DETECTOR', ''), environ=env)
+    filtername = filtername_from_header(header)
+    detector = header.get('DETECTOR', '')
+    sig = satstar_psf_signature(filtername, detector, environ=env)
+    # a split fit (#1479) takes the positions from STPSF: same core, other fit
+    if (sig and header.get('MODULE') != 'merged'
+            and satstar_split_applies(filtername, detector, environ=env)):
+        sig += ';split'
+    return sig
 
 
 def _stable_repr(value):

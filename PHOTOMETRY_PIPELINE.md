@@ -217,15 +217,21 @@ and programs with no core keep their caches.  The cross-phase content key
 applies, so every STPSF key is unchanged.  This is a consistency change; no
 photometric improvement has been measured for it (the o081 A/B is open, #1208).
 
-F480M is the exception (#1479): `SATSTAR_EPSF_CORE_SKIP_FILTERS` (comma list,
-default `F480M`; an empty string gives every filter the hybrid) names filters
-whose satstar fits keep the plain STPSF grid while their unsaturated fits keep
-the hybrid.  On 10678 o063 the hybrid F480M satstar positions were 1.4-2.2x
-noisier per exposure at 8-11 mag than the STPSF ones, with a sub-pixel-phase
-pattern; F212N's were unchanged.  A skipped filter's satstar catalog reads
-`PSFMODEL=STPSF` and `SATECSKP=True` with no `EPSFSHA`, whatever the unsaturated
-fits of the same process applied, and both cache signatures expect STPSF for it,
-so hybrid F480M satstar caches are refit once.
+F480M satstars are fitted in two steps (#1479): `SATSTAR_EPSF_CORE_SPLIT_FILTERS`
+(comma list, default `F480M`; an empty string turns it off) names filters whose
+bounded in-FOV satstar fits take the position from a fit with the plain STPSF
+grid and then the flux from the hybrid grid with the position fixed there.  On
+10678 o063 the hybrid F480M satstar positions were 1.2-2.5x noisier per exposure
+at 7-11 mag than the STPSF ones (F212N's were unchanged), while the hybrid fluxes
+were 0.02-0.08 mag fainter and closer to the Roman comparison; the split fit
+gives the STPSF positions and the hybrid fluxes.  Its catalog carries the hybrid
+record plus `SATECSPL=True`; the `EPSFSHA` cache check also compares `SATECSPL`,
+and the content key's `psf_core` term gains `;split`, so pre-split hybrid F480M
+satstar caches are refit once (an m8 `adopt_existing` run adopts them as
+fitted).  `SATSTAR_EPSF_CORE_SKIP_FILTERS` (comma list, default empty) gives a
+filter the plain STPSF grid for both position and flux: its catalog reads
+`PSFMODEL=STPSF`, `SATECSKP=True`, no `EPSFSHA`, and the skip list wins over the
+split list.
 
 Post-fit, in order: **overshoot QC** (rendered model peak vs local data peak; if
 `model_peak > 1.2 × data_peak` the free-position fit walked off the star →
