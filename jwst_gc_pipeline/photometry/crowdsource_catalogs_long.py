@@ -2203,11 +2203,14 @@ def load_or_make_satstar_catalog(filename, path_prefix, use_merged_psf_for_merge
         before #949 is also brought to the detector-frame column vintage
         here (idempotent; a current catalog passes through)."""
         cached_psf = str(tbl.meta.get('EPSFSHA', ''))
-        if adopt_existing and cached_psf != psf_signature:
+        cached_split = bool(tbl.meta.get('SATECSPL', False))
+        if adopt_existing and (cached_psf != psf_signature
+                               or cached_split != psf_split):
             print(f"Adopting satstar catalog {os.path.basename(cache_name)} as "
-                  f"fitted (PSF core {cached_psf[:12]!r}; this run's core "
-                  f"{psf_signature[:12]!r}): its model is the one the phase "
-                  f"that wrote it subtracted", flush=True)
+                  f"fitted (PSF core {cached_psf[:12]!r}, split fit "
+                  f"{cached_split}; this run's core {psf_signature[:12]!r}, "
+                  f"this run splits: {psf_split}): its model is the one the "
+                  f"phase that wrote it subtracted", flush=True)
         tbl = finalize_satstar_columns(tbl)
         tbl, shift = refresh_satstar_skycoords(tbl, frame_path=filename,
                                                catalog_path=cache_name)
