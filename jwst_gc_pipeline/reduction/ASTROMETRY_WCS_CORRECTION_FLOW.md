@@ -638,6 +638,226 @@ issue #296; measurement of the term it removes: PR #297.
 Shareable technical report on this issue (for STScI / upstream):
 `docs/reports/DVA_INTERDETECTOR_REPORT.md`.
 
+## Static per-(program, detector, filter) affine (`detector_affine_correction.py`, on for its rows)
+
+**What it corrects.** In gc-treasury (10678), five m7 cross-filter records
+compare F480M against its F212N anchor and fail. Their bulk offsets are
+5.06–6.25 mas against the 5 mas tolerance, and no tile is misaligned.
+(Three further m7 records fail on the anchor F212N's own per-region tie to
+VIRAC2; this correction does not touch them.)
+
+All 68 tiles carry one F212N−F480M term. It is measured on same-star pairs,
+~15.6k per tile and module, and expressed in the F480M detector's V2/V3 frame
+about its full-frame centre. The error of the 68-tile mean is 0.11 mas for
+the shift and 1.0–1.8 ppm for the matrix.
+
+| LW detector | shift (V2, V3) | matrix [[V2←V2, V2←V3], [V3←V2, V3←V3]] |
+|---|---|---|
+| NRCALONG | (+2.97, −0.13) mas | [[+18.4, +61.2], [−37.1, +12.1]] ppm |
+| NRCBLONG | (−2.80, −0.18) mas | [[+19.1, −12.7], [+13.1, +35.7]] ppm |
+
+**Which band carries which part.** A cross-band measurement cannot say which
+band is wrong. Two kinds of check can: the band against itself, and external
+references.
+
+1. **Module shift: F212N's own, and only in 10678.**
+   - The decisive check is within F212N, with no other band or catalog
+     (`scripts/analysis/solve_within_band_selfcal_10678.py`). Overlapping
+     F212N frames of different exposures are tied (verified swept tie, then
+     same-star pairs), and `r = (E[exp2] + D[det2]) − (E[exp1] + D[det1])` is
+     solved over all frame pairs, with one shift `E` per exposure and one `D`
+     per detector.
+   - In the DVA-corrected V2/V3 frame the module term mean(D_B) − mean(D_A)
+     is (−3.92 ± 0.02, −2.48 ± 0.03) mas over 68 tiles. The tile-to-tile
+     scatter is 0.08 / 0.20 mas over the 67 tiles that solve alone; o113,
+     the guide-star re-acquisition tile, does not. An own windowed-centroid extraction on the stock
+     `_cal` frames of o060–o069 gives −4.9 / −2.6.
+   - The same solve gives −0.6 / +0.3 for 10678 F480M.
+   - Program 9257 F212N (the same F212N + F480M pair, 2025-09, with the same
+     CRDS context and distortion and filteroffset references) gives
+     +0.6 / +0.3. That number is NOT from the same solve: it comes from the
+     own windowed-centroid extraction on one pointing (o001, 3 visits, 453
+     cross-module pairs; statistical errors only). Compare it with the
+     −4.9 / −2.6 that the same extraction gives for 10678, not with the
+     PSF-catalog −3.92 / −2.48; the extractor alone moves the 10678 value by
+     about 1 mas in V2.
+   - Cross-band and external checks agree. Against the LW detector of the
+     same exposure, every 10678 tile gives about −5 mas along V2. Every other
+     NIRCam data set checked, 2022-09 to 2026-04, gives −3 to +3 mas.
+   - Ruled out: the distortion and filteroffset references, DVA, the roll
+     correction, the offsets table and the catalog stage.
+   - The cause is not known. The only observing-configuration difference
+     found is NINTS=2 / NGROUPS=4 in 10678, against 1 / 5 in 9257 and
+     NGC 6334.
+2. **A rigid similarity of the whole F212N focal plane, seen against Roman
+   and in production tile overlaps. Its effect on the module separation is
+   corrected with a module term from the overlaps; its scale and rotation
+   inside each module are not.**
+   - The within-band solve cannot see one scale and one rotation of all
+     eight detectors together, because each exposure's shift absorbs them.
+   - Roman 1054 v4 fixes them. It uses F213 positions, is tied to Gaia, and
+     was observed 2026-09-29..10-12, 8 to 31 days after the 10678 F212N
+     frames (2026-09-11..09-21).
+   - After the within-band shift, the Roman module-centre translations of
+     NRCA and NRCB still differ. Per tile, that difference over the 173.6″
+     module separation is a scale and a rotation `S`. Over 67 tiles, `S` is
+     −9.8 ± 1.3 ppm and +9.7 ± 1.7 µrad (tile scatter 11 ppm, 14 µrad). An
+     independent per-tile closure on the same catalogs gave −8.9 ± 1.6 and
+     +10.4 ± 1.8.
+   - The rotation is close to F212N's own module rotation against Roman
+     (+12 / +10 µrad) and to a per-frame Roman fit (+11.5 ± 1.2).
+   - The scale belongs to F212N only, since F480M's module separation agrees
+     with Roman. A per-frame comparison with 9257 suggests that −6.5 ± 2.5 ppm
+     of it is specific to 10678.
+   - Data-qa#393 has the decomposition.
+   - Production tile overlaps (JWST-GC/data-qa#394 item 4) give B − A =
+     (−5.64 ± 0.18, −1.01 ± 0.24) mas in production frames. Each tile is held
+     at its Gaia + VIRAC2 alignment shift, which imposes no scale. This is near
+     Roman's (−6.4, −0.9) and the ~−5.8 mas along V2 that F212N-vs-F480M
+     implies, and not the within-band (−3.9, −2.5): the within-band solve
+     misses the part of the module separation that a focal-plane scale moves.
+   - With the within-band module term alone, a probe of the m7 gate on the
+     existing catalogs passes four of the five failing records. It leaves o112
+     nrca at 5.12 mas against the 5 mas tolerance (o079 nrca 4.81). The table
+     therefore takes the module term from the overlaps (data-qa#394 item 5,
+     2026-12-14). With it the probe passes all five failing records at
+     2.1–3.9 mas (o112 nrca 3.88, o079 nrca 3.48), against 2.4–4.0 with
+     Roman's `S`.
+   - `solve_f212n_module_translation_10678.py --anchor selfcal+roman` writes
+     the rows with Roman's `S`, for when Roman becomes the reference.
+3. **F480M module rotation: F480M's.** Values are reference − JWST, in µrad:
+
+   | band | vs Roman | vs VIRAC2 | vs Gaia |
+   |---|---|---|---|
+   | F480M (NRCA / NRCB) | −34 / +22 | −25 / +18 | −31 / +26 |
+
+   The LW−SW rotation is about the same in 9257, so this term is probably
+   static. It is applied to 10678 only, where it was measured.
+4. **Within-module scale: F212N's and static. It is mostly the placement of
+   the four detectors, and is corrected here for 10678 only.**
+   - In every SW filter and every epoch checked, the four detectors of a
+     module sit −15 to −55 ppm too far apart against Roman. F480M is about 0.
+   - Production tile overlaps need 19 / 22 ± 2 ppm (A / B). They can see a
+     module scale because each tile is tied by a shift only.
+   - The within-band solve sees the same error as fixed per-detector shifts
+     pointing out from the module centre: 23 / 41 ppm of the detector layout,
+     static to 0.02–0.18 mas from tile to tile. A uniform scale is absorbed by
+     each exposure's shift; a misplaced detector is not.
+   - With those shifts removed, the overlaps leave 5 / 2 ± 2 ppm.
+   - Roman places the detector centres 27 / 31 ppm too far out. Its
+     per-detector shifts agree with self-calibration to 0.5–0.7 mas rms
+     (JWST-GC/data-qa#394 item 4).
+   - It is probably common to all SW programs. Other programs are untouched
+     until they are measured.
+
+**What the table holds.**
+- **F212N** (`NRCA1-4`, `NRCB1-4`), with anchor `SELFCAL+OVERLAP`
+  (within-band self-calibration for the placement within each module,
+  production tile overlaps for the module term; no Roman input):
+  - Each detector gets `t = −(D − mean(D of its module)) ∓ δ/2` (A / B) and
+    `M = 0`. `D` is its within-band shift (`dva` frame), so the first part is
+    the within-module placement (item 4), up to 1.9 mas per detector.
+  - `δ` = (−6.06 ± 0.19, −0.86 ± 0.25) mas is the overlap B − A (item 2)
+    minus the share the offsets table's per-detector rows carry in production
+    frames (self-calibration `full` − `dva` = (+0.42, −0.15)). It therefore
+    refers to the frame the table acts in.
+  - Not corrected: any uniform scale or rotation of the focal plane inside
+    each module, and the module rotations (data-qa#394 item 6).
+  - The common part of the eight detectors is the field tie, which the
+    offsets table owns.
+  - The offsets table's per-detector m2 rows absorb part of the placement
+    today: the `full` − `dva` D, ≤0.6 mas. A regenerated frame carries those
+    old rows on top of the new ones until the m2 checkpoint re-measures them.
+- **F480M** (`NRCALONG`, `NRCBLONG`), with anchor F212N: the rotation part
+  only, i.e. the antisymmetric part of the F212N−F480M matrix, measured onto
+  the **corrected** F212N.
+  - The solver measures onto uncorrected F212N. It adds the rotation the
+    F212N rows give each module, from a least-squares affine over each
+    detector's pixels. That gives −49.2 + 3.0 = −46.1 µrad on NRCA and
+    +12.9 + 6.1 = +19.0 µrad on NRCB, ±1.0 each.
+  - A direct per-frame Roman fit of F480M gives −35.7 ± 2.7 and
+    +24.2 ± 2.5. F480M follows F212N, and self-calibration cannot see
+    F212N's module rotation (Roman: +12 / +10 µrad).
+  - There is no shift and no scale.
+
+With both applied, the m7 gate probe of item 2 passes all five failing
+records at 2.1–3.9 mas (tolerance 5 mas). Each m7
+record carries its own F212N−F480M tie, which spreads records by about ±1 mas
+around the tile mean.
+
+**Why a new correction.** None of the existing tools can remove a per-module
+term:
+- The offsets table holds one shift per (visit, filter) for both modules.
+- `distortion_rotation`/`distortion_scale` act about a detector centre they
+  cannot move.
+- `filter_frame_correction` removes the module mean. For a LW module that is
+  everything there is. For SW it is the module mean of the rows here, not the
+  per-detector pattern within a module.
+
+The new correction works at module level:
+- For LW the detector IS the module, so an affine about the detector centre
+  plus a shift of that centre is exactly a module-level affine.
+- For SW, each detector gets its own translation. The module mean of the
+  four is the module translation; the remainder moves the detectors within
+  the module.
+
+**Not a per-module tie.** The module-lock policy above still holds: the
+offsets table keeps one row per (visit, filter). This is a static
+instrument-frame term, measured once on all tiles, keyed on the distortion
+reference, and applied before the tie. It is the same class as
+`filter_frame_correction`. The eight F212N shifts sum to zero, and the two
+module means are equal and opposite. The visit bulk the table holds therefore
+moves only by the star-weighted mean of the shifts: median 0.14 mas over the
+68 tiles, above 0.5 mas on six (o040 0.72, o137 0.57, o108, o111, o112 and
+o122 0.52–0.53). The m2 checkpoint re-measures it.
+
+**The correction.** `v' = p + (I + M·1e-6)(v − p) + t·1e-3` arcsec, applied to
+the `detector → v2v3` stage only, where `p` is the V2/V3 of pixel
+(1023.5, 1023.5).
+- It is verified on a pixel grid before writing, then followed by
+  `sync_header_to_gwcs`.
+- `DAFFCORR` is the marker and `DAFFPEND` the crash flag.
+- `DAFFT2/3`, `DAFFM22..33`, `DAFFREF`, `DAFFANC` and `DAFFPV2/3` record what
+  was applied.
+- Catalogs copy `DAFFCORR`/`DAFFANC` from the frame.
+
+**Policy.**
+- `fix_alignment` calls `apply_configured_detector_affine_correction` on every
+  NIRCam frame. The call comes after the distortion rotation/scale hooks and
+  before the filter-frame shift, roll and tie.
+  - It acts only on frames whose `(program, detector, filter, pupil,
+    R_DISTOR)` has a row in `reduction/data/detector_affine_corrections.ecsv`.
+  - A frame of a listed (program, detector, filter, pupil) with another
+    `R_DISTOR` is refused.
+  - `DETECTOR_AFFINE_CORRECTION=0` disables it.
+- It is on by default (the rows are the scope). A regeneration replayed
+  without an env switch would otherwise leave tiles uncorrected with nothing
+  to show it.
+- A frame that already carries `RAOFFSET` but not `DAFFCORR` is left alone,
+  with a warning, because its tie and its `ABASE*`/`ATGT*` fiducial were made
+  without the correction. Regenerate it from `_cal`. For 10678 this now means
+  **both** bands.
+
+Solvers (each replaces only its own rows via `merge_table_rows`), in order:
+1. `scripts/analysis/solve_within_band_selfcal_10678.py pairs`, then `solve
+   --json`: the within-band per-detector shifts.
+2. The module term from production tile overlaps (read-only, production m7
+   F212N catalogs; same-star pairs after a verified `measure_offset` tie):
+   `scripts/analysis/overlap_dettest_10678.py OUTDIR`, then
+   `scripts/analysis/fit_overlaps_10678.py OUTDIR`, which writes
+   `OUTDIR/fit_results.json` (the solver's `--overlap-fit` default is the
+   2026-12-18 run, sha1 2916ed3b3448).
+3. F212N: `scripts/analysis/solve_f212n_module_translation_10678.py
+   --within-band <json>`.
+4. F480M: `scripts/analysis/solve_detector_affine_10678.py`. It reads the
+   F212N rows' rotation from the table (`--anchor-table`), so it runs after
+   step 3.
+
+Step 3 takes `--within-band` and, in the default `--anchor
+selfcal+overlap`, the overlap fit (`--overlap-fit`, `--overlap-label`); the
+Roman mode `--anchor selfcal+roman` also takes `--jsonl`. Step 4 runs with
+`--jsonl`, then `--from-jsonl … --write`.
+
 ---
 
 ## MIRI in-frame orientation (`miri_orientation_correction.py`, default ON)

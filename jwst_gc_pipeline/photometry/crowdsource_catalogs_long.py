@@ -2491,7 +2491,10 @@ def save_photutils_results(result, ww, filename,
                      # correction refuses it on this stamp
                      ('ROLLCORR', 'ROLLCORR'), ('ROLLMODE', 'ROLLMODE'),
                      ('ROLLARC', 'ROLLARC'), ('ROLLPVRA', 'ROLLPVRA'),
-                     ('ROLLPVDE', 'ROLLPVDE')):
+                     ('ROLLPVDE', 'ROLLPVDE'),
+                     # static detector->v2v3 affine (detector_affine_correction):
+                     # which frames of a 10678 F480M catalog carry it
+                     ('DAFFCORR', 'DAFFCORR'), ('DAFFANC', 'DAFFANC')):
         for _ext in (0, 1):
             if _hk in im1[_ext].header:
                 result.meta[_mk] = im1[_ext].header[_hk]
