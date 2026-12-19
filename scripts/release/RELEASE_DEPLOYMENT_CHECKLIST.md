@@ -296,6 +296,13 @@ table or its m8 table's roll correction or `GCTAG` differs from the tile the bui
 read. A recorded `gate_override` reason in the provenance is the only way an
 overlap failure may still ship; check for it, and for `MANIFEST.json`'s
 `joint_catalog.gate_override`, before trusting a "staged cleanly" run.
+It also runs the frozen-stage astrometry checkpoint gate (issue #1236),
+`check_astrometry_checkpoints.py --field gc-treasury --scan --observations <the
+field's release observations> --shipped-stages m7,m8`, and refuses on any non-zero
+exit, exactly as the full path does. The override is the same two-factor
+`--allow-registration-fail` AND `ALLOW_REGISTRATION_FAIL=1`; an overridden run is
+recorded as `joint_catalog.checkpoint_gate.result = "overridden"` in `MANIFEST.json`
+and stated in the README.
 
 Each tile records how it carries the field roll (`roll_source` in the provenance):
 

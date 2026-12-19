@@ -2474,6 +2474,11 @@ def _joint_field(sr, monkeypatch, tmp_path, field='zz_joint'):
                            ('10678', '100'): 1.0, ('10678', '101'): 1.0},
     })
     monkeypatch.setattr(sr, 'current_roll_table_sha', lambda: DEFAULT_ROLL_SHA)
+    # The frozen-stage checkpoint gate (issue #1236) reads the real
+    # checkpoint tree for the field; this fake field has none, which the gate
+    # (correctly) refuses as unverified.  Tests that are not about that gate
+    # see it pass; the ones that are override this.
+    monkeypatch.setattr(sr, 'run_checkpoint_gate', lambda cmd: 0)
     return root
 
 
@@ -2640,6 +2645,109 @@ def test_stage_joint_catalog_happy_path_fresh_release(sr, tmp_path, monkeypatch)
         assert f['dest'] in checksums
     assert manifest['joint_catalog_added']
     assert manifest['joint_catalog']['n_rows_total'] == 100
+
+
+# ---- the frozen-stage astrometry checkpoint gate on the joint path (#1236) ----
+def _gate_seen(sr, monkeypatch, rc):
+    """Replace the subprocess with one returning `rc`; record its argv."""
+    seen = []
+
+    def fake(cmd):
+        seen.append(cmd)
+        return rc
+    monkeypatch.setattr(sr, 'run_checkpoint_gate', fake)
+    return seen
+
+
+def test_joint_catalog_runs_the_checkpoint_gate_on_its_shipped_stages(
+        sr, tmp_path, monkeypatch):
+    """The full path runs check_astrometry_checkpoints.py; --joint-catalog
+    returned before reaching it.  Same gate, scoped to m7,m8 -- the stages
+    whose products this path ships -- and to the field's observations."""
+    root = _joint_field(sr, monkeypatch, tmp_path)
+    monkeypatch.setitem(sr.FIELDS['zz_joint'], 'proposal_prefix', 'jw10678')
+    monkeypatch.setitem(sr.FIELDS['zz_joint'], 'observations', ['o100', 'o101'])
+    _joint_build(root)
+    seen = _gate_seen(sr, monkeypatch, 0)
+    field_dir, _ = sr.stage_joint_catalog('zz_joint', 'v9-test',
+                                          tmp_path / 'releases')
+    assert len(seen) == 1
+    cmd = seen[0]
+    assert cmd[1].endswith('check_astrometry_checkpoints.py')
+    assert cmd[2:] == ['--field', 'zz_joint', '--scan',
+                       '--observations', '10678-100,10678-101',
+                       '--shipped-stages', 'm7,m8']
+    manifest = json.loads((field_dir / 'MANIFEST.json').read_text())
+    gate = manifest['joint_catalog']['checkpoint_gate']
+    assert gate['result'] == 'passed' and gate['rc'] == 0
+    assert gate['shipped_stages'] == ['m7', 'm8']
+    assert 'Frozen-stage astrometry checkpoints (m7, m8; 2 observation(s)): passed.' \
+        in (field_dir / 'README.md').read_text()
+
+
+@pytest.mark.parametrize('rc,expect', [
+    (1, 'checkpoint FAILED'),
+    (2, 'could not be read'),
+    (3, 'no current astrometry checkpoint verdict'),
+    (127, 'could not run (rc=127)'),
+])
+def test_joint_catalog_refuses_on_a_red_checkpoint_gate_and_writes_nothing(
+        sr, tmp_path, monkeypatch, rc, expect):
+    root = _joint_field(sr, monkeypatch, tmp_path)
+    _joint_build(root)
+    _gate_seen(sr, monkeypatch, rc)
+    with pytest.raises(sr.JointCatalogGateError, match=re.escape(expect)):
+        sr.stage_joint_catalog('zz_joint', 'v9-test', tmp_path / 'releases')
+    assert not (tmp_path / 'releases').exists()
+
+
+def test_joint_catalog_cli_refuses_a_failed_checkpoint(sr, tmp_path, monkeypatch,
+                                                       capsys):
+    root = _joint_field(sr, monkeypatch, tmp_path)
+    _joint_build(root)
+    _gate_seen(sr, monkeypatch, 1)
+    monkeypatch.delenv('ALLOW_REGISTRATION_FAIL', raising=False)
+    rc = sr.main(['--field', 'zz_joint', '--version', 'v9-test',
+                  '--release-root', str(tmp_path / 'releases'),
+                  '--joint-catalog'])
+    assert rc == 2
+    assert 'checkpoint FAILED' in capsys.readouterr().err
+    assert not (tmp_path / 'releases').exists()
+
+
+def test_joint_catalog_override_flag_alone_is_refused(sr, tmp_path, monkeypatch,
+                                                      capsys):
+    """Same two-factor override as the full path: one flag cannot turn a red
+    gate green."""
+    root = _joint_field(sr, monkeypatch, tmp_path)
+    _joint_build(root)
+    seen = _gate_seen(sr, monkeypatch, 1)
+    monkeypatch.delenv('ALLOW_REGISTRATION_FAIL', raising=False)
+    rc = sr.main(['--field', 'zz_joint', '--version', 'v9-test',
+                  '--release-root', str(tmp_path / 'releases'),
+                  '--joint-catalog', '--allow-registration-fail'])
+    assert rc == 2
+    assert 'also requires ALLOW_REGISTRATION_FAIL=1' in capsys.readouterr().err
+    assert seen == []                       # refused before the gate ran
+    assert not (tmp_path / 'releases').exists()
+
+
+def test_joint_catalog_two_factor_override_stages_and_records_it(
+        sr, tmp_path, monkeypatch):
+    root = _joint_field(sr, monkeypatch, tmp_path)
+    _joint_build(root)
+    _gate_seen(sr, monkeypatch, 1)
+    monkeypatch.setenv('ALLOW_REGISTRATION_FAIL', '1')
+    rc = sr.main(['--field', 'zz_joint', '--version', 'v9-test',
+                  '--release-root', str(tmp_path / 'releases'),
+                  '--joint-catalog', '--allow-registration-fail'])
+    assert rc == 0
+    field_dir = tmp_path / 'releases' / 'v9-test' / 'zz_joint'
+    manifest = json.loads((field_dir / 'MANIFEST.json').read_text())
+    gate = manifest['joint_catalog']['checkpoint_gate']
+    assert gate['result'] == 'overridden' and gate['rc'] == 1
+    assert '**OVERRIDDEN** (gate exit code 1' in \
+        (field_dir / 'README.md').read_text()
 
 
 def test_stage_joint_catalog_preserves_an_existing_manifest(sr, tmp_path,

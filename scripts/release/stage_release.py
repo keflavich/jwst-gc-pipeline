@@ -3695,6 +3695,83 @@ def discover_tile_catalogs(build_dir):
     return found
 
 
+#: Merge stages whose products the joint-catalog path ships: the joint build
+#: reads each tile's m7 cross-band merge (or the m8 de-duplicated table built
+#: from it) and the per-tile m8 tables ship beside it.  Passed to the
+#: checkpoint gate as `--shipped-stages`, so a FAILED record at an earlier
+#: stage that a later shipped stage measured as passing does not refuse.
+JOINT_CATALOG_SHIPPED_STAGES = ("m7", "m8")
+
+
+def checkpoint_gate_command(field, observations=None, shipped_stages=None):
+    """argv for ``check_astrometry_checkpoints.py --field F --scan ...``."""
+    ckpt_gate = Path(__file__).with_name("check_astrometry_checkpoints.py")
+    cmd = [sys.executable, str(ckpt_gate), "--field", field, "--scan"]
+    if observations:
+        cmd += ["--observations", ",".join(sorted(observations))]
+    if shipped_stages:
+        cmd += ["--shipped-stages", ",".join(shipped_stages)]
+    return cmd
+
+
+def run_checkpoint_gate(cmd):
+    """Run the checkpoint gate and return its exit code (0 pass, 1 FAILED,
+    2 unreadable record, 3 no current verdict).  Its report goes to the
+    terminal, as on the full staging path."""
+    return subprocess.run(cmd).returncode
+
+
+def joint_catalog_checkpoint_gate(field, override=False):
+    """The frozen-stage astrometry checkpoint gate, for the joint catalog.
+
+    The full staging path has run ``check_astrometry_checkpoints.py`` since
+    the frozen stages stopped raising inside the chain
+    (``ASTROM_CHECKPOINT_ENFORCE=release``); ``--joint-catalog`` returned
+    before reaching it, so a joint catalog could ship over tiles whose m7/m8
+    checkpoint records say FAILED (issue #1236).  This runs the same gate,
+    scoped to the field's release observations and the stages this path
+    ships, and refuses on the same exit codes.
+
+    ``override`` is the same two-factor override as the full path
+    (``--allow-registration-fail`` AND ``ALLOW_REGISTRATION_FAIL=1``), checked
+    by ``main``.  Returns the record that goes into the manifest's
+    ``joint_catalog.checkpoint_gate``; raises ``JointCatalogGateError`` on a
+    refusal, before anything is written.
+    """
+    observations = sorted(_release_observations(FIELDS.get(field) or {}))
+    cmd = checkpoint_gate_command(field, observations,
+                                  JOINT_CATALOG_SHIPPED_STAGES)
+    rc = run_checkpoint_gate(cmd)
+    record = {
+        "gate": "check_astrometry_checkpoints.py",
+        "rc": rc,
+        "shipped_stages": list(JOINT_CATALOG_SHIPPED_STAGES),
+        "observations": observations,
+        "result": "passed" if rc == 0 else None,
+    }
+    if rc == 0:
+        return record
+    why = {
+        1: "a frozen-stage astrometry checkpoint FAILED (see the report above)",
+        2: "a checkpoint record could not be read",
+        3: "no current astrometry checkpoint verdict for this field/observation "
+           "set -- a field that never ran the checkpoint is unverified, not "
+           "verified",
+    }.get(rc, f"the astrometry checkpoint gate could not run (rc={rc})")
+    if override:
+        record["result"] = "overridden"
+        print(f"\nWARNING: staging the joint catalog for '{field}' although "
+              f"{why}: overridden with --allow-registration-fail AND "
+              f"ALLOW_REGISTRATION_FAIL=1.  Recorded in MANIFEST.json "
+              f"(joint_catalog.checkpoint_gate).", file=sys.stderr)
+        return record
+    raise JointCatalogGateError(
+        f"{why}.  Stages checked: {','.join(JOINT_CATALOG_SHIPPED_STAGES)}; "
+        f"{len(observations)} observation(s).  Fix the astrometry and re-run "
+        f"the affected stages, or override with --allow-registration-fail AND "
+        f"ALLOW_REGISTRATION_FAIL=1 (dangerous).")
+
+
 def _place_frozen_copy(src, dest):
     """Hardlink ``src`` to ``dest`` (same filesystem), else copy it.
 
@@ -3712,7 +3789,7 @@ def _place_frozen_copy(src, dest):
 
 
 def stage_joint_catalog(field, version, release_root, build_dir=None,
-                        allow_older=False):
+                        allow_older=False, allow_checkpoint_fail=False):
     """Stage the gc-treasury JOINT NIRCam catalog into an existing (or new)
     release.
 
@@ -3723,6 +3800,11 @@ def stage_joint_catalog(field, version, release_root, build_dir=None,
     ``stage_exposures_only``: ``built`` is never touched -- a separate
     ``joint_catalog_added`` timestamp records when this ran -- and every other
     manifest file and ``CHECKSUMS.sha256`` line is left alone.
+
+    Runs the frozen-stage astrometry checkpoint gate
+    (``joint_catalog_checkpoint_gate``, issue #1236) after the build's own
+    gates; ``allow_checkpoint_fail`` is the two-factor override ``main``
+    resolves from ``--allow-registration-fail`` + ``ALLOW_REGISTRATION_FAIL=1``.
 
     Raises ``JointCatalogGateError`` or ``FrozenReleaseError`` BEFORE writing
     anything on a gate failure.  Returns ``(field_dir, n_files)``.
@@ -3737,6 +3819,8 @@ def stage_joint_catalog(field, version, release_root, build_dir=None,
     chosen = discover_joint_catalog(field, build_dir=build_dir)
     summary = check_joint_catalog(chosen)   # raises before anything is written
     tile_catalogs = discover_tile_catalogs(chosen)   # likewise
+    summary["checkpoint_gate"] = joint_catalog_checkpoint_gate(   # likewise
+        field, override=allow_checkpoint_fail)
 
     field_dir = field_release_dir(field, version, release_root)
     manifest_path = field_dir / "MANIFEST.json"
@@ -4582,6 +4666,16 @@ def write_readme(field_dir, field, version, items, mode, built_at=None,
             f"(every input tile)" + (f": {'; '.join(_how)}." if _how else "."))
         joint_catalog_lines.append(
             f"- Pipeline tag: `{_jsum.get('pipeline_tag', '?')}`.")
+        _ckpt = _jsum.get("checkpoint_gate") or {}
+        if _ckpt:
+            joint_catalog_lines.append(
+                "- Frozen-stage astrometry checkpoints "
+                f"({', '.join(_ckpt.get('shipped_stages') or [])}; "
+                f"{len(_ckpt.get('observations') or [])} observation(s)): "
+                + ("passed." if _ckpt.get("result") == "passed" else
+                   f"**{str(_ckpt.get('result')).upper()}** (gate exit code "
+                   f"{_ckpt.get('rc')}; see `MANIFEST.json`, "
+                   f"`joint_catalog.checkpoint_gate`)."))
         if _joint_prov is not None:
             joint_catalog_lines.append(
                 f"- `{Path(_joint_prov['dest']).name}` : the full build provenance "
@@ -4850,7 +4944,11 @@ def main(argv=None):
                              "which ships no mosaic. Refuses (exit 2) when the "
                              "build fails its own gate (overlap failures, mixed or "
                              "missing roll correction, an empty table) -- see "
-                             "check_joint_catalog.")
+                             "check_joint_catalog -- or the field's frozen-stage "
+                             "astrometry checkpoints (m7, m8) do not pass "
+                             "(check_astrometry_checkpoints.py; override as for "
+                             "the full path, --allow-registration-fail AND "
+                             "ALLOW_REGISTRATION_FAIL=1).")
     parser.add_argument("--joint-catalog-dir", default=None,
                         help="with --joint-catalog: stage this specific build "
                              "directory instead of the newest one under the "
@@ -5044,11 +5142,23 @@ def main(argv=None):
     # nothing else, so it runs ahead of the mosaic-oriented discovery and gates
     # below, which have nothing to say about a field that ships no mosaic.
     if args.joint_catalog:
+        # The checkpoint gate inside `stage_joint_catalog` takes the same
+        # two-factor override as the full path below: the flag alone is
+        # refused, so a red gate cannot be turned green with one argument.
+        ckpt_override = (args.allow_registration_fail
+                         and os.environ.get("ALLOW_REGISTRATION_FAIL") == "1")
+        if args.allow_registration_fail and not ckpt_override:
+            print("\nREFUSING TO STAGE: --allow-registration-fail also requires "
+                  "ALLOW_REGISTRATION_FAIL=1 in the environment. This override "
+                  "bypasses the astrometry checkpoint gate -- only set it with a "
+                  "written justification.", file=sys.stderr)
+            return 2
         try:
             field_dir, n = stage_joint_catalog(
                 args.field, args.version, args.release_root,
                 build_dir=args.joint_catalog_dir,
-                allow_older=args.allow_older_version)
+                allow_older=args.allow_older_version,
+                allow_checkpoint_fail=ckpt_override)
         except (JointCatalogGateError, FrozenReleaseError) as err:
             print(f"\nREFUSING TO STAGE the joint catalog for '{args.field}': "
                   f"{err}", file=sys.stderr)
