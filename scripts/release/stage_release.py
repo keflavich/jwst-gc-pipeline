@@ -2397,7 +2397,7 @@ def print_manifest(items):
     if exposures:
         summary = exposure_bundle.summarize(exposures)
         exp_total = sum(it["size_bytes"] or 0 for it in exposures)
-        print(f"\nDETECTOR-FRAME EXPOSURES (linked, not frozen): "
+        print(f"\nDETECTOR-FRAME EXPOSURES: "
               f"{len(exposures)} frames, total {human_size(exp_total)}")
         for (obs, filt) in sorted(summary):
             count, size = summary[(obs, filt)]
@@ -2409,47 +2409,102 @@ def print_manifest(items):
     print()
 
 
+def _is_frozen_copy_of(dest, src_stat):
+    """``True`` when ``dest`` is a real file (not a link of any kind to the
+    source) whose size and mtime match the source -- i.e. a copy made from
+    this exact source state, which a re-stage can keep.
+
+    Size alone is NOT a content proxy on this archive: a re-drizzle of the
+    same field/filter writes the same-shaped mosaic, so the byte count is
+    unchanged while the pixels are not (sgrc F182M and wd1 F150W are exactly
+    that between v1.0 and v1.1 -- identical size, different content).  Taking
+    size as "unchanged" keeps the OLD bytes and republishes the OLD sha256
+    under a fresh build timestamp.  `copy2` preserves mtime, so requiring the
+    mtime to match too is what makes the skip mean "this is that file".  And a
+    HARDLINK to the source matches on both trivially -- it is the same inode --
+    so converting a linked release to copies would otherwise keep every link.
+    """
+    if not dest.is_file() or dest.is_symlink():
+        return False
+    dest_stat = dest.stat()
+    return ((dest_stat.st_dev, dest_stat.st_ino)
+            != (src_stat.st_dev, src_stat.st_ino)
+            and dest_stat.st_size == src_stat.st_size
+            and abs(dest_stat.st_mtime - src_stat.st_mtime) < 1e-3)
+
+
 def stage(items, field, version, release_root, mode, do_checksum,
-          continuity_gate=None, allow_older=False, withheld_instruments=None):
+          continuity_gate=None, allow_older=False, withheld_instruments=None,
+          copy_exposures=False):
+    """Stage ``items`` into the release tree.
+
+    ``mode`` (``"copy"``/``"symlink"``) places the mosaics and catalogs.
+    Detector-frame exposures are FROZEN COPIES under ``copy_exposures``
+    (``--copy-exposures``, implied by ``--copy``): copied, verified against
+    their source's sha256 as they are copied, and listed in
+    ``CHECKSUMS.sha256``.  Otherwise they are hardlinked (symlinked across
+    filesystems), which is NOT frozen -- the pipeline rewrites some frames in
+    place (issue #1399) -- and are left out of ``CHECKSUMS.sha256``.
+
+    Free space is checked for everything that will be copied BEFORE anything
+    is written (``exposure_bundle.check_copy_space``).
+    """
     assert_writable(version, release_root, allow_older, field)
     field_dir = field_release_dir(field, version, release_root)
-    field_dir.mkdir(parents=True, exist_ok=True)
 
     # reuse checksums from a prior manifest for files that are unchanged, so
     # re-staging (e.g. to add one MIRI mosaic) doesn't re-hash tens of GB.
     prior = {}  # dest -> (size, sha256)
+    prior_copies = set()   # exposure dests a prior staging placed as copies
     manifest_path = field_dir / "MANIFEST.json"
     if manifest_path.is_file():
         for f in json.loads(manifest_path.read_text()).get("files", []):
             if "sha256" in f and f.get("size_bytes") is not None:
                 prior[f["dest"]] = (f["size_bytes"], f["sha256"])
+            if (f.get("category") == exposure_bundle.EXPOSURE_CATEGORY
+                    and f.get("link_mode") == "copy"):
+                prior_copies.add(f["dest"])
 
-    checksum_lines = []
+    # Plan first, so the space check covers every byte about to be copied
+    # and runs before the first one is.
+    plan = []
     for it in items:
-        # Detector-frame exposures are ALWAYS symlinked and never checksummed,
-        # even under --copy.  A field-filter is ~20 GB of frames against ~500 MB
-        # of mosaics, so copying them would grow the frozen tree ~40x for data
-        # that a re-reduction only re-headers; and a sha256 over a symlink whose
-        # target is expected to change is not the frozen-copy integrity claim
-        # that CHECKSUMS.sha256 makes.  See exposure_bundle's module docstring.
         is_exposure = it.get("category") == exposure_bundle.EXPOSURE_CATEGORY
-        item_mode = "hardlink" if is_exposure else mode
+        if is_exposure:
+            item_mode = "copy" if copy_exposures else "hardlink"
+        else:
+            item_mode = mode
         src = Path(it["src"]).resolve()
         dest = field_dir / it["dest"]
-        dest.parent.mkdir(parents=True, exist_ok=True)
         src_stat = src.stat()
+        unchanged = item_mode == "copy" and _is_frozen_copy_of(dest, src_stat)
+        plan.append((it, is_exposure, item_mode, src, dest, src_stat, unchanged))
+    to_copy = sum(src_stat.st_size for _, _, item_mode, _, _, src_stat, unchanged
+                  in plan if item_mode == "copy" and not unchanged)
+    if to_copy:
+        exposure_bundle.check_copy_space(field_dir, to_copy)
+    field_dir.mkdir(parents=True, exist_ok=True)
+
+    checksum_lines = []
+    for it, is_exposure, item_mode, src, dest, src_stat, unchanged in plan:
+        dest.parent.mkdir(parents=True, exist_ok=True)
         src_size = src_stat.st_size
-        # Size alone is NOT a content proxy on this archive: a re-drizzle of the
-        # same field/filter writes the same-shaped mosaic, so the byte count is
-        # unchanged while the pixels are not (sgrc F182M and wd1 F150W are exactly
-        # that between v1.0 and v1.1 -- identical size, different content). Taking
-        # size as "unchanged" keeps the OLD bytes and republishes the OLD sha256
-        # under a fresh build timestamp. `copy2` preserves mtime, so requiring the
-        # mtime to match too is what makes the skip mean "this is that file".
-        dest_stat = dest.stat() if (dest.is_file() and not dest.is_symlink()) else None
-        unchanged = (item_mode == "copy" and dest_stat is not None
-                     and dest_stat.st_size == src_size
-                     and abs(dest_stat.st_mtime - src_stat.st_mtime) < 1e-3)
+        cached = prior.get(it["dest"])
+        if is_exposure and item_mode == "copy":
+            # A frozen copy is hashed while it is made, so its sha256 is
+            # recorded even under --no-checksum (which exists to skip
+            # re-reading files, not to drop a digest already in hand).
+            if unchanged and cached and cached[0] == src_size:
+                digest = cached[1]
+            elif unchanged:
+                digest = sha256sum(dest)
+            else:
+                digest = exposure_bundle.copy_frame(src, dest)
+            it["link_mode"] = "copy"
+            it["source_identity"] = exposure_bundle.source_identity(src)
+            it["sha256"] = digest
+            checksum_lines.append(f"{digest}  {it['dest']}")
+            continue
         if not unchanged:
             if item_mode == "copy":
                 if dest.exists() or dest.is_symlink():
@@ -2459,8 +2514,10 @@ def stage(items, field, version, release_root, mode, do_checksum,
                 it["link_mode"] = exposure_bundle.link_frame(src, dest)
                 it["source_identity"] = exposure_bundle.source_identity(src)
 
+        # A LINKED exposure is never checksummed: a sha256 of bytes the
+        # pipeline may rewrite in place is not the frozen-copy integrity claim
+        # CHECKSUMS.sha256 makes (issue #1399).
         if do_checksum and not is_exposure:
-            cached = prior.get(it["dest"])
             if unchanged and cached and cached[0] == src_size:
                 digest = cached[1]  # reuse; content unchanged
             else:
@@ -2490,8 +2547,9 @@ def stage(items, field, version, release_root, mode, do_checksum,
         "built": datetime.datetime.now().astimezone().isoformat(),
         "mode": mode,
         # `mode` describes the deliverables. Detector-frame exposures are
-        # always links and always unchecksummed, so state that separately
-        # rather than let "mode": "copy" imply a frozen copy of every entry.
+        # placed separately (frozen copies under --copy-exposures, links
+        # otherwise), so state that separately rather than let "mode": "copy"
+        # imply anything about them.
         # DERIVED from the entries, never asserted: see link_mode_summary.
         "exposure_mode": exposure_bundle.link_mode_summary(
             [it for it in items
@@ -2525,7 +2583,8 @@ def stage(items, field, version, release_root, mode, do_checksum,
     exposure_dests = [it["dest"] for it in items
                       if it["category"] == exposure_bundle.EXPOSURE_CATEGORY]
     if exposure_dests:
-        orphans, unexpected = prune_exposure_orphans(field_dir, exposure_dests)
+        orphans, unexpected = prune_exposure_orphans(field_dir, exposure_dests,
+                                                     staged_copies=prior_copies)
         if orphans:
             print(f"  removed {orphans} stale exposure link(s) this release no "
                   f"longer claims")
@@ -2632,8 +2691,22 @@ def _exposures_from_disk(field, version, field_dir):
     return items
 
 
-def prune_exposure_orphans(field_dir, keep_dests):
-    """Remove staged exposure links this release no longer claims.
+def stage_or_refuse(items, field, *args, **kwargs):
+    """`stage()` as ``main`` runs it: ``(field_dir, 0)``, or ``(None, 2)``
+    with the reason on stderr when a frozen copy is refused (not enough
+    space, a copy that does not verify, a source rewritten mid-copy).  Exit
+    code 2 is every other staging refusal's, so a wrapper script does not
+    read a refused copy as a staged release."""
+    try:
+        return stage(items, field, *args, **kwargs), 0
+    except exposure_bundle.ExposureCopyError as err:
+        print(f"\nREFUSING TO STAGE '{field}': {err}", file=sys.stderr)
+        return None, 2
+
+
+def prune_exposure_orphans(field_dir, keep_dests, staged_copies=()):
+    """Remove staged exposure links (and staged copies) this release no longer
+    claims.
 
     Re-staging with a CHANGED frame list -- which is exactly what correcting the
     input-list rule does -- leaves the previous links in place, so the directory
@@ -2648,11 +2721,17 @@ def prune_exposure_orphans(field_dir, keep_dests):
     destroy data rather than unpublish it, and nothing in this design writes
     one.  (Before hardlinks this checked ``is_symlink()``, which after the
     switch would have matched nothing and silently pruned no orphan at all.)
+
+    The exception is ``staged_copies``: dests the PREVIOUS manifest records as
+    frozen copies this stager made (``link_mode == "copy"``).  Those are the
+    release's own copies of pipeline frames, not its only record of the data,
+    and an orphaned one is a file the folder transfer still hands out.
     """
     exposures_dir = Path(field_dir) / "exposures"
     if not exposures_dir.is_dir():
         return 0, []
     keep = {str(d) for d in keep_dests}
+    staged_copies = {str(d) for d in staged_copies}
     removed, unexpected = 0, []
     for path in sorted(exposures_dir.rglob("*")):
         if path.is_dir():
@@ -2660,7 +2739,7 @@ def prune_exposure_orphans(field_dir, keep_dests):
         rel = path.relative_to(field_dir).as_posix()
         if rel in keep:
             continue
-        if path.is_symlink() or path.stat().st_nlink > 1:
+        if path.is_symlink() or path.stat().st_nlink > 1 or rel in staged_copies:
             path.unlink()
             removed += 1
         else:
@@ -2732,14 +2811,20 @@ def assert_writable(version, release_root, allow_older, field=None):
 
 
 def stage_exposures_only(field, version, release_root, from_disk=False,
-                         allow_older=False):
+                         allow_older=False, copy=False):
     """Add the detector-frame exposures to an ALREADY-STAGED release.
 
-    Stages nothing but symlinks, and rewrites ``MANIFEST.json`` and ``README.md``
-    around them.  ``images/``, ``catalogs/`` and ``CHECKSUMS.sha256`` are not
-    touched, and the mosaic gates are deliberately not re-run -- see
+    Stages nothing but the frames, and rewrites ``MANIFEST.json`` and
+    ``README.md`` around them.  ``images/`` and ``catalogs/`` are not touched,
+    nor are the ``CHECKSUMS.sha256`` lines of anything but exposures and the
+    offsets table, and the mosaic gates are deliberately not re-run -- see
     ``exposure_bundle.add_to_release`` for why that is sound and for the
     ``built`` trap it avoids.
+
+    ``copy`` (``--copy-exposures``) places FROZEN COPIES, verified against
+    their source and listed in ``CHECKSUMS.sha256``, after checking the space
+    they need; otherwise hardlinks, which the pipeline can rewrite in place
+    (issue #1399).
 
     ``from_disk`` enumerates the frames from the pipeline directories instead of
     from the staged mosaics, which is what lets a field release them BEFORE it
@@ -2809,24 +2894,64 @@ def stage_exposures_only(field, version, release_root, from_disk=False,
         check_frames_roll_corrected(field, [it["src"] for it in exposures],
                                    current_rows)
 
+    prior_frames = {f["dest"]: f for f in manifest.get("files", [])
+                    if f.get("category") == exposure_bundle.EXPOSURE_CATEGORY}
+    plan = []
+    for it in exposures:
+        src = Path(it["src"]).resolve()
+        dest = field_dir / it["dest"]
+        src_stat = src.stat()
+        plan.append((it, src, dest, src_stat,
+                     copy and _is_frozen_copy_of(dest, src_stat)))
+    if copy:
+        # Before anything is pruned or copied: running out part-way would
+        # leave a release with some frames frozen and some missing.
+        exposure_bundle.check_copy_space(
+            field_dir, sum(st.st_size for _, _, _, st, kept in plan if not kept))
+
     print_manifest(exposures)
     orphans, unexpected = prune_exposure_orphans(
-        field_dir, [it["dest"] for it in exposures])
+        field_dir, [it["dest"] for it in exposures],
+        staged_copies=[d for d, f in prior_frames.items()
+                       if f.get("link_mode") == "copy"])
     if orphans:
-        print(f"  removed {orphans} stale exposure link(s) this release no "
+        print(f"  removed {orphans} stale exposure file(s) this release no "
               f"longer claims")
     for rel in unexpected:
         print(f"  WARNING: {rel} under exposures/ is a real file, not a link -- "
               f"left in place")
-    for it in exposures:
-        dest = field_dir / it["dest"]
+    for it, src, dest, src_stat, kept in plan:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        it["link_mode"] = exposure_bundle.link_frame(Path(it["src"]).resolve(), dest)
+        if copy:
+            # A kept copy reuses the digest the previous staging recorded
+            # only when that entry also records this size, as `stage()` does.
+            prior_entry = prior_frames.get(it["dest"]) or {}
+            prior_sha = (prior_entry.get("sha256")
+                         if prior_entry.get("size_bytes") == src_stat.st_size
+                         else None)
+            it["sha256"] = (prior_sha or sha256sum(dest)) if kept \
+                else exposure_bundle.copy_frame(src, dest)
+            it["link_mode"] = "copy"
+        else:
+            it["link_mode"] = exposure_bundle.link_frame(src, dest)
         it["source_identity"] = exposure_bundle.source_identity(it["src"])
     exposure_bundle.report_symlink_fallbacks(exposures)
 
+    # Frozen copies are frozen deliverables, so they go into CHECKSUMS.sha256
+    # -- replacing any lines an earlier staging wrote for exposures, and
+    # leaving every other line exactly as it was.
+    checksums = field_dir / "CHECKSUMS.sha256"
+    old_lines = [ln for ln in (checksums.read_text().splitlines()
+                               if checksums.is_file() else []) if ln.strip()]
+    stale = set(prior_frames) | {it["dest"] for it in exposures}
+    new_lines = ([ln for ln in old_lines if ln.split("  ", 1)[-1] not in stale]
+                 + [f"{it['sha256']}  {it['dest']}" for it in exposures
+                    if it.get("link_mode") == "copy"])
+    if new_lines != old_lines:
+        checksums.write_text("\n".join(new_lines) + "\n")
+
     # A frames-only release must still carry the table those frames are on --
-    # that is the whole point of preserving it, and the frames are the products
+    # that is the whole point of preserving it, and linked frames are products
     # whose own bytes are not frozen.
     table = astrometry_provenance.stage_item(field, FIELDS[field],
                                              manifest.get("version", version))
@@ -3990,10 +4115,15 @@ def check_exposures(field, version, release_root):
 
     ``diverged_frames`` existed with no caller outside the tests while the
     README told readers the release "reports any that have diverged" -- a claim
-    with nothing behind it.  This is what performs it.  Divergence is expected
-    over time and is not a staging failure: the release still serves real,
-    readable bytes, just an older generation than the pipeline now holds, which
-    is the property a symlink would have hidden by following along silently.
+    with nothing behind it.  This is what performs it.
+
+    For LINKED frames, divergence means the frame is no longer what was
+    staged: after a new-inode rewrite the release keeps an older generation,
+    and after an in-place rewrite (``shutil.copy`` onto the name,
+    ``fits.open(mode='update')``) a hardlinked frame serves the NEW bytes under
+    the old manifest entry (issue #1399).  For FROZEN COPIES the source no
+    longer matters; this checks each copy is present at its recorded size, and
+    ``sha256sum -c CHECKSUMS.sha256`` checks its bytes.
     """
     field_dir = field_release_dir(field, version, release_root)
     manifest_path = field_dir / "MANIFEST.json"
@@ -4012,6 +4142,21 @@ def check_exposures(field, version, release_root):
           f"link mode {derived}"
           + (f" (MANIFEST says {recorded!r})" if recorded != derived else ""))
     fallbacks = exposure_bundle.report_symlink_fallbacks(exposures)
+    damaged = []
+    for entry in exposures:
+        if entry.get("link_mode") != "copy":
+            continue
+        path = field_dir / entry["dest"]
+        if not path.is_file():
+            damaged.append((entry["dest"], "frozen copy is missing"))
+        elif path.stat().st_size != entry.get("size_bytes"):
+            damaged.append((entry["dest"],
+                            f"frozen copy is {path.stat().st_size} bytes, "
+                            f"MANIFEST says {entry.get('size_bytes')}"))
+    if damaged:
+        print(f"  {len(damaged)} frozen cop(ies) are missing or the wrong size:")
+        for dest, why in damaged[:20]:
+            print(f"    - {dest}: {why}")
     diverged = exposure_bundle.diverged_frames(manifest)
     if diverged:
         print(f"  {len(diverged)} frame(s) have diverged from their source:")
@@ -4019,16 +4164,46 @@ def check_exposures(field, version, release_root):
             print(f"    - {dest}: {why}")
         if len(diverged) > 20:
             print(f"    ... and {len(diverged) - 20} more")
-    else:
-        print("  no frame has diverged from its source")
-    return 1 if (diverged or recorded != derived) else 0
+    elif any(e.get("link_mode") != "copy" for e in exposures):
+        print("  no linked frame has diverged from its source")
+    return 1 if (diverged or damaged or recorded != derived) else 0
 
 
 def _link_mode_phrase(exposures):
-    """How the frames were placed, in README prose -- derived, never asserted."""
-    return {"hardlink": "HARDLINKS", "symlink": "SYMLINKS",
-            "mixed": "LINKS (some hard, some symbolic)"}.get(
-                exposure_bundle.link_mode_summary(exposures), "LINKS")
+    """How the LINKED frames were placed, in README prose -- derived from the
+    set of their `link_mode`s, never asserted.
+
+    Frozen copies are not links and are left out here: a release can hold
+    copies beside links (a re-stage under ``--copy-exposures`` that kept some
+    frames, or an ``--exposures-only`` pass over an older tree), and
+    `_exposure_placement_headline` states the copies separately.  Any mode
+    this does not recognise reads as plain "LINKS" rather than as a claim.
+    """
+    modes = {it.get("link_mode") for it in exposures
+             if it.get("link_mode") != "copy"}
+    if modes == {"hardlink"}:
+        return "HARDLINKS"
+    if modes == {"symlink"}:
+        return "SYMLINKS"
+    if modes == {"hardlink", "symlink"}:
+        return "LINKS (some hard, some symbolic)"
+    return "LINKS"
+
+
+def _exposure_placement_headline(exposures):
+    """The README's bold first line on how the frames were placed, for a
+    release that holds at least one linked (not copied) frame.  Counts come
+    from the entries' `link_mode`s, so a copy is never called a link nor a
+    link a copy (all-copy releases have their own paragraph in
+    `write_readme`)."""
+    n_copied = sum(1 for it in exposures if it.get("link_mode") == "copy")
+    phrase = _link_mode_phrase(exposures)
+    if not n_copied:
+        return (f"**These are {phrase} to the pipeline's own frames, "
+                f"not frozen copies.**")
+    return (f"**{n_copied} of these {len(exposures)} frames are FROZEN "
+            f"COPIES, covered by `CHECKSUMS.sha256`; the rest are {phrase} "
+            f"to the pipeline's own frames.**")
 
 
 def _code_phrase(entry):
@@ -4196,10 +4371,9 @@ def write_readme(field_dir, field, version, items, mode, built_at=None,
         ]
 
     # Detector-frame exposures.  Stated in the README as well as MANIFEST.json
-    # because the two things a downloader has to know about them -- that they
-    # are symlinks into the live pipeline tree, and that they are therefore not
-    # part of the frozen, checksummed release -- are the kind of thing that gets
-    # discovered from a broken link months later otherwise.
+    # because how they are placed -- frozen, checksummed copies, or links into
+    # the live pipeline tree that a re-reduction can rewrite -- is the kind of
+    # thing that gets discovered months later otherwise.
     exposures = [it for it in items
                  if it["category"] == exposure_bundle.EXPOSURE_CATEGORY]
     exposure_lines = []
@@ -4236,21 +4410,31 @@ def write_readme(field_dir, field, version, items, mode, built_at=None,
                 "the field notes for which corrections are outstanding.",
                 "",
             ]
-        exposure_lines += [
-            f"**These are {_link_mode_phrase(exposures)} to the pipeline's own "
-            f"frames, not frozen copies.**",
-            "They cost no additional storage and unlike",
-            "everything else in this release they are not checksummed and are not",
-            "covered by `CHECKSUMS.sha256`. A re-reduction writes a NEW file rather",
-            "than rewriting these bytes, so a frame here can become an older",
-            "generation than the pipeline currently holds; the release records each",
-            "source's identity, which",
-            "`stage_release.py --check-exposures --field <field>` compares against",
-            "the sources now to report the frames that have diverged. Cite the mosaics",
-            "and catalogs, which are frozen; the exposures are a working convenience",
-            "for re-drizzling and per-exposure work.",
-            "",
-        ]
+        n_copied = sum(1 for it in exposures if it.get("link_mode") == "copy")
+        if n_copied == len(exposures):
+            exposure_lines += [
+                "**These are FROZEN COPIES**, made when this release was staged",
+                "and verified against their source's SHA-256 as they were copied.",
+                "Like the mosaics and catalogs they are covered by",
+                "`CHECKSUMS.sha256`, and a later re-reduction does not change",
+                "them. `MANIFEST.json` records the source each was copied from.",
+                "",
+            ]
+        else:
+            exposure_lines += [
+                _exposure_placement_headline(exposures),
+                "A link costs no additional storage, and unlike everything else in",
+                "this release a linked frame is not checksummed and is not",
+                "covered by `CHECKSUMS.sha256`. A re-reduction can replace a frame (the",
+                "release then keeps an older generation) or REWRITE it in place,",
+                "which a hardlink shares, so the release then serves the newer",
+                "bytes. The release records each source's identity, which",
+                "`stage_release.py --check-exposures --field <field>` compares",
+                "against the sources now to report the frames that have diverged.",
+                "Cite the mosaics and catalogs, which are frozen; linked exposures",
+                "are a working convenience for re-drizzling and per-exposure work.",
+                "",
+            ]
         if exposure_bundle.symlink_fallbacks(exposures):
             n_sym = len(exposure_bundle.symlink_fallbacks(exposures))
             exposure_lines[-1:] = [
@@ -4474,7 +4658,8 @@ def write_readme(field_dir, field, version, items, mode, built_at=None,
         "## Integrity",
         "",
         "`CHECKSUMS.sha256` lists SHA-256 for every frozen deliverable"
-        + (" (not the symlinked `exposures/`, see above)." if exposures else ".")
+        + (" (not the linked `exposures/` frames, see above)."
+           if any(it.get("link_mode") != "copy" for it in exposures) else ".")
         + " `MANIFEST.json` records",
         "provenance (original pipeline path, merge iteration, size, checksum, URL).",
         "",
@@ -4602,7 +4787,18 @@ def main(argv=None):
     parser.add_argument("--stage", action="store_true",
                         help="build the release tree (default: dry-run manifest only)")
     parser.add_argument("--copy", action="store_true",
-                        help="copy files instead of symlinking (frozen release)")
+                        help="copy files instead of symlinking (frozen release); "
+                             "implies --copy-exposures")
+    parser.add_argument("--copy-exposures", action="store_true",
+                        help="place the detector-frame exposures as FROZEN COPIES "
+                             "(verified against the source's sha256 as they are "
+                             "copied, listed in CHECKSUMS.sha256) instead of "
+                             "hardlinks, which the pipeline can rewrite in place "
+                             "(issue #1399). Checks free space first and refuses "
+                             "(exit 2) if the copies would not fit with 2%% of the "
+                             "filesystem left free. gc-treasury's frame set is "
+                             "~470 GB. Implied by --copy; applies to the full "
+                             "staging path and to --exposures-only.")
     parser.add_argument("--no-checksum", action="store_true",
                         help="skip SHA-256 computation (faster dry staging)")
     parser.add_argument("--set-acl", action="store_true",
@@ -4614,11 +4810,14 @@ def main(argv=None):
                         help="print HTTPS download URLs (requires --stage)")
     parser.add_argument("--no-exposures", action="store_true",
                         help="do not offer the detector-frame exposures behind each "
-                             "shipped mosaic (default: offer them, symlinked)")
+                             "shipped mosaic (default: offer them, hardlinked; "
+                             "frozen copies with --copy-exposures)")
     parser.add_argument("--exposures-only", action="store_true",
                         help="add ONLY the detector-frame exposures to an already-"
-                             "staged release: symlinks + MANIFEST/README, leaving "
-                             "images/, catalogs/ and CHECKSUMS.sha256 untouched and "
+                             "staged release: the frames (hardlinks, or frozen "
+                             "copies with --copy-exposures) + MANIFEST/README, "
+                             "leaving images/, catalogs/ and their "
+                             "CHECKSUMS.sha256 lines untouched and "
                              "not re-running the mosaic gates (it cannot change which "
                              "mosaics ship). Use when a field's frames should go out "
                              "but a band has no live mosaic to re-stage. Writes "
@@ -4685,6 +4884,9 @@ def main(argv=None):
                              f"{GENERATION_SPAN_DAYS:.0f} days of DATE, or more than one "
                              "CRDS_CTX, within an instrument (default: report only)")
     args = parser.parse_args(argv)
+    # A frozen release freezes its frames too (issue #1399): a hardlink shares
+    # its inode with a pipeline file that some writers rewrite in place.
+    copy_exposures = args.copy or args.copy_exposures
 
     if args.check_exposures:
         version = args.version or latest_staged_version(args.field,
@@ -4808,6 +5010,7 @@ def main(argv=None):
         print(f"Dry run: --exposures-only would add detector-frame exposures to "
               f"{field_dir}"
               f"{' (enumerated from the pipeline directories)' if args.exposures_from_disk else ''}"
+              f"{' as frozen copies' if copy_exposures else ' as hardlinks'}"
               f".  Nothing was written.  Re-run with --stage to write it.")
         return 0
     if args.exposures_only:
@@ -4819,16 +5022,20 @@ def main(argv=None):
             field_dir, n = stage_exposures_only(
                 args.field, args.version, args.release_root,
                 from_disk=args.exposures_from_disk,
-                allow_older=args.allow_older_version)
-        except (JointCatalogGateError, FrozenReleaseError) as err:
+                allow_older=args.allow_older_version,
+                copy=copy_exposures)
+        except (JointCatalogGateError, FrozenReleaseError,
+                exposure_bundle.ExposureCopyError) as err:
             print(f"\n{err}", file=sys.stderr)
             return 2
         if field_dir is None:
             return 2
         if not n:
             return 1
-        print(f"Added {n} detector-frame exposures (linked, not checksummed) "
-              f"to {field_dir}. Mosaics and catalogs unchanged.")
+        print(f"Added {n} detector-frame exposures "
+              + ("(frozen copies, checksummed)" if copy_exposures
+                 else "(linked, not checksummed)")
+              + f" to {field_dir}. Mosaics and catalogs unchanged.")
         return 0
 
     # ---- JOINT CATALOG (gc-treasury) -------------------------------------------------
@@ -4972,6 +5179,20 @@ def main(argv=None):
         return 2
 
     if not args.stage:
+        if copy_exposures:
+            # Report now what --stage would refuse on, rather than after the
+            # gates have run for an hour.
+            need = sum(it["size_bytes"] or 0 for it in items
+                       if args.copy
+                       or it["category"] == exposure_bundle.EXPOSURE_CATEGORY)
+            target = field_release_dir(args.field, args.version, args.release_root)
+            try:
+                room = exposure_bundle.check_copy_space(target, need)
+                print(f"Copy space: {human_size(need)} to copy, "
+                      f"{human_size(room['free'])} free, "
+                      f"{human_size(room['reserve'])} kept in reserve -- fits.")
+            except exposure_bundle.ExposureCopyError as err:
+                print(f"--stage would REFUSE: {err}")
         print("Dry run. Re-run with --stage to build the release tree.")
         return 0
 
@@ -5229,10 +5450,13 @@ def main(argv=None):
             continuity_gate = "not_applicable(images-only)"
 
     mode = "copy" if args.copy else "symlink"
-    field_dir = stage(items, args.field, args.version, args.release_root,
-                      mode, not args.no_checksum, continuity_gate=continuity_gate,
-                      allow_older=args.allow_older_version,
-                      withheld_instruments=withheld or None)
+    field_dir, rc = stage_or_refuse(
+        items, args.field, args.version, args.release_root, mode,
+        not args.no_checksum, continuity_gate=continuity_gate,
+        allow_older=args.allow_older_version,
+        withheld_instruments=withheld or None, copy_exposures=copy_exposures)
+    if rc:
+        return rc
     # Broken out rather than reported as one total: "222 files (mode: copy)"
     # reads as 222 frozen copies when 216 of them are symlinks that --copy did
     # not apply to, which is the one thing about this tree an operator must not
@@ -5243,8 +5467,10 @@ def main(argv=None):
     exp_mode = exposure_bundle.link_mode_summary(staged_exposures)
     print(f"Staged {len(items) - n_exposures} deliverables into {field_dir} "
           f"(mode: {mode})"
-          + (f", plus {n_exposures} detector-frame exposures "
-             f"({exp_mode} links, not checksummed)." if n_exposures else "."))
+          + ((f", plus {n_exposures} detector-frame exposures (frozen copies, "
+              f"checksummed)." if exp_mode == "copy" else
+              f", plus {n_exposures} detector-frame exposures "
+              f"({exp_mode} links, not checksummed).") if n_exposures else "."))
 
     if args.set_acl:
         set_acl(args.field, args.version, args.release_root, public=args.public)

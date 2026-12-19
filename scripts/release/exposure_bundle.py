@@ -47,25 +47,31 @@ detector-frame product. Whatever ``resample`` was handed is what the mosaic came
 from, so that is what gets offered. The association is still read, but only for a
 mosaic carrying no ``HDRTAB`` at all.
 
-NOT FROZEN, DELIBERATELY
-========================
+FROZEN COPIES OR LINKS
+======================
 
 ``releases/<version>/`` is a frozen tree of COPIES (see its
 ``DO_NOT_DELETE.README``): a published mosaic must stay byte-identical even
-after the pipeline regenerates its source.  Exposures are staged as SYMLINKS
-instead, and ``stage_release.stage`` keeps them symlinks even under ``--copy``.
-Two reasons, and the second is why this is safe:
+after the pipeline regenerates its source.  Exposures are placed one of two
+ways, recorded per frame as ``link_mode``:
 
-* one field-filter is ~20 GB of exposures against ~500 MB of mosaics, so copying
-  them would multiply the frozen tree by ~40x, and
-* a re-reduction rewrites their HEADERS (WCS, DQ) rather than producing a
-  different observation, so following the symlink to the current frame is what a
-  user re-drizzling the field actually wants.
+* ``"copy"`` (``stage_release.py --copy-exposures``, implied by ``--copy``):
+  a FROZEN COPY, made by :func:`copy_frame` and checksummed against its source
+  as it is copied.  These carry a ``sha256`` and are listed in
+  ``CHECKSUMS.sha256`` like every other frozen deliverable.  This is what a
+  release must use (issue #1399).
+* ``"hardlink"`` (``"symlink"`` across filesystems): the older default, kept
+  for preview staging.  A link costs no space, but it is NOT frozen: the
+  pipeline rewrites some of these frames IN PLACE -- ``shutil.copy`` onto an
+  existing name (``write_perexposure_crf``) and ``fits.open(mode='update')``
+  both write into the existing inode, which a hardlink shares.  gc-treasury
+  v1.9 had 3680 of its 4040 hardlinked frames rewritten after staging, and v1.8
+  1872 of 2178 (issue #1399).  A linked frame therefore carries no ``sha256``:
+  a hash of bytes the pipeline may rewrite is not the frozen-copy claim
+  ``CHECKSUMS.sha256`` makes.
 
-The consequence is that an exposure link is NOT a frozen, checksummed
-deliverable and must not be presented as one.  They carry no ``sha256``
-(hashing TB of symlinked frames at staging time is not the same check as
-hashing a frozen copy), and the page says what they are.
+Copies cost space: ~470 GB for gc-treasury's v1.9 frame set.  The stager
+checks free space (:func:`check_copy_space`) before it copies anything.
 
 WITHHOLDING TRACKS THE MOSAIC
 =============================
@@ -77,9 +83,11 @@ carry the same superseded solution and are withheld with it.  ``parent_dest`` is
 what couples the two; without it the page would pull a mosaic down for bad
 astrometry while still offering the frames that produced it.
 """
+import hashlib
 import json
 import re
 import os
+import shutil
 from pathlib import Path
 
 #: Header keyword every drizzled JWST product carries, naming its association.
@@ -119,12 +127,14 @@ def link_frame(src, dest):
 def source_identity(path):
     """``(inode, mtime, size)`` of a frame's SOURCE, or ``None``.
 
-    A hardlink pins an inode, and the reduction does NOT rewrite these files in
-    place: both ``astropy.writeto(overwrite=True)`` and ``datamodel.save()``
-    allocate a new inode, so a re-reduction leaves the release holding the OLD
-    bytes with nothing to show for it.  That is the one property symlinks had
-    and hardlinks do not, so it is recorded at staging and compared later rather
-    than assumed away.
+    Recorded at staging and compared later by :func:`diverged_frames`.  For a
+    LINKED frame the two ways a re-reduction can change the source behave
+    differently: ``astropy.writeto(overwrite=True)`` and ``datamodel.save()``
+    allocate a new inode, so the release keeps the old bytes; ``shutil.copy``
+    onto the existing name and ``fits.open(mode='update')`` write into the
+    existing inode, so a hardlinked release frame changes with it (issue
+    #1399).  Either shows up here as a changed mtime (and inode, for the
+    first).  For a COPIED frame it records which source state was copied.
     """
     try:
         stat = Path(path).stat()
@@ -134,8 +144,97 @@ def source_identity(path):
             "size": stat.st_size}
 
 
+class ExposureCopyError(RuntimeError):
+    """A frozen copy of a detector frame could not be made, or verified, or
+    would not fit on the release filesystem."""
+
+
+#: Fraction of the release filesystem that must still be free AFTER the copy.
+#: /orange is shared and ran at 93% used (60 TB free of 828 TB) when this was
+#: written; 2% (~17 TB there) keeps a release copy from being what fills it.
+COPY_RESERVE_FRACTION = 0.02
+
+
+def _existing_ancestor(path):
+    path = Path(path).resolve()
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return path
+
+
+def check_copy_space(dest_dir, needed_bytes,
+                     reserve_fraction=COPY_RESERVE_FRACTION):
+    """Refuse (``ExposureCopyError``) unless ``needed_bytes`` fits on the
+    filesystem holding ``dest_dir`` with ``reserve_fraction`` of it left free.
+
+    Run BEFORE anything is copied: running out part-way leaves a release
+    holding some frozen frames and some missing ones.  Reads the filesystem's
+    free space (``shutil.disk_usage``); a per-group quota below that is not
+    seen.  Returns ``{"needed", "free", "reserve"}`` in bytes.
+    """
+    usage = shutil.disk_usage(_existing_ancestor(dest_dir))
+    reserve = int(usage.total * reserve_fraction)
+    report = {"needed": int(needed_bytes), "free": int(usage.free),
+              "reserve": reserve}
+    if needed_bytes > usage.free - reserve:
+        gib = 1024 ** 3
+        raise ExposureCopyError(
+            f"not enough space to copy {needed_bytes / gib:.1f} GiB into "
+            f"{dest_dir}: {usage.free / gib:.1f} GiB free, and "
+            f"{reserve / gib:.1f} GiB ({reserve_fraction:.0%} of the "
+            f"filesystem) must stay free.  Nothing was copied.")
+    return report
+
+
+def sha256_file(path, chunk=1 << 22):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(chunk), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def copy_frame(src, dest, chunk=1 << 22):
+    """Place one frame in the release as a FROZEN COPY.  Returns its sha256.
+
+    Hashes the source while copying it, then re-reads the copy and refuses
+    (``ExposureCopyError``) if the two digests differ, or if the source's
+    inode, size or mtime changed during the copy -- a frame being rewritten by
+    a running reduction is not a state to freeze.  Writes to a temporary name
+    beside ``dest`` and renames it into place, so ``dest`` is either the old
+    entry or the complete verified copy; replacing an existing HARDLINK this
+    way leaves the source's bytes untouched.
+    """
+    src, dest = Path(src), Path(dest)
+    tmp = dest.with_name(f".{dest.name}.partial-{os.getpid()}")
+    before = src.stat()
+    digest = hashlib.sha256()
+    try:
+        with open(src, "rb") as fin, open(tmp, "wb") as fout:
+            for block in iter(lambda: fin.read(chunk), b""):
+                digest.update(block)
+                fout.write(block)
+        shutil.copystat(src, tmp)
+        after = src.stat()
+        if (before.st_ino, before.st_size, before.st_mtime_ns) != \
+                (after.st_ino, after.st_size, after.st_mtime_ns):
+            raise ExposureCopyError(f"{src} changed while it was being copied")
+        copied = sha256_file(tmp, chunk)
+        if copied != digest.hexdigest():
+            raise ExposureCopyError(
+                f"copy of {src} does not verify: source {digest.hexdigest()}, "
+                f"copy {copied}")
+        os.replace(tmp, dest)
+    except (OSError, ExposureCopyError):
+        if tmp.exists():
+            tmp.unlink()
+        raise
+    return digest.hexdigest()
+
+
 def link_mode_summary(exposures):
-    """``"hardlink"``/``"symlink"``/``"mixed"``, DERIVED from the entries.
+    """``"copy"``/``"hardlink"``/``"symlink"``/``"mixed"``, DERIVED from the
+    entries.
 
     The manifest's ``exposure_mode`` used to be the literal string
     ``"hardlink"`` at both staging call sites, which made it a statement of
@@ -194,15 +293,23 @@ def same_filesystem(a, b):
 
 
 def diverged_frames(manifest):
-    """Staged exposures whose source is no longer the file they were linked to.
+    """LINKED exposures whose source is no longer the file they were linked to.
 
-    ``[(dest, why)]``.  The release still serves real, readable bytes -- they
-    are simply an older generation than the pipeline now holds, which is exactly
-    what a symlink would have hidden by silently following along.
+    ``[(dest, why)]``.  What the release now serves depends on how the source
+    changed (see :func:`source_identity`): after a new-inode write the release
+    keeps the older generation; after an in-place write a hardlinked frame
+    serves the NEW bytes under the old manifest entry (issue #1399).  Either
+    way the frame no longer matches what was staged.
+
+    Frozen copies (``link_mode == "copy"``) are skipped: their bytes are the
+    release's own and are checked against ``CHECKSUMS.sha256``, so a later
+    change to the pipeline's source is not a change to the release.
     """
     out = []
     for entry in manifest.get("files", []):
         if entry.get("category") != EXPOSURE_CATEGORY:
+            continue
+        if entry.get("link_mode") == "copy":
             continue
         staged = entry.get("source_identity")
         if not staged:
