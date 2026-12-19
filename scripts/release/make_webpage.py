@@ -170,6 +170,11 @@ KIND_LABEL = {
     "catalog_joint": "Joint catalog (all-tile)",
     "catalog_joint_provenance": "Joint catalog provenance",
     "catalog_tile": "Per-tile merged catalog",
+    # External-tool products (`stage_release.py --external-catalog`): the
+    # row also names the product, since several can ship side by side.
+    "catalog_external": "External catalog",
+    "catalog_external_provenance": "External catalog provenance",
+    "catalog_external_support": "External catalog support file",
 }
 
 #: Kinds that count as "the field-wide catalog has been built" for the
@@ -177,8 +182,10 @@ KIND_LABEL = {
 #: cross-band merge; `catalog_joint` is gc-treasury's all-tile equivalent --
 #: there is no per-field merge for it to be a subset of, so treating its
 #: absence as "preliminary" would tell a reader the all-tile catalog
-#: shipped beside it is not there.
-FULL_CATALOG_KINDS = {"catalog_full", "catalog_joint"}
+#: shipped beside it is not there.  `catalog_external` (an external tool's
+#: table, `stage_release.py --external-catalog`) is the same case: the
+#: banner's "only the per-filter vetted catalogs are provided" would be false.
+FULL_CATALOG_KINDS = {"catalog_full", "catalog_joint", "catalog_external"}
 
 #: Manifest category of a detector-frame exposure (see `exposure_bundle`).
 #: Named here rather than imported so the page generator keeps working against
@@ -1159,11 +1166,15 @@ def render_field_page(field, manifest, preview_rel, preview_channels=None,
                    "<th>Version</th><th>Size</th><th>Download</th></tr>")
         cat_order = {"catalog_full": 0, "catalog_joint": 0, "catalog_qualcut": 1,
                      "seed": 2, "catalog_per_filter_vetted": 3,
-                     "catalog_joint_provenance": 4, "catalog_tile": 5}
+                     "catalog_joint_provenance": 4, "catalog_tile": 5,
+                     "catalog_external": 6, "catalog_external_provenance": 7,
+                     "catalog_external_support": 8}
         for f in sorted(catalogs, key=lambda f: (f.get("observation") or "",
                                                  cat_order.get(f["kind"], 9),
                                                  f.get("filter") or "")):
             name = KIND_LABEL.get(f["kind"], f["kind"])
+            if f.get("product"):
+                name = f"{name}: {html.escape(f['product'])}"
             fmt = Path(f["dest"]).suffix.lstrip(".")
             obs_cell = (f"<td>{html.escape(f.get('observation') or '—')}</td>"
                         if multi else "")

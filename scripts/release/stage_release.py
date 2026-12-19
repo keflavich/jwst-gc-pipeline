@@ -13,6 +13,9 @@ and stages them into
         images/<FILT>/   science i2d + residual/model i2d (highest iteration)
         catalogs/        field-wide merged catalog (full + quality-cut) + seed
                          + per-filter vetted catalogs
+        catalogs/<product>/  an external-tool catalog product, staged from a
+                         release candidate by --external-catalog (see
+                         external_catalog.py)
         README.md
         ASTROMETRY.md    per-release astrometric stability statement
         MANIFEST.json    machine-readable list of every staged file w/ provenance
@@ -54,6 +57,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_freshness            # noqa: E402  (needs the path above)
 import exposure_bundle              # noqa: E402  (same reason)
 import astrometry_provenance        # noqa: E402  (same reason)
+import external_catalog             # noqa: E402  (same reason)
 
 # --- Globus collection constants ---------------------------------------------
 GLOBUS_COLLECTION_ID = "d9873d5e-0fbd-4980-aedf-4ca56f65a045"
@@ -3721,6 +3725,166 @@ def stage_joint_catalog(field, version, release_root, build_dir=None,
     return field_dir, len(new_items)
 
 
+
+# ---- EXTERNAL-TOOL CATALOG PRODUCTS (--external-catalog PRODUCT=DIR) ----------
+#
+# Catalogs built by another tool on this program's data (peppar, jwst1pass,
+# CrowdPhot, ...) ship as their own versioned products beside the pipeline's
+# catalogs.  The candidate directory and every refusal are defined in
+# `external_catalog`; this is the writer.  Same add-only shape as
+# `stage_joint_catalog`: `built` is never touched, other files and CHECKSUMS
+# lines are left alone, and nothing is written before every gate has passed.
+
+ExternalCatalogGateError = external_catalog.ExternalCatalogGateError
+EXTERNAL_CATALOG_KINDS = external_catalog.EXTERNAL_CATALOG_KINDS
+
+
+def external_product_dir(field, version, release_root, product):
+    """``<field release>/catalogs/<product>`` -- where a product is staged."""
+    return field_release_dir(field, version, release_root) / "catalogs" / product
+
+
+def _refuse_external_overwrite(field_dir, manifest, product):
+    """Raise if ``product`` is already staged in this release in any form."""
+    product_dir = field_dir / "catalogs" / product
+    claimed = [f["dest"] for f in (manifest or {}).get("files", [])
+               if f.get("product") == product
+               or str(f.get("dest", "")).startswith(f"catalogs/{product}/")]
+    recorded = product in ((manifest or {}).get("external_catalogs") or {})
+    if product_dir.exists() or product_dir.is_symlink() or claimed or recorded:
+        raise ExternalCatalogGateError(
+            f"'{product}' is already staged in {field_dir} "
+            f"({product_dir if product_dir.exists() else 'MANIFEST.json'}) -- "
+            f"REFUSING to overwrite a staged product.  A new build of it is a "
+            f"new release version, not a rewrite of this one.")
+
+
+def _copy_verified(src_dir, dest_dir, files):
+    """Copy ``files`` (``external_catalog`` summary entries) from ``src_dir``
+    into ``dest_dir`` and re-hash every copy against the digest the candidate
+    gate verified.  A source rewritten between the gate and the copy is
+    caught here, not shipped."""
+    for entry in files:
+        src = src_dir / entry["name"]
+        dest = dest_dir / entry["name"]
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dest)
+        digest = sha256sum(dest)
+        if digest != entry["sha256"]:
+            raise ExternalCatalogGateError(
+                f"{src} changed while it was being staged: the copy hashes "
+                f"{digest}, the candidate gate verified {entry['sha256']}")
+    shutil.copy2(src_dir / external_catalog.CANDIDATE_SUMS,
+                 dest_dir / external_catalog.CANDIDATE_SUMS)
+
+
+def stage_external_catalog(field, version, release_root, product, candidate_dir,
+                           allow_older=False, dry_run=False):
+    """Stage an external-tool catalog CANDIDATE as ``catalogs/<product>/``.
+
+    Gates, in order, all BEFORE anything is written:
+
+    1. ``external_catalog.check_candidate`` -- layout, SHA256SUMS, per-catalog
+       ``.prov.json`` with tool + runner tag and sha, no ``-dirty``, frame and
+       epoch declared;
+    2. the product is not already staged in this release (no overwrite: not of
+       the directory, not of a manifest row, not of a recorded summary);
+    3. ``assert_writable`` -- the same frozen-version guard every writer runs.
+
+    Then copies every candidate file (frozen copies, never links) into a
+    hidden sibling directory, re-hashes each copy, and renames it into place,
+    so an interrupted or failed copy never leaves a half-staged product that
+    the overwrite refusal would then block.  ``MANIFEST.json`` gains one row
+    per file (``product`` set; ``kind`` from ``EXTERNAL_CATALOG_KINDS``) and an
+    ``external_catalogs[product]`` summary; ``CHECKSUMS.sha256`` gains one line
+    per file; ``README.md`` is regenerated.
+
+    ``dry_run=True`` runs every gate and returns without writing.
+    Returns ``(field_dir, summary)``.
+    """
+    summary = external_catalog.check_candidate(candidate_dir, product,
+                                               field=field)
+    field_dir = field_release_dir(field, version, release_root)
+    manifest_path = field_dir / "MANIFEST.json"
+    manifest = (json.loads(manifest_path.read_text())
+                if manifest_path.is_file() else None)
+    _refuse_external_overwrite(field_dir, manifest, product)
+    assert_writable(version, release_root, allow_older, field)
+    if dry_run:
+        return field_dir, summary
+
+    if manifest is None:
+        cfg = FIELDS.get(field) or {}
+        manifest = {
+            "field": field, "version": version,
+            "group": cfg.get("group"),
+            "release_path": "/" + str(field_dir.relative_to(GLOBUS_COLLECTION_ROOT)),
+            "built": datetime.datetime.now().astimezone().isoformat(),
+            "mode": "copy",
+            "continuity_gate": "not_applicable(external-catalog)",
+            "globus_collection_id": GLOBUS_COLLECTION_ID,
+            "globus_https_base": GLOBUS_HTTPS_BASE, "files": [],
+        }
+
+    product_rel = Path("catalogs") / product
+    product_dir = field_dir / product_rel
+    product_dir.parent.mkdir(parents=True, exist_ok=True)
+    staging = product_dir.parent / f".{product}.staging-{os.getpid()}"
+    src_dir = Path(summary["candidate_dir"])
+    try:
+        _copy_verified(src_dir, staging, summary["files"])
+        os.rename(staging, product_dir)
+    except (ExternalCatalogGateError, OSError):
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+    new_items = []
+    sums_entry = {"name": external_catalog.CANDIDATE_SUMS,
+                  "role": external_catalog.EXTERNAL_SUPPORT_KIND,
+                  "sha256": sha256sum(product_dir / external_catalog.CANDIDATE_SUMS),
+                  "size_bytes": (product_dir / external_catalog.CANDIDATE_SUMS).stat().st_size}
+    for entry in summary["files"] + [sums_entry]:
+        dest_rel = product_rel / entry["name"]
+        rel = (field_dir / dest_rel).relative_to(GLOBUS_COLLECTION_ROOT)
+        item = {
+            "category": "catalog", "kind": entry["role"], "filter": None,
+            "iteration": None, "observation": None, "product": product,
+            "candidate": summary["candidate"],
+            "src": str(src_dir / entry["name"]), "dest": dest_rel.as_posix(),
+            "size_bytes": entry["size_bytes"], "sha256": entry["sha256"],
+            "version": version,
+            "globus_path": "/" + str(rel),
+            "url": GLOBUS_HTTPS_BASE + "/" + str(rel),
+        }
+        if entry["name"] in summary["catalogs"]:
+            item["external_catalog"] = summary["catalogs"][entry["name"]]
+        if entry["name"] == summary["release_note"]:
+            item["release_note"] = True
+        new_items.append(item)
+
+    manifest["files"] = manifest.get("files", []) + new_items
+    record = {k: summary[k] for k in ("candidate", "candidate_dir", "date",
+                                      "tag", "kind", "description",
+                                      "release_note", "code")}
+    record["catalogs"] = summary["catalogs"]
+    record["staged_at"] = datetime.datetime.now().astimezone().isoformat()
+    manifest.setdefault("external_catalogs", {})[product] = record
+    # `built` is NOT touched -- see `stage_joint_catalog`.
+    manifest_path.write_text(json.dumps(manifest, indent=2))
+
+    checksums = field_dir / "CHECKSUMS.sha256"
+    existing = [ln for ln in (checksums.read_text().splitlines()
+                              if checksums.is_file() else []) if ln.strip()]
+    checksums.write_text("\n".join(
+        existing + [f"{it['sha256']}  {it['dest']}" for it in new_items]) + "\n")
+
+    write_readme(field_dir, field, manifest.get("version", version),
+                 manifest["files"], manifest.get("mode", "copy"),
+                 built_at=manifest.get("built"))
+    subprocess.run(["chmod", "-R", "a+rX", str(field_dir)], check=True)
+    return field_dir, summary
+
+
 def latest_staged_version(field, release_root):
     """Newest version directory that actually holds a staged `field`, or ``None``.
 
@@ -3794,6 +3958,53 @@ def _link_mode_phrase(exposures):
                 exposure_bundle.link_mode_summary(exposures), "LINKS")
 
 
+def _code_phrase(entry):
+    """``name tag (sha)`` for one ``code.<role>`` provenance record."""
+    entry = entry or {}
+    name = entry.get("name") or entry.get("repo") or "?"
+    return f"{name} `{entry.get('tag', '?')}` (`{entry.get('sha', '?')}`)"
+
+
+def external_catalog_readme_lines(items):
+    """README section(s) for the external-tool products among ``items``.
+
+    Built from the manifest rows alone (each catalog row carries its own
+    ``external_catalog`` provenance), so every writer that regenerates the
+    README -- the joint-catalog and exposures-only paths included -- keeps
+    these sections without having to be told about them.
+    """
+    lines = []
+    for product in sorted({it.get("product") for it in items} - {None}):
+        rows = [it for it in items if it.get("product") == product]
+        cats = [it for it in rows
+                if it.get("kind") == external_catalog.EXTERNAL_CATALOG_KIND]
+        note = next((it for it in rows if it.get("release_note")), None)
+        candidate = next((it.get("candidate") for it in rows
+                          if it.get("candidate")), "?")
+        lines += [f"## External catalog: {product} (`catalogs/{product}/`)", "",
+                  f"Built outside this pipeline and staged as its own product "
+                  f"from the release candidate `{candidate}`.  The candidate's "
+                  f"own `MANIFEST.json` and `SHA256SUMS` are in the directory "
+                  f"(`cd catalogs/{product} && sha256sum -c SHA256SUMS`).", ""]
+        if note is not None:
+            lines += [f"Release note: `{Path(note['dest']).name}`.", ""]
+        for it in sorted(cats, key=lambda it: it["dest"]):
+            prov = it.get("external_catalog") or {}
+            code = prov.get("code") or {}
+            astro = prov.get("astrometry") or {}
+            lines += [
+                f"- `{Path(it['dest']).name}` (provenance: "
+                f"`{Path(it['dest']).name}.prov.json`)",
+                f"  - Tool: {_code_phrase(code.get('tool'))}; runner: "
+                f"{_code_phrase(code.get('runner'))}.",
+                f"  - Reference frame: {astro.get('reference_frame', '?')}; "
+                f"position epoch: {astro.get('epoch', '?')}; proper-motion "
+                f"propagated: {astro.get('pm_propagated', '?')}.",
+            ]
+        lines.append("")
+    return lines
+
+
 def write_readme(field_dir, field, version, items, mode, built_at=None,
                  withheld_instruments=None):
     images = [it for it in items if it["category"] == "image"]
@@ -3807,7 +4018,13 @@ def write_readme(field_dir, field, version, items, mode, built_at=None,
     # combined catalog" or an image-only release missing a merge.
     joint_catalog_items = [it for it in all_catalogs
                           if it.get("kind") in JOINT_CATALOG_KINDS]
-    catalogs = [it for it in all_catalogs if it not in joint_catalog_items]
+    # External-tool products (`stage_external_catalog`) likewise: each is its
+    # own product in its own `catalogs/<product>/` directory, described in its
+    # own section below.
+    external_items = [it for it in all_catalogs
+                      if it.get("kind") in EXTERNAL_CATALOG_KINDS]
+    catalogs = [it for it in all_catalogs
+                if it not in joint_catalog_items and it not in external_items]
     # describe the mosaics ACTUALLY staged: a module-split field (arches,
     # quintuplet, sickle) ships `-nrca_i2d`/`-nrcb_i2d`, not `-merged_i2d`, and
     # a README promising the latter sends users looking for a file that is not
@@ -4142,6 +4359,7 @@ def write_readme(field_dir, field, version, items, mode, built_at=None,
         joint_catalog_lines.append(
             "- MIRI F770W is OUT OF SCOPE for this table (issue #956) -- NIRCam only.")
         joint_catalog_lines.append("")
+    external_lines = external_catalog_readme_lines(external_items)
     lines += ([
         "## Catalogs (`catalogs/`)",
         "",
@@ -4149,14 +4367,15 @@ def write_readme(field_dir, field, version, items, mode, built_at=None,
         "- `*_dao_basic_vetted.fits` : per-filter vetted catalogs.",
         "- `seed_union_iter3_*.fits` : seed source list.",
         "",
-    ] if catalogs else ([] if joint_catalog_items else [
+    ] if catalogs else ([] if (joint_catalog_items or external_items) else [
         "## Catalogs",
         "",
         "**This is an image-only release: no catalogs are shipped.** The mosaics",
         "are current, but the photometry catalogs for this field are not yet",
         "certified. They will follow in a later release.",
         "",
-    ])) + joint_catalog_lines + exposure_lines + provenance_lines + limitation_lines + [
+    ])) + joint_catalog_lines + external_lines + exposure_lines + provenance_lines \
+        + limitation_lines + [
         "## Astrometric frame and epoch (READ BEFORE TARGETING)",
         "",
         "- **Reference frame:** Gaia DR3 (via the Gaia+VIRAC2 per-field reference",
@@ -4168,6 +4387,9 @@ def write_readme(field_dir, field, version, items, mode, built_at=None,
         "- Any target list or MSA plan built from these catalogs MUST record this",
         "  frame + epoch. Lesson: NIRSpec 6927 plan v11 inherited a deprecated",
         "  ~90 mas-off frame because the source list did not state its frame.",
+        *(["- External-tool catalogs (`catalogs/<product>/`, above) state their",
+           "  OWN frame and epoch in their sections; those declarations, not the",
+           "  two lines above, apply to them."] if external_items else []),
         "",
         "## Integrity",
         "",
@@ -4354,6 +4576,21 @@ def main(argv=None):
                         help="with --joint-catalog: stage this specific build "
                              "directory instead of the newest one under the "
                              "field's 'joint_catalog_root'.")
+    parser.add_argument("--external-catalog", action="append", default=[],
+                        metavar="PRODUCT=DIR",
+                        help="stage an external-tool catalog CANDIDATE directory "
+                             "(<product_root>/<YYYY-MM-DD>_<tag>_<kind>/: catalog "
+                             "file(s), <file>.prov.json, MANIFEST.json, "
+                             "SHA256SUMS) as catalogs/PRODUCT/ of an existing or "
+                             "new release, leaving everything else untouched. "
+                             "Repeatable. Refuses (exit 2) on a missing "
+                             "prov.json, a missing tool or runner tag+sha, any "
+                             "'-dirty' version string, a SHA256SUMS mismatch, a "
+                             "missing frame/epoch declaration, or a PRODUCT "
+                             "already staged in this release -- see "
+                             "external_catalog.py. Dry run (gates only) unless "
+                             "--stage. Cannot be combined with --exposures-only "
+                             "or --joint-catalog.")
     parser.add_argument("--images-only", action="store_true",
                         help="ship mosaics only, no catalogs (e.g. images are internally "
                              "consistent but the catalog/absolute frame is not yet certified)")
@@ -4401,6 +4638,61 @@ def main(argv=None):
                   f"Stage it first, or pass --stage to do both.", file=sys.stderr)
             return 1
         set_acl(args.field, args.version, args.release_root, public=args.public)
+        return 0
+
+    # ---- EXTERNAL-TOOL CATALOGS -------------------------------------------------------
+    # Another add-only path: it adds catalogs/<product>/ and nothing else, so
+    # like --exposures-only and --joint-catalog it runs ahead of the mosaic
+    # discovery and gates below.  Unlike them it is a dry run without --stage.
+    if args.external_catalog:
+        if args.exposures_only or args.joint_catalog:
+            print("--external-catalog is its own staging step; run it separately "
+                  "from --exposures-only / --joint-catalog.", file=sys.stderr)
+            return 2
+        try:
+            requests = [external_catalog.parse_product_arg(text)
+                        for text in args.external_catalog]
+        except ValueError as err:
+            parser.error(f"--external-catalog: {err}")
+        products = [product for product, _ in requests]
+        if len(set(products)) != len(products):
+            parser.error("--external-catalog: a PRODUCT is named twice")
+        # Gate every candidate before staging any, so one bad candidate does
+        # not leave the release with only some of the products asked for.
+        try:
+            for product, directory in requests:
+                stage_external_catalog(args.field, args.version,
+                                       args.release_root, product, directory,
+                                       allow_older=args.allow_older_version,
+                                       dry_run=True)
+        except (ExternalCatalogGateError, FrozenReleaseError) as err:
+            print(f"\nREFUSING TO STAGE external catalog(s) for '{args.field}': "
+                  f"{err}", file=sys.stderr)
+            return 2
+        if not args.stage:
+            for product, directory in requests:
+                print(f"Dry run: {directory} passes the external-catalog gates; "
+                      f"--stage would copy it to "
+                      f"{external_product_dir(args.field, args.version, args.release_root, product)}.")
+            print("Nothing was written.  Re-run with --stage to write it.")
+            return 0
+        for index, (product, directory) in enumerate(requests):
+            # The first product writes MANIFEST.json; the field's own frozen-
+            # version guard would then refuse the second, which this same
+            # invocation was already cleared to write.
+            try:
+                field_dir, summary = stage_external_catalog(
+                    args.field, args.version, args.release_root, product,
+                    directory,
+                    allow_older=args.allow_older_version or index > 0)
+            except (ExternalCatalogGateError, FrozenReleaseError, OSError) as err:
+                print(f"\nREFUSING TO STAGE external catalog '{product}' for "
+                      f"'{args.field}': {err}", file=sys.stderr)
+                return 2
+            print(f"Staged external catalog '{product}' "
+                  f"({len(summary['files']) + 1} file(s), candidate "
+                  f"{summary['candidate']}) into {field_dir / 'catalogs' / product}.")
+        print("Images, exposures and other catalogs unchanged.")
         return 0
 
     # ---- LISTED-SOURCE GATE ---------------------------------------------------------
