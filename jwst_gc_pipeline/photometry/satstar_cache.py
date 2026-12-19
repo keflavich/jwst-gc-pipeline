@@ -250,13 +250,14 @@ def satstar_content_key(filename, *, path_prefix, use_merged_psf_for_merged=Fals
 
 
 def _psf_core_signature(header, env=None):
-    """``epsf_hybrid.expected_psf_signature`` for the frame header's detector
-    and filter; ``''`` for STPSF and for a non-NIRCam frame."""
+    """``epsf_hybrid.satstar_psf_signature`` for the frame header's detector
+    and filter: the satstar grid's core signature; ``''`` for STPSF, for a
+    filter in the satstar core skip list, and for a non-NIRCam frame."""
     from jwst_gc_pipeline.mast_names import filtername_from_header
-    from jwst_gc_pipeline.photometry.epsf_hybrid import expected_psf_signature
+    from jwst_gc_pipeline.photometry.epsf_hybrid import satstar_psf_signature
     if str(header.get('INSTRUME', '')).upper() != 'NIRCAM':
         return ''
-    return expected_psf_signature(filtername_from_header(header),
+    return satstar_psf_signature(filtername_from_header(header),
                                   header.get('DETECTOR', ''), environ=env)
 
 

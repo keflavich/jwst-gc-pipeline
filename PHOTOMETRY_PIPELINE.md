@@ -217,6 +217,16 @@ and programs with no core keep their caches.  The cross-phase content key
 applies, so every STPSF key is unchanged.  This is a consistency change; no
 photometric improvement has been measured for it (the o081 A/B is open, #1208).
 
+F480M is the exception (#1479): `SATSTAR_EPSF_CORE_SKIP_FILTERS` (comma list,
+default `F480M`; an empty string gives every filter the hybrid) names filters
+whose satstar fits keep the plain STPSF grid while their unsaturated fits keep
+the hybrid.  On 10678 o063 the hybrid F480M satstar positions were 1.4-2.2x
+noisier per exposure at 8-11 mag than the STPSF ones, with a sub-pixel-phase
+pattern; F212N's were unchanged.  A skipped filter's satstar catalog reads
+`PSFMODEL=STPSF` and `SATECSKP=True` with no `EPSFSHA`, whatever the unsaturated
+fits of the same process applied, and both cache signatures expect STPSF for it,
+so hybrid F480M satstar caches are refit once.
+
 Post-fit, in order: **overshoot QC** (rendered model peak vs local data peak; if
 `model_peak > 1.2 × data_peak` the free-position fit walked off the star →
 `--manual-overshoot-action=refit` re-solves flux-only at the pinned seed position

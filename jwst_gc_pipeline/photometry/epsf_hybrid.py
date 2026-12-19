@@ -73,6 +73,12 @@ R0 = 10.0       # ePSF inside this radius [native px]
 R1 = 12.0       # STPSF outside this radius [native px]
 R_CENTROID = 1.5
 FORMAT_VERSION = 1
+# Filters whose SATURATED-star fits keep the plain STPSF grid even when
+# PSF_EPSF_CORE_DIR applies a core to the unsaturated fits (comma list, case
+# insensitive; set to an empty string to give every filter the hybrid).  See
+# satstar_epsf_core_skipped.
+SATSTAR_EPSF_CORE_SKIP_ENV = 'SATSTAR_EPSF_CORE_SKIP_FILTERS'
+SATSTAR_EPSF_CORE_SKIP_DEFAULT = 'F480M'
 
 
 def _bilinear_weights(x, y, node_x, node_y):
@@ -422,6 +428,52 @@ def expected_psf_signature(filtername, detector, environ=None):
         return ''
     path = os.path.join(core_dir, epsf_core_filename(stpsf_detector_name(detector), filtername))
     return _sha256(path) if os.path.exists(path) else ''
+
+
+def satstar_epsf_core_skipped(filtername, environ=None):
+    """True when the saturated-star fits of ``filtername`` keep the plain STPSF grid.
+
+    ``SATSTAR_EPSF_CORE_SKIP_FILTERS`` (comma list; unset means
+    ``SATSTAR_EPSF_CORE_SKIP_DEFAULT``, an empty string means no filter) names
+    the filters whose satstar fits do not take the ePSF core, whatever
+    ``PSF_EPSF_CORE_DIR`` holds.  The unsaturated fits are not affected.
+
+    Why (issue #1479): a saturated star's fit rests on its unsaturated
+    pixels at r ~ 2-10 px, which is the empirical core's region.  On 10678
+    o063 F480M the hybrid satstar fits (#1331) were 1.4-2.2x noisier per
+    exposure than STPSF fits of the same frames (8-11 mag), with a
+    sub-pixel-phase pattern that STPSF fits do not show; F212N's were not.
+    """
+    env = os.environ if environ is None else environ
+    raw = env.get(SATSTAR_EPSF_CORE_SKIP_ENV)
+    names = SATSTAR_EPSF_CORE_SKIP_DEFAULT if raw is None else raw
+    skip = {n.strip().upper() for n in names.split(',') if n.strip()}
+    return str(filtername).strip().upper() in skip
+
+
+def satstar_psf_signature(filtername, detector, environ=None):
+    """``expected_psf_signature`` for a satstar fit: ``''`` for a filter in
+    ``SATSTAR_EPSF_CORE_SKIP_FILTERS``, whose satstar fit is STPSF."""
+    if satstar_epsf_core_skipped(filtername, environ):
+        return ''
+    return expected_psf_signature(filtername, detector, environ=environ)
+
+
+def satstar_psf_provenance_meta(filtername, environ=None, detector=None):
+    """``psf_provenance_meta`` for a satstar catalog.
+
+    For a filter in ``SATSTAR_EPSF_CORE_SKIP_FILTERS`` the satstar fit used
+    the plain STPSF grid even if this process applied a core to the same
+    detector's unsaturated fits, so the record must not read the process-wide
+    ``_APPLIED``: ``PSFMODEL = 'STPSF'``, no ``EPSFSHA``, and ``SATECSKP = True``.
+    """
+    if not satstar_epsf_core_skipped(filtername, environ):
+        return psf_provenance_meta(filtername, environ=environ, detector=detector)
+    env = os.environ if environ is None else environ
+    meta = {'PSFMODEL': 'STPSF', 'SATECSKP': True}
+    if env.get(EPSF_CORE_DIR_ENV, ''):
+        meta['EPSFDIR'] = env[EPSF_CORE_DIR_ENV]
+    return meta
 
 
 def psf_provenance_meta(filtername, environ=None, detector=None):

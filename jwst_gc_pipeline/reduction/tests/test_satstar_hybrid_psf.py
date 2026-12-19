@@ -55,6 +55,9 @@ def env(tmp_path, monkeypatch):
     eh.write_epsf_core(cores / eh.epsf_core_filename('NRCB5', 'F480M'), _core(), 'NRCB5', 'F480M')
     monkeypatch.delenv(eh.EPSF_CORE_DIR_ENV, raising=False)
     monkeypatch.delenv(eh.ALLOW_OTHER_PROGRAM_ENV, raising=False)
+    # These tests exercise the hybrid satstar path: no filter is skipped
+    # unless a test says so (the default list is tested on its own).
+    monkeypatch.setenv(eh.SATSTAR_EPSF_CORE_SKIP_ENV, '')
     monkeypatch.setattr(eh, '_APPLIED', {})
     monkeypatch.setattr(eh, '_HYBRID_CACHE', {})
     return dict(st=st, psfs=str(psfs), cores=str(cores))
@@ -188,7 +191,9 @@ def cache_env(tmp_path, monkeypatch, env):
 
     def _stub(filename, overwrite=True, recovery_signature=None, **kw):
         calls['n'] += 1
-        _cached(tmp_path, epsfsha=eh.expected_psf_signature('F480M', 'NRCBLONG') or None,
+        # remove_saturated_stars stamps satstar_psf_provenance_meta: no
+        # EPSFSHA for a filter whose satstar fit skips the core.
+        _cached(tmp_path, epsfsha=eh.satstar_psf_signature('F480M', 'NRCBLONG') or None,
                 recov=str(recovery_signature))
     monkeypatch.setattr(CL, 'remove_saturated_stars', _stub)
     return CL, calls, _frame(tmp_path)
@@ -345,11 +350,14 @@ def test_content_key_sees_the_core(tmp_path, env):
     base = _key(tmp_path, {})
     # an unset variable, or one with no core for this frame, leaves the key alone
     assert _key(tmp_path, {eh.EPSF_CORE_DIR_ENV: str(tmp_path / 'empty')}) == base
-    hybrid = _key(tmp_path, {eh.EPSF_CORE_DIR_ENV: env['cores']})
+    hyb_env = {eh.EPSF_CORE_DIR_ENV: env['cores'], eh.SATSTAR_EPSF_CORE_SKIP_ENV: ''}
+    hybrid = _key(tmp_path, hyb_env)
     assert hybrid != base
+    # the default skip list keeps F480M satstars on STPSF, and their key with them (#1479)
+    assert _key(tmp_path, {eh.EPSF_CORE_DIR_ENV: env['cores']}) == base
     eh.write_epsf_core(f"{env['cores']}/epsf_core_nrcb5_f480m.fits", _core(dx=0.05),
                        'NRCB5', 'F480M')
-    assert _key(tmp_path, {eh.EPSF_CORE_DIR_ENV: env['cores']}) != hybrid
+    assert _key(tmp_path, hyb_env) != hybrid
 
 
 def test_content_key_unchanged_when_no_core_applies(tmp_path):
@@ -385,8 +393,11 @@ def test_stpsf_content_key_is_frozen(tmp_path, env):
     assert key({}) == _STPSF_KEY_DIGEST
     # a core directory that has no core for F480M/NRCBLONG leaves the key alone
     assert key({eh.EPSF_CORE_DIR_ENV: str(tmp_path / 'empty')}) == _STPSF_KEY_DIGEST
-    # and the core of this frame's filter and detector does change it
-    assert key({eh.EPSF_CORE_DIR_ENV: env['cores']}) != _STPSF_KEY_DIGEST
+    # the default skip list keeps this F480M frame's satstar fit, and key, STPSF (#1479)
+    assert key({eh.EPSF_CORE_DIR_ENV: env['cores']}) == _STPSF_KEY_DIGEST
+    # without it, the core of this frame's filter and detector does change the key
+    assert key({eh.EPSF_CORE_DIR_ENV: env['cores'],
+                eh.SATSTAR_EPSF_CORE_SKIP_ENV: ''}) != _STPSF_KEY_DIGEST
 
 
 # -- the writer stamps what the cache check expects ---------------------------
@@ -427,4 +438,120 @@ def test_remove_saturated_stars_stamps_the_signature_the_cache_expects(
     ssf.remove_saturated_stars(fn, recovery_signature='off')
     meta = Table.read(cat).meta
     assert meta['PSFMODEL'] == 'STPSF' and 'EPSFSHA' not in meta
+    assert CL._satstar_psf_signature(fn) == ''
+
+
+# -- SATSTAR_EPSF_CORE_SKIP_FILTERS (satstar keeps STPSF for listed filters) --
+
+@pytest.mark.parametrize('value,skipped', [
+    ('F480M', True), ('f480m', True), (' F212N , F480M ', True), ('F212N', False),
+    ('', False), (',', False)])
+def test_skip_list_parsing(value, skipped):
+    env = {eh.SATSTAR_EPSF_CORE_SKIP_ENV: value}
+    assert eh.satstar_epsf_core_skipped('F480M', environ=env) is skipped
+    assert eh.satstar_epsf_core_skipped('f480m', environ=env) is skipped
+
+
+def test_skip_list_default_applies_when_unset():
+    # issue #1479: F480M satstars keep STPSF by default; F212N's take the core
+    assert eh.SATSTAR_EPSF_CORE_SKIP_DEFAULT == 'F480M'
+    for filt, skipped in (('F480M', True), ('f480m', True), ('F212N', False),
+                          ('F115W', False), ('F444W', False)):
+        assert eh.satstar_epsf_core_skipped(filt, environ={}) is skipped
+
+
+def test_skipped_filter_keeps_the_stpsf_grid_object(env, monkeypatch):
+    monkeypatch.setenv(eh.EPSF_CORE_DIR_ENV, env['cores'])
+    monkeypatch.setenv(eh.SATSTAR_EPSF_CORE_SKIP_ENV, 'F480M')
+    assert _get(env, _header()) is env['st']
+    # nothing was applied for the satstar fit, so nothing is recorded for it
+    assert ('NRCB5', 'F480M') not in eh._APPLIED
+
+
+def test_skip_list_of_another_filter_leaves_the_hybrid(env, monkeypatch):
+    monkeypatch.setenv(eh.EPSF_CORE_DIR_ENV, env['cores'])
+    monkeypatch.setenv(eh.SATSTAR_EPSF_CORE_SKIP_ENV, 'F212N')
+    grid = _get(env, _header())
+    assert grid is not env['st']
+    assert grid.meta['epsf_core'].endswith('epsf_core_nrcb5_f480m.fits')
+
+
+def test_skipped_satstar_provenance_ignores_a_core_applied_to_unsaturated_fits(
+        env, monkeypatch):
+    """The daophot fits of the same process apply the core to this detector
+    (get_psf_model); the satstar record must still say STPSF."""
+    monkeypatch.setenv(eh.EPSF_CORE_DIR_ENV, env['cores'])
+    eh.maybe_apply_epsf_core(env['st'], 'NRCB5', 'F480M', program='10678')
+    det = ssf._psf_provenance_detector(_header())
+    assert eh.psf_provenance_meta('F480M', detector=det)['PSFMODEL'] == 'STPSF+EPSFCORE'
+    assert eh.satstar_psf_provenance_meta('F480M', detector=det)['PSFMODEL'] == 'STPSF+EPSFCORE'
+    monkeypatch.setenv(eh.SATSTAR_EPSF_CORE_SKIP_ENV, 'F480M')
+    meta = eh.satstar_psf_provenance_meta('F480M', detector=det)
+    assert meta['PSFMODEL'] == 'STPSF'
+    assert meta['SATECSKP'] is True
+    assert 'EPSFSHA' not in meta and 'EPSFCORE' not in meta
+    assert meta['EPSFDIR'] == env['cores']
+    assert all(len(k) <= 8 for k in meta)
+
+
+def test_skipped_filter_signatures_are_empty(env, monkeypatch, tmp_path):
+    monkeypatch.setenv(eh.EPSF_CORE_DIR_ENV, env['cores'])
+    sig = eh.expected_psf_signature('F480M', 'NRCBLONG')
+    assert sig and eh.satstar_psf_signature('F480M', 'NRCBLONG') == sig
+    assert satstar_cache._psf_core_signature(_header(), None) == sig
+    monkeypatch.setenv(eh.SATSTAR_EPSF_CORE_SKIP_ENV, 'F480M')
+    assert eh.satstar_psf_signature('F480M', 'NRCBLONG') == ''
+    assert satstar_cache._psf_core_signature(_header(), None) == ''
+    # the unsaturated fits' signature is unchanged
+    assert eh.expected_psf_signature('F480M', 'NRCBLONG') == sig
+
+
+def test_skipped_filter_keeps_an_stpsf_cache_in_a_hybrid_run(
+        tmp_path, cache_env, monkeypatch, env):
+    CL, calls, fn = cache_env
+    monkeypatch.setenv(eh.EPSF_CORE_DIR_ENV, env['cores'])
+    monkeypatch.setenv(eh.SATSTAR_EPSF_CORE_SKIP_ENV, 'F480M')
+    _cached(tmp_path)
+    CL.load_or_make_satstar_catalog(fn, path_prefix=str(tmp_path), recovery_signature='off')
+    assert calls['n'] == 0
+
+
+def test_skipped_filter_refits_a_hybrid_cache(tmp_path, cache_env, monkeypatch, env):
+    """A catalog fitted with the core (main 47419b35) is refitted once the
+    filter is skipped, and the refit carries no EPSFSHA."""
+    CL, calls, fn = cache_env
+    monkeypatch.setenv(eh.EPSF_CORE_DIR_ENV, env['cores'])
+    _cached(tmp_path, epsfsha=eh.expected_psf_signature('F480M', 'NRCBLONG'))
+    monkeypatch.setenv(eh.SATSTAR_EPSF_CORE_SKIP_ENV, 'F480M')
+    out = CL.load_or_make_satstar_catalog(fn, path_prefix=str(tmp_path),
+                                          recovery_signature='off')
+    assert calls['n'] == 1
+    assert 'EPSFSHA' not in out.meta
+
+
+def test_remove_saturated_stars_stamps_stpsf_for_a_skipped_filter(tmp_path, env, monkeypatch):
+    """The real writer in a hybrid run whose unsaturated fits applied the
+    core to this detector: with F480M skipped, the satstar catalog says STPSF,
+    carries no EPSFSHA, and the cache check expects exactly that."""
+    import builtins
+    import jwst_gc_pipeline.photometry.crowdsource_catalogs_long as CL
+    fn = _frame(tmp_path)
+    with fits.open(fn, mode='update') as hl:
+        hl.append(fits.ImageHDU(np.zeros((8, 8), 'float32'), name='SCI'))
+        hl.append(fits.ImageHDU(np.zeros((8, 8), 'int32'), name='DQ'))
+    for attr in ('satstar_wingcal_measurements', 'satstar_rejected',
+                 'satstar_model', 'satstar_resid', 'satstar_flagimg'):
+        monkeypatch.delattr(builtins, attr, raising=False)
+
+    def fit(fh, **kw):
+        # the daophot fits of the process applied the core to NRCB5/F480M
+        eh.maybe_apply_epsf_core(env['st'], 'NRCB5', 'F480M', program='10678')
+        return Table({'flux_fit': [1.0]})
+    monkeypatch.setattr(ssf, 'get_saturated_stars', fit)
+    monkeypatch.setenv(eh.EPSF_CORE_DIR_ENV, env['cores'])
+    monkeypatch.setenv(eh.SATSTAR_EPSF_CORE_SKIP_ENV, 'F480M')
+    ssf.remove_saturated_stars(fn, recovery_signature='off')
+    meta = Table.read(fn.replace('.fits', '_satstar_catalog.fits')).meta
+    assert meta['PSFMODEL'] == 'STPSF' and 'EPSFSHA' not in meta
+    assert meta['SATECSKP'] is True
     assert CL._satstar_psf_signature(fn) == ''

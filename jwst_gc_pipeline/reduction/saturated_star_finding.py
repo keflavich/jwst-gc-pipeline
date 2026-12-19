@@ -29,7 +29,8 @@ from jwst_gc_pipeline.photometry.wingcal import (
 from jwst_gc_pipeline.photometry.psf_fitting import annulus_scatter_sigma
 from jwst_gc_pipeline.photometry.psf_grid_io import load_stpsf_grid
 from jwst_gc_pipeline.photometry.epsf_hybrid import (
-    maybe_apply_epsf_core, psf_provenance_meta, stpsf_detector_name)
+    maybe_apply_epsf_core, satstar_epsf_core_skipped, satstar_psf_provenance_meta,
+    stpsf_detector_name)
 from photutils.psf import GriddedPSFModel
 
 
@@ -332,8 +333,11 @@ def get_psf(header, path_prefix='.', use_merged_psf_for_merged=False, fov_pixels
     # warning, which would reproduce the bug silently.  The large grid that
     # get_saturated_stars loads for forced and MIRI sources stays STPSF: MIRI
     # has no core, and a NIRCam forced source's core lies off the frame, where
-    # the hybrid equals STPSF beyond 12 px.
-    if instrument.upper() == 'NIRCAM':
+    # the hybrid equals STPSF beyond 12 px.  A filter listed in
+    # SATSTAR_EPSF_CORE_SKIP_FILTERS keeps STPSF here (epsf_hybrid.
+    # satstar_epsf_core_skipped): its satstar positions were noisier with the
+    # core than without it.
+    if instrument.upper() == 'NIRCAM' and not satstar_epsf_core_skipped(filtername):
         big_grid = maybe_apply_epsf_core(
             big_grid, None if module == 'merged' else stpsf_detector_name(detector),
             filtername, program=header.get('PROGRAM'))
@@ -7333,7 +7337,7 @@ def remove_saturated_stars(filename, save_suffix='_unsatstar', overwrite=True,
         # catalog is not mistaken for an STPSF one (#1208).  After the fit, so
         # get_psf has populated the record; restricted to this frame's
         # detector, as the process may have applied others.
-        satstar_table.meta.update(psf_provenance_meta(
+        satstar_table.meta.update(satstar_psf_provenance_meta(
             get_filtername(header), detector=_psf_provenance_detector(header)))
         # Stamp the saturated-core recovery config so load_or_make_satstar_catalog
         # can tell whether a cached catalog matches this run's recovery settings

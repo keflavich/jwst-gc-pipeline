@@ -257,8 +257,8 @@ from jwst_gc_pipeline.photometry.perframe_write_guard import (
 )
 from jwst_gc_pipeline.mast_names import filtername_from_header
 from jwst_gc_pipeline.photometry.epsf_hybrid import (
-    EPSF_CORE_DIR_ENV, expected_psf_signature, hybrid_psf_token, maybe_apply_epsf_core,
-    psf_provenance_meta)
+    EPSF_CORE_DIR_ENV, hybrid_psf_token, maybe_apply_epsf_core,
+    psf_provenance_meta, satstar_psf_signature)
 from jwst_gc_pipeline.photometry.psf_paths import (
     resolve_merged_psf_grid_path, central_psf_dir,
 )
@@ -2062,16 +2062,17 @@ def annotate_and_filter_by_local_snr(detection_table, noise_map, snr_threshold=5
 
 def _satstar_psf_signature(filename, environ=None):
     """``EPSFSHA`` a satstar catalog of ``filename`` carries under the current
-    ``PSF_EPSF_CORE_DIR`` (``expected_psf_signature`` for the frame's detector
-    and filter); ``''`` for STPSF and for a non-NIRCam frame.  The frame header
-    is read only when the variable is set."""
+    ``PSF_EPSF_CORE_DIR`` (``satstar_psf_signature`` for the frame's detector
+    and filter); ``''`` for STPSF, for a filter in
+    ``SATSTAR_EPSF_CORE_SKIP_FILTERS`` and for a non-NIRCam frame.  The frame
+    header is read only when the variable is set."""
     env = os.environ if environ is None else environ
     if not env.get(EPSF_CORE_DIR_ENV, ''):
         return ''
     header = fits.getheader(filename, 0)
     if str(header.get('INSTRUME', '')).upper() != 'NIRCAM':
         return ''
-    return expected_psf_signature(
+    return satstar_psf_signature(
         filtername_from_header(header), header['DETECTOR'], environ=env)
 
 
