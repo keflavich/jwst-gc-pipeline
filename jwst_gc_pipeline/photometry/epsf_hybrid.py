@@ -73,6 +73,17 @@ R0 = 10.0       # ePSF inside this radius [native px]
 R1 = 12.0       # STPSF outside this radius [native px]
 R_CENTROID = 1.5
 FORMAT_VERSION = 1
+# Filters whose SATURATED-star fits keep the plain STPSF grid even when
+# PSF_EPSF_CORE_DIR applies a core to the unsaturated fits (comma list, case
+# insensitive; unset or empty: none).  See satstar_epsf_core_skipped.
+SATSTAR_EPSF_CORE_SKIP_ENV = 'SATSTAR_EPSF_CORE_SKIP_FILTERS'
+SATSTAR_EPSF_CORE_SKIP_DEFAULT = ''
+# Filters whose SATURATED-star fits take the POSITION from the plain STPSF grid
+# and the FLUX from the hybrid grid at that position (comma list, case
+# insensitive; set to an empty string for none).  A filter in the skip list is
+# never split.  See satstar_epsf_core_split.
+SATSTAR_EPSF_CORE_SPLIT_ENV = 'SATSTAR_EPSF_CORE_SPLIT_FILTERS'
+SATSTAR_EPSF_CORE_SPLIT_DEFAULT = 'F480M'
 
 
 def _bilinear_weights(x, y, node_x, node_y):
@@ -422,6 +433,96 @@ def expected_psf_signature(filtername, detector, environ=None):
         return ''
     path = os.path.join(core_dir, epsf_core_filename(stpsf_detector_name(detector), filtername))
     return _sha256(path) if os.path.exists(path) else ''
+
+
+def _filter_list(environ, name, default):
+    env = os.environ if environ is None else environ
+    raw = env.get(name)
+    names = default if raw is None else raw
+    return {n.strip().upper() for n in names.split(',') if n.strip()}
+
+
+def satstar_epsf_core_skipped(filtername, environ=None):
+    """True when the saturated-star fits of ``filtername`` keep the plain STPSF grid.
+
+    ``SATSTAR_EPSF_CORE_SKIP_FILTERS`` (comma list; unset means
+    ``SATSTAR_EPSF_CORE_SKIP_DEFAULT``, none) names the filters whose satstar
+    fits do not take the ePSF core at all, whatever ``PSF_EPSF_CORE_DIR``
+    holds.  The unsaturated fits are not affected.  For F480M the default is
+    the split fit (``satstar_epsf_core_split``), which keeps the STPSF
+    positions and the hybrid fluxes; the skip list gives STPSF for both.
+    """
+    return (str(filtername).strip().upper()
+            in _filter_list(environ, SATSTAR_EPSF_CORE_SKIP_ENV,
+                            SATSTAR_EPSF_CORE_SKIP_DEFAULT))
+
+
+def satstar_epsf_core_split(filtername, environ=None):
+    """True when the saturated-star fits of ``filtername`` take the position
+    from the plain STPSF grid and the flux from the hybrid grid.
+
+    ``SATSTAR_EPSF_CORE_SPLIT_FILTERS`` (comma list; unset means
+    ``SATSTAR_EPSF_CORE_SPLIT_DEFAULT``, F480M; an empty string means no
+    filter).  A filter in ``SATSTAR_EPSF_CORE_SKIP_FILTERS`` is never split.
+    It acts only where a core applies (``PSF_EPSF_CORE_DIR`` has one for the
+    frame's detector and filter); an STPSF run fits as before.
+
+    Why (issue #1479): a saturated star's fit rests on its unsaturated pixels
+    at r ~ 2-10 px, which is the empirical core's region.  On 10678 o063 F480M
+    the hybrid satstar positions (#1331) were 1.2-2.5x noisier per exposure
+    than STPSF positions of the same frames (7-11 mag), and only ~5% of the
+    excess follows the sub-pixel phase; F212N's were not noisier.  The hybrid
+    fluxes are 0.02-0.08 mag fainter than the STPSF ones at 7-11 mag, and the
+    benchmark's Roman comparison (harness M4) put them closer to the external
+    photometry, so the split keeps them.  On those frames the split's
+    positions match the STPSF fit's and its fluxes the hybrid fit's (median
+    difference <= 0.002 mag per magnitude bin).
+    """
+    name = str(filtername).strip().upper()
+    return (name in _filter_list(environ, SATSTAR_EPSF_CORE_SPLIT_ENV,
+                                 SATSTAR_EPSF_CORE_SPLIT_DEFAULT)
+            and not satstar_epsf_core_skipped(filtername, environ))
+
+
+def satstar_psf_signature(filtername, detector, environ=None):
+    """``expected_psf_signature`` for a satstar fit: ``''`` for a filter in
+    ``SATSTAR_EPSF_CORE_SKIP_FILTERS``, whose satstar fit is STPSF."""
+    if satstar_epsf_core_skipped(filtername, environ):
+        return ''
+    return expected_psf_signature(filtername, detector, environ=environ)
+
+
+def satstar_split_applies(filtername, detector, environ=None):
+    """True when a satstar fit of ``filtername`` on ``detector`` is split
+    (``satstar_epsf_core_split``) and a core applies there
+    (``satstar_psf_signature`` non-empty).  The writer stamps ``SATECSPL``
+    from it and the satstar cache checks compare against it."""
+    return bool(satstar_epsf_core_split(filtername, environ)
+                and satstar_psf_signature(filtername, detector, environ=environ))
+
+
+def satstar_psf_provenance_meta(filtername, environ=None, detector=None):
+    """``psf_provenance_meta`` for a satstar catalog.
+
+    For a filter in ``SATSTAR_EPSF_CORE_SKIP_FILTERS`` the satstar fit used
+    the plain STPSF grid even if this process applied a core to the same
+    detector's unsaturated fits, so the record must not read the process-wide
+    ``_APPLIED``: ``PSFMODEL = 'STPSF'``, no ``EPSFSHA``, and ``SATECSKP = True``.
+    A split fit (``satstar_epsf_core_split``) of a hybrid run adds
+    ``SATECSPL = True`` to the hybrid record.
+    """
+    if not satstar_epsf_core_skipped(filtername, environ):
+        meta = psf_provenance_meta(filtername, environ=environ, detector=detector)
+        if (meta.get('PSFMODEL') == 'STPSF+EPSFCORE' and detector is not None
+                and satstar_split_applies(filtername, detector, environ)):
+            # positions from STPSF, fluxes from the hybrid (satstar_epsf_core_split)
+            meta['SATECSPL'] = True
+        return meta
+    env = os.environ if environ is None else environ
+    meta = {'PSFMODEL': 'STPSF', 'SATECSKP': True}
+    if env.get(EPSF_CORE_DIR_ENV, ''):
+        meta['EPSFDIR'] = env[EPSF_CORE_DIR_ENV]
+    return meta
 
 
 def psf_provenance_meta(filtername, environ=None, detector=None):

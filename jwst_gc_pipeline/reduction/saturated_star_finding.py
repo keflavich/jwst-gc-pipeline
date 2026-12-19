@@ -29,7 +29,8 @@ from jwst_gc_pipeline.photometry.wingcal import (
 from jwst_gc_pipeline.photometry.psf_fitting import annulus_scatter_sigma
 from jwst_gc_pipeline.photometry.psf_grid_io import load_stpsf_grid
 from jwst_gc_pipeline.photometry.epsf_hybrid import (
-    maybe_apply_epsf_core, psf_provenance_meta, stpsf_detector_name)
+    maybe_apply_epsf_core, satstar_epsf_core_skipped,
+    satstar_psf_provenance_meta, satstar_split_applies, stpsf_detector_name)
 from photutils.psf import GriddedPSFModel
 
 
@@ -167,7 +168,8 @@ def _psf_provenance_detector(header):
     return stpsf_detector_name(header['DETECTOR'])
 
 
-def get_psf(header, path_prefix='.', use_merged_psf_for_merged=False, fov_pixels=None):
+def get_psf(header, path_prefix='.', use_merged_psf_for_merged=False, fov_pixels=None,
+            apply_core=True):
     if header['INSTRUME'].lower() == 'nircam':
         psfgen = stpsf.NIRCam()
         fwhm, fwhm_pix = get_fwhm(header, instrument_replacement='NIRCam')
@@ -332,8 +334,13 @@ def get_psf(header, path_prefix='.', use_merged_psf_for_merged=False, fov_pixels
     # warning, which would reproduce the bug silently.  The large grid that
     # get_saturated_stars loads for forced and MIRI sources stays STPSF: MIRI
     # has no core, and a NIRCam forced source's core lies off the frame, where
-    # the hybrid equals STPSF beyond 12 px.
-    if instrument.upper() == 'NIRCAM':
+    # the hybrid equals STPSF beyond 12 px.  A filter listed in
+    # SATSTAR_EPSF_CORE_SKIP_FILTERS keeps STPSF here (epsf_hybrid.
+    # satstar_epsf_core_skipped).  ``apply_core=False`` returns the STPSF grid
+    # of a hybrid run: the position grid of a split satstar fit
+    # (satstar_epsf_split_active).
+    if (apply_core and instrument.upper() == 'NIRCAM'
+            and not satstar_epsf_core_skipped(filtername)):
         big_grid = maybe_apply_epsf_core(
             big_grid, None if module == 'merged' else stpsf_detector_name(detector),
             filtername, program=header.get('PROGRAM'))
@@ -1696,6 +1703,53 @@ def apply_wing_multiplier(base_tab, filtername, env=None):
                   f"multiplier (max {np.max(ratio):.3f})", flush=True)
     base_tab['wingmult_ratio'] = ratio
     return base_tab
+
+
+def satstar_epsf_split_active(header, environ=None):
+    """True when the in-FOV satstar fits of this frame are split: position
+    from the plain STPSF grid, flux from the hybrid grid at that position
+    (``epsf_hybrid.satstar_epsf_core_split``, issue #1479).
+
+    Needs a NIRCam detector frame whose filter is in
+    ``SATSTAR_EPSF_CORE_SPLIT_FILTERS`` and a core for its detector and filter
+    under ``PSF_EPSF_CORE_DIR``; an STPSF run and the merged module (whose grid
+    may be a per-detector list) fit as before."""
+    if str(header.get('INSTRUME', '')).upper() != 'NIRCAM':
+        return False
+    if header.get('MODULE') == 'merged':
+        return False
+    return satstar_split_applies(get_filtername(header), header.get('DETECTOR', ''),
+                                 environ=environ)
+
+
+def _split_position_flux_fit(psfphot, pos_phot, data, init_params, mask, error):
+    """One satstar's split fit (``satstar_epsf_split_active``).
+
+    ``pos_phot`` (the STPSF grid) fits the position, inside the ``x_0``/``y_0``
+    bounds already set on ``psfphot``'s model; ``psfphot`` (the hybrid grid)
+    then fits the flux with the position fixed there.  Returns ``psfphot``'s
+    result with the position fit's ``x_err``/``y_err`` and its flux in
+    ``flux_fit_posfit``, or None, with ``psfphot``'s model untouched, when the
+    position fit gives no finite position (the caller then fits as before)."""
+    model = psfphot.psf_model
+    pos_model = pos_phot.psf_model
+    _set_position_fixed(pos_model, False)
+    for pname in ('x_0', 'y_0'):
+        getattr(pos_model, pname).bounds = getattr(model, pname).bounds
+    pos = pos_phot(data, init_params=init_params, mask=mask, error=error)
+    if not (len(pos) and np.isfinite(float(pos['x_fit'][0]))
+            and np.isfinite(float(pos['y_fit'][0]))):
+        return None
+    at_pos = init_params.copy()
+    at_pos['x'] = [float(pos['x_fit'][0])]
+    at_pos['y'] = [float(pos['y_fit'][0])]
+    _set_position_fixed(model, True)
+    result = psfphot(data, init_params=at_pos, mask=mask, error=error)
+    for col in ('x_err', 'y_err'):
+        if col in pos.colnames and col in result.colnames:
+            result[col] = pos[col]
+    result['flux_fit_posfit'] = np.asarray(pos['flux_fit'], dtype=float)
+    return result
 
 
 def satstar_fit_switch_signature(filename, *, deblend_with_zeroframe=False,
@@ -4480,6 +4534,19 @@ def get_saturated_stars(fitsdata, path_prefix='/orange/adamginsburg/jwst/w51/psf
                            use_merged_psf_for_merged=use_merged_psf_for_merged,
                            fov_pixels=_satstar_psf_fov_pixels(header))
 
+    # Split fit (satstar_epsf_split_active, #1479): the in-FOV bounded fits
+    # take the position from the plain STPSF grid and the flux from big_grid
+    # (the hybrid) at that position.  None: every fit uses big_grid alone.
+    _split_pos_grid = None
+    if satstar_epsf_split_active(header):
+        _split_pos_grid = get_psf(header, path_prefix=path_prefix,
+                                  use_merged_psf_for_merged=use_merged_psf_for_merged,
+                                  fov_pixels=_satstar_psf_fov_pixels(header),
+                                  apply_core=False)
+        print(f"satstar split fit ({get_filtername(header)}): positions from "
+              f"the STPSF grid, fluxes from the hybrid grid at those positions",
+              flush=True)
+
     # Large PSF grid for forced (outside-FOV) sources: their diffraction spikes
     # extend ~40" into the FOV — that's 635 px (LW) to 1290 px (SW), much
     # larger than the default fov_pixels=512 grid (256 px radius).  Required
@@ -5317,8 +5384,28 @@ def get_saturated_stars(fitsdata, path_prefix='/orange/adamginsburg/jwst/w51/psf
                     param.bounds = bounds
                     _vprint(f"Set {pname}.bounds = {bounds}")
 
-            result = psfphot(cutout_fit, init_params=init_params, mask=mask,
-                             error=err_cutout_eff)
+            # Split fit (#1479): bounded in-FOV NIRCam fits only; a locked
+            # fit has no position to take from STPSF.
+            result = None
+            if (_split_pos_grid is not None and not _is_miri and not _nc_lock
+                    and not _use_large_infov):
+                _pos_psf_for_fit = psf_in_cutout_coords(_split_pos_grid, x0, y0)
+                _pos_phot = PSFPhotometry(localbkg_estimator=localbkg_estimator,
+                                          fitter=lmfitter,
+                                          psf_model=_pos_psf_for_fit,
+                                          fit_shape=_size_eff,
+                                          aperture_radius=15*fwhm_pix)
+                result = _split_position_flux_fit(psfphot, _pos_phot, cutout_fit,
+                                                  init_params, mask, err_cutout_eff)
+                if result is None:
+                    print(f"satstar split fit: STPSF position fit failed for source "
+                          f"{ii+1}; fitting the hybrid with a free position",
+                          flush=True)
+            if result is None:
+                result = psfphot(cutout_fit, init_params=init_params, mask=mask,
+                                 error=err_cutout_eff)
+            if _split_pos_grid is not None and 'flux_fit_posfit' not in result.colnames:
+                result['flux_fit_posfit'] = np.full(len(result), np.nan)
 
             if len(result) == 0:
                 # Empty result is a real fit failure for an existing
@@ -7333,7 +7420,7 @@ def remove_saturated_stars(filename, save_suffix='_unsatstar', overwrite=True,
         # catalog is not mistaken for an STPSF one (#1208).  After the fit, so
         # get_psf has populated the record; restricted to this frame's
         # detector, as the process may have applied others.
-        satstar_table.meta.update(psf_provenance_meta(
+        satstar_table.meta.update(satstar_psf_provenance_meta(
             get_filtername(header), detector=_psf_provenance_detector(header)))
         # Stamp the saturated-core recovery config so load_or_make_satstar_catalog
         # can tell whether a cached catalog matches this run's recovery settings

@@ -257,8 +257,8 @@ from jwst_gc_pipeline.photometry.perframe_write_guard import (
 )
 from jwst_gc_pipeline.mast_names import filtername_from_header
 from jwst_gc_pipeline.photometry.epsf_hybrid import (
-    EPSF_CORE_DIR_ENV, expected_psf_signature, hybrid_psf_token, maybe_apply_epsf_core,
-    psf_provenance_meta)
+    EPSF_CORE_DIR_ENV, hybrid_psf_token, maybe_apply_epsf_core,
+    psf_provenance_meta, satstar_psf_signature, satstar_split_applies)
 from jwst_gc_pipeline.photometry.psf_paths import (
     resolve_merged_psf_grid_path, central_psf_dir,
 )
@@ -2062,17 +2062,35 @@ def annotate_and_filter_by_local_snr(detection_table, noise_map, snr_threshold=5
 
 def _satstar_psf_signature(filename, environ=None):
     """``EPSFSHA`` a satstar catalog of ``filename`` carries under the current
-    ``PSF_EPSF_CORE_DIR`` (``expected_psf_signature`` for the frame's detector
-    and filter); ``''`` for STPSF and for a non-NIRCam frame.  The frame header
-    is read only when the variable is set."""
+    ``PSF_EPSF_CORE_DIR`` (``satstar_psf_signature`` for the frame's detector
+    and filter); ``''`` for STPSF, for a filter in
+    ``SATSTAR_EPSF_CORE_SKIP_FILTERS`` and for a non-NIRCam frame.  The frame
+    header is read only when the variable is set."""
     env = os.environ if environ is None else environ
     if not env.get(EPSF_CORE_DIR_ENV, ''):
         return ''
     header = fits.getheader(filename, 0)
     if str(header.get('INSTRUME', '')).upper() != 'NIRCAM':
         return ''
-    return expected_psf_signature(
+    return satstar_psf_signature(
         filtername_from_header(header), header['DETECTOR'], environ=env)
+
+
+def _satstar_psf_split(filename, environ=None):
+    """``SATECSPL`` a satstar catalog of ``filename`` carries under the current
+    environment: True when its in-FOV fits are split, STPSF positions and
+    hybrid fluxes (``epsf_hybrid.satstar_split_applies``, #1479); False for
+    STPSF, for the merged module, for a filter not in
+    ``SATSTAR_EPSF_CORE_SPLIT_FILTERS`` and for a non-NIRCam frame."""
+    env = os.environ if environ is None else environ
+    if not env.get(EPSF_CORE_DIR_ENV, ''):
+        return False
+    header = fits.getheader(filename, 0)
+    if (str(header.get('INSTRUME', '')).upper() != 'NIRCAM'
+            or header.get('MODULE') == 'merged'):
+        return False
+    return satstar_split_applies(filtername_from_header(header), header['DETECTOR'],
+                                 environ=env)
 
 
 @satstar_optin_scoped
@@ -2138,6 +2156,8 @@ def load_or_make_satstar_catalog(filename, path_prefix, use_merged_psf_for_merge
     # stay valid.  Read from the frame header only when a core directory is
     # set.
     psf_signature = _satstar_psf_signature(filename)
+    # The split fit (#1479) changes the positions and keeps the core's sha.
+    psf_split = _satstar_psf_split(filename)
 
     def _cache_ok(tbl):
         # The PSF check comes first: the legacy ``recovery_signature is None``
@@ -2145,7 +2165,8 @@ def load_or_make_satstar_catalog(filename, path_prefix, use_merged_psf_for_merge
         # a different PSF.  A consumer of the products (``adopt_existing``)
         # takes them with the PSF they were fitted with.
         if (not adopt_existing
-                and str(tbl.meta.get('EPSFSHA', '')) != psf_signature):
+                and (str(tbl.meta.get('EPSFSHA', '')) != psf_signature
+                     or bool(tbl.meta.get('SATECSPL', False)) != psf_split)):
             return False
         # A cached satstar catalog is valid only if it was built with the SAME
         # saturated-core recovery config as this run.  --satstar-*-recover change
@@ -2167,7 +2188,8 @@ def load_or_make_satstar_catalog(filename, path_prefix, use_merged_psf_for_merge
                 f"{recovery_signature!r} or fit switches "
                 f"{str(tbl.meta.get('SATFITSW', ''))!r} != "
                 f"{fit_switch_signature!r} or PSF core "
-                f"{str(tbl.meta.get('EPSFSHA', ''))!r} != {psf_signature!r}")
+                f"{str(tbl.meta.get('EPSFSHA', ''))!r} != {psf_signature!r} "
+                f"or split fit {bool(tbl.meta.get('SATECSPL', False))} != {psf_split}")
 
     def _on_current_frame(tbl, cache_name):
         """Re-project a cache HIT onto the frame's current GWCS.
