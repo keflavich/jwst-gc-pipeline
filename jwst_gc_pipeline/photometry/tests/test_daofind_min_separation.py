@@ -8,9 +8,15 @@ within 2.5 FWHM is higher.  A faint star 4 px from a brighter one (F212N FWHM
 explicitly, so its detections no longer depend on the installed photutils;
 0 restores the kernel-footprint peak search and < 0 defers to photutils.
 """
+import ast
+import types
+
 import numpy as np
 import photutils
 import pytest
+from astropy.io import fits
+from astropy.table import Table
+from astropy.wcs import WCS
 from packaging.version import Version
 
 from jwst_gc_pipeline.photometry import cataloging as C
@@ -94,3 +100,129 @@ def test_wide_pair_unaffected():
     img = _pair_image(8.0)
     assert _found(_run(img, None), 38.0, 30.0)
     assert _found(_run(img, 0.0), 38.0, 30.0)
+
+
+# ---------------------------------------------------------------------------
+# Wiring.  On photutils 3.x a value dropped on the way to DAOStarFinder is
+# invisible in the detections (photutils applies 2.5 FWHM itself), so these
+# tests follow the value instead: each seed builder, the m2 and m3..m7 call
+# sites, the run_manual_pipeline i2d-seed call, and the emission-floor branch.
+
+def _wcs(n=61):
+    w = WCS(naxis=2)
+    w.wcs.ctype = ['RA---TAN', 'DEC--TAN']
+    w.wcs.crval = [266.4, -28.9]
+    w.wcs.crpix = [n / 2, n / 2]
+    w.wcs.cdelt = [-0.031 / 3600.0, 0.031 / 3600.0]
+    return w
+
+
+def _spy_floor(monkeypatch):
+    seen, real = [], C._daofind_emission_floor
+
+    def spy(*a, **kw):
+        seen.append(kw.get('min_separation'))
+        return real(*a, **kw)
+    monkeypatch.setattr(C, '_daofind_emission_floor', spy)
+    return seen
+
+
+SEP_CASES = [(2.5, 2.5 * FWHM), (0.0, 0.0), (None, None), (-1.0, None)]
+
+
+@pytest.mark.parametrize('sep_fwhm, expected', SEP_CASES)
+def test_build_manual_seed_hands_the_separation_to_daofind(monkeypatch, sep_fwhm,
+                                                            expected):
+    seen = _spy_floor(monkeypatch)
+    img = _pair_image(4.0)
+    C._build_manual_seed(
+        detection_image=img, nan_replaced_data=img, mask=np.zeros(img.shape, bool),
+        ww=_wcs(), fwhm_pix=FWHM, satstar_table=None, prev_catalog=None,
+        local_snr_threshold=3.0, roundlo=-1.0, roundhi=1.0, sharplo=0.2,
+        sharphi=1.5, label='m3', min_sep_fwhm=sep_fwhm)
+    assert len(seen) == 1
+    if expected is None:
+        assert seen[0] is None
+    else:
+        assert seen[0] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize('sep_fwhm, expected', SEP_CASES)
+def test_build_i2d_augmented_seed_hands_the_separation_to_daofind(
+        monkeypatch, tmp_path, sep_fwhm, expected):
+    seen = _spy_floor(monkeypatch)
+    img = _pair_image(4.0)
+    hdr = _wcs().to_header()
+    det = str(tmp_path / 'det_i2d.fits')
+    fits.HDUList([fits.PrimaryHDU(),
+                  fits.ImageHDU(img, header=hdr, name='SCI'),
+                  fits.ImageHDU(np.ones_like(img), header=hdr, name='ERR'),
+                  fits.ImageHDU(np.ones_like(img), header=hdr, name='WHT')]).writeto(det)
+    prev = str(tmp_path / 'prev_m5_vetted.fits')
+    Table({'skycoord': _wcs().pixel_to_world([5.0], [5.0]), 'flux': [100.0]}).write(prev)
+    C._build_i2d_augmented_seed(det, prev, 'F212N', min_sep_fwhm=sep_fwhm)
+    # the i2d builder converts with the band FWHM from the filter table
+    ftab = Table.read(C._L.fwhm_table_path())
+    band_fwhm = float(ftab[ftab['Filter'] == 'F212N']['PSF FWHM (pixel)'][0])
+    assert len(seen) == 1
+    if expected is None:
+        assert seen[0] is None
+    else:
+        assert seen[0] == pytest.approx(sep_fwhm * band_fwhm)
+
+
+def _phase_kwargs(monkeypatch, tmp_path, phase, options):
+    """The keyword arguments do_photometry_step_manual gives _build_manual_seed
+    for each pass label of ``phase``."""
+    from jwst_gc_pipeline.photometry.tests.test_m2_detection_nanfill import _ctx, SHAPE
+    ctx = _ctx(np.random.default_rng(3).normal(0.0, 1.0, SHAPE))
+    seeds = {}
+
+    def _record(**kw):
+        seeds[kw['label']] = kw
+        return Table()
+    monkeypatch.setattr(C, '_prepare_frame_for_photometry', lambda *a, **k: ctx)
+    monkeypatch.setattr(C, '_build_manual_seed', _record)
+    monkeypatch.setattr(C, '_manual_phot_pass',
+                        lambda **kw: (Table(), np.zeros(SHAPE), None))
+    monkeypatch.setattr(C, '_save_manual_pass', lambda **k: None)
+    C.do_photometry_step_manual(options, 'F212N', 'nrcb1', 'nrcb1', '078',
+                                str(tmp_path), 'f.fits', '10678', manual_phase=phase)
+    return seeds
+
+
+def _opts(**kw):
+    return types.SimpleNamespace(target='gc-treasury', **kw)
+
+
+@pytest.mark.parametrize('resid', [0.0, 1.5])
+def test_m2_and_m3_seeds_use_the_residual_separation(monkeypatch, tmp_path, resid):
+    # seed and residual options differ, so reading the wrong one is caught
+    opts = _opts(manual_seed_min_sep_fwhm=4.0, manual_resid_min_sep_fwhm=resid)
+    m12 = _phase_kwargs(monkeypatch, tmp_path, 'm12', opts)
+    assert m12['m2']['min_sep_fwhm'] == resid
+    # m1 on the raw frame keeps the photutils default on purpose
+    assert m12['m1'].get('min_sep_fwhm') is None
+    m3 = _phase_kwargs(monkeypatch, tmp_path, 'm3', opts)
+    assert m3['m3']['min_sep_fwhm'] == resid
+
+
+def test_run_manual_pipeline_i2d_seed_reads_the_seed_separation():
+    # run_manual_pipeline is not driven by any test: read its one i2d-seed call
+    from jwst_gc_pipeline.photometry.tests.test_phase_seed_switches import _calls, _tree
+    (call,) = _calls(_tree(C.run_manual_pipeline), '_build_i2d_augmented_seed')
+    kw = {k.arg: ast.unparse(k.value) for k in call.keywords}
+    assert kw['min_sep_fwhm'] == "float(mopt(opts_phase, 'manual_seed_min_sep_fwhm'))"
+
+
+def test_emission_floor_branch_applies_the_separation():
+    # noise_floor_box > 0 detects on the S/N image; the separation applies there too
+    img = _pair_image(4.0)
+    noise = np.ones_like(img)
+    mask = np.zeros(img.shape, bool)
+    kw = dict(roundlo=-10.0, roundhi=10.0, sharplo=-10.0, sharphi=10.0,
+              noise_floor_box=9, noise_floor_k=5.0)
+    det = C._daofind_emission_floor(img, noise, mask, FWHM, min_separation=2.5 * FWHM, **kw)
+    det0 = C._daofind_emission_floor(img, noise, mask, FWHM, min_separation=0.0, **kw)
+    assert _found(det, 30.0, 30.0) and not _found(det, 34.0, 30.0, tol=2.0)
+    assert _found(det0, 30.0, 30.0) and _found(det0, 34.0, 30.0, tol=2.0)
