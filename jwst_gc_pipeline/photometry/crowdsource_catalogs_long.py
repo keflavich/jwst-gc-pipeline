@@ -5204,6 +5204,20 @@ def main(smoothing_scales={'f182m': 0.25, 'f187n':0.25, 'f212n':0.55,
     parser.add_option("--manual-seed-round-loose-prom-min", dest="manual_seed_round_loose_prom_min",
                     type='float', default=MANUAL_DEFAULTS['manual_seed_round_loose_prom_min'],
                     help="Prominence floor of the loose-roundness i2d seeds (default 5).")
+    parser.add_option("--manual-seed-min-sep-fwhm", dest="manual_seed_min_sep_fwhm",
+                    type='float', default=MANUAL_DEFAULTS['manual_seed_min_sep_fwhm'],
+                    help="DAOStarFinder min_separation of the i2d residual seed detection, "
+                         "in units of the filter FWHM.  A peak within this radius of a "
+                         "brighter pixel of the convolved image is not reported.  "
+                         "Default 2.5 (the photutils >= 3.0 default, set explicitly); "
+                         "0 = the kernel footprint only (the photutils < 3 behaviour); "
+                         "< 0 = the installed photutils' default.")
+    parser.add_option("--manual-resid-min-sep-fwhm", dest="manual_resid_min_sep_fwhm",
+                    type='float', default=MANUAL_DEFAULTS['manual_resid_min_sep_fwhm'],
+                    help="DAOStarFinder min_separation (FWHM units) of the per-frame "
+                         "detection in the residual passes m2..m7 (m1, on the raw frame, "
+                         "keeps the photutils default).  Default 2.5, as for the seed; "
+                         "< 0 = the installed photutils' default.")
     parser.add_option("--manual-seed-sharp-lo", dest="manual_seed_sharp_lo",
                     type='float', default=MANUAL_DEFAULTS['manual_seed_sharp_lo'],
                     help="DAOStarFinder sharpness lower bound for the residual seed "
