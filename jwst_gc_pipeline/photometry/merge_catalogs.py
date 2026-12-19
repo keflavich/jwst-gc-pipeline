@@ -4296,7 +4296,12 @@ def _wingcal_obs_label(proposal_id, field):
     """
     parts = []
     if proposal_id not in (None, ''):
-        parts.append(f'jw{re.sub(r"[^0-9A-Za-z]", "", str(proposal_id))}')
+        try:
+            parts.append(jw_prefix(proposal_id))
+        except ValueError:
+            # Not a JWST proposal number: a sanitised label, without the
+            # 'jw' prefix that only jw_prefix may write.
+            parts.append(re.sub(r'[^0-9A-Za-z]', '', str(proposal_id)))
     if field not in (None, ''):
         try:
             parts.append(f'o{observation_field_token(field)}')
