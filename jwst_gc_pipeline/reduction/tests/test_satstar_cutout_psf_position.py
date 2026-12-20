@@ -212,17 +212,24 @@ def test_split_fit_returns_none_when_the_position_fit_fails(grid):
 
 SEED = (X - X0 + 0.4, Y - Y0 - 0.3)
 POS = (X - X0 + 0.05, Y - Y0 - 0.02)
+# what get_saturated_stars hands over; every fit must receive these objects
+DATA = np.zeros((2 * PAD, 2 * PAD))
+MASK = np.zeros((2 * PAD, 2 * PAD), dtype=bool)
+ERR = np.ones((2 * PAD, 2 * PAD))
 
 
 class _StubPhot:
-    """Stands in for ``PSFPhotometry``: records each call's ``init_params``
-    and whether the model's position was fixed then, and returns one row at
-    the given position (``init_params``' position when ``row`` is None)."""
+    """Stands in for ``PSFPhotometry``: records each call's ``init_params``,
+    whether the model's position was fixed then, and the data, mask and error
+    it was given, and returns one row at the given position (``init_params``'
+    position when ``row`` is None)."""
 
     def __init__(self, psf_model, row=None, flux=1.0):
         self.psf_model, self.row, self.flux, self.calls = psf_model, row, flux, []
+        self.inputs = []
 
     def __call__(self, data, init_params=None, mask=None, error=None):
+        self.inputs.append((data, mask, error))
         x, y = (self.row if self.row is not None
                 else (float(init_params['x'][0]), float(init_params['y'][0])))
         self.calls.append({'x': float(init_params['x'][0]), 'y': float(init_params['y'][0]),
@@ -246,7 +253,7 @@ def _infov(monkeypatch, grid, *, split_grid, pos_row=POS, **flags):
     init = QTable({'x': [SEED[0]], 'y': [SEED[1]]})
     kw = dict(is_miri=False, nc_lock=False, large_infov=False)
     kw.update(flags)
-    res = ssf._fit_infov_satstar(hyb, np.zeros((2 * PAD, 2 * PAD)), init, None, None,
+    res = ssf._fit_infov_satstar(hyb, DATA, init, MASK, ERR,
                                  split_pos_grid=split_grid, x0=X0, y0=Y0,
                                  pos_phot_kwargs={'fit_shape': 41}, label='source 7',
                                  **kw)
@@ -293,6 +300,21 @@ def test_infov_fit_without_a_split_grid_adds_no_column(monkeypatch, grid):
     assert made == []
     assert hyb.calls == [{'x': SEED[0], 'y': SEED[1], 'fixed': False}]
     assert 'flux_fit_posfit' not in res.colnames
+
+
+@pytest.mark.parametrize('pos_row', [POS, (np.nan, np.nan)], ids=['position', 'no-position'])
+@pytest.mark.parametrize('split', [True, False], ids=['split-grid', 'no-split-grid'])
+def test_infov_fit_hands_every_fit_the_data_mask_and_error(monkeypatch, grid, split, pos_row):
+    """The STPSF position fit, the hybrid at that position and the free
+    fallback all fit the cutout, mask and error (the background-scatter error,
+    SATSTAR_ERR_BKG_SCATTER) that get_saturated_stars handed over."""
+    res, hyb, made = _infov(monkeypatch, grid, split_grid=_grid(dx=0.1) if split else None,
+                            pos_row=pos_row)
+    assert len(made) == int(split) and len(hyb.inputs) == 1
+    for stub in made + [hyb]:
+        assert stub.inputs
+        for data, mask, error in stub.inputs:
+            assert data is DATA and mask is MASK and error is ERR
 
 
 # ---- call sites in get_saturated_stars -------------------------------------
@@ -370,6 +392,7 @@ def test_infov_fit_gets_the_loop_state_and_the_hybrid_fit_settings(tree):
               'is_miri': '_is_miri', 'nc_lock': '_nc_lock',
               'large_infov': '_use_large_infov'}
     assert {k: getattr(kw.get(k), 'id', None) for k in expect} == expect
+    assert ast.unparse(kw['label']) == "f'source {ii + 1}'"
     hybrid = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
               and getattr(n.func, 'id', None) == 'PSFPhotometry'
               and any(k.arg == 'psf_model' and getattr(k.value, 'id', None) == '_psf_for_fit'
