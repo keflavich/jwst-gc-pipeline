@@ -5,7 +5,9 @@ a crowded satstar's fit box scatters ~25x more than ERR, so the background
 pixels dominate chi2 and 15-18 mag stars came out 0.4-0.8 mag faint.
 ``bkg_scatter_fit_error`` adds the robust annulus scatter in quadrature.
 """
+import ast
 import inspect
+import textwrap
 
 import numpy as np
 import pytest
@@ -86,6 +88,22 @@ def test_gated_on_env_and_feeds_fit_error():
     i_call = src.index("bkg_scatter_fit_error(")
     i_fit = src.index("error=err_cutout_eff", i_call)
     assert i_call < i_fit
+    # that error goes to the in-FOV fit helper (#1483) ...
+    assert i_call < src.index("_fit_infov_satstar(", i_call) < i_fit
+    # ... which hands it, with the data and mask, to every fit it runs: the
+    # free hybrid fit and the split fit (position, then flux)
+    helper = ast.parse(textwrap.dedent(inspect.getsource(ssf._fit_infov_satstar)))
+    calls = [n for n in ast.walk(helper) if isinstance(n, ast.Call)
+             and getattr(n.func, 'id', None) in ('psfphot', '_split_position_flux_fit')]
+    assert sorted(getattr(c.func, 'id') for c in calls) == ['_split_position_flux_fit', 'psfphot']
+    for c in calls:
+        if c.func.id == 'psfphot':
+            kw = {k.arg: getattr(k.value, 'id', None) for k in c.keywords}
+            assert getattr(c.args[0], 'id', None) == 'data'
+            assert (kw.get('mask'), kw.get('error')) == ('mask', 'error'), ast.unparse(c)
+        else:
+            assert [getattr(a, 'id', None) for a in c.args] == [
+                'psfphot', '_pos_phot', 'data', 'init_params', 'mask', 'error'], ast.unparse(c)
 
 
 @pytest.mark.parametrize('value, on', [(None, False), ('', False), ('0', False),

@@ -1752,6 +1752,36 @@ def _split_position_flux_fit(psfphot, pos_phot, data, init_params, mask, error):
     return result
 
 
+def _fit_infov_satstar(psfphot, data, init_params, mask, error, *,
+                       split_pos_grid, x0, y0, pos_phot_kwargs,
+                       is_miri, nc_lock, large_infov, label=''):
+    """One in-FOV satstar fit in ``get_saturated_stars``, split or not.
+
+    With ``split_pos_grid`` (``satstar_epsf_split_active``), a bounded NIRCam
+    fit is split (``_split_position_flux_fit``): the position from a
+    ``PSFPhotometry`` on a cutout view of ``split_pos_grid`` (built with
+    ``pos_phot_kwargs``), the flux from ``psfphot`` at that position.  A
+    locked fit (``nc_lock``) has no position to take from STPSF, and MIRI and
+    the large spike-resolving PSF (``large_infov``) fit as before.  When the
+    position fit fails, ``psfphot`` fits with a free position, as unsplit.
+    On a split frame every row carries ``flux_fit_posfit``, NaN where the fit
+    was not split."""
+    result = None
+    if (split_pos_grid is not None and not is_miri and not nc_lock
+            and not large_infov):
+        _pos_psf_for_fit = psf_in_cutout_coords(split_pos_grid, x0, y0)
+        _pos_phot = PSFPhotometry(psf_model=_pos_psf_for_fit, **pos_phot_kwargs)
+        result = _split_position_flux_fit(psfphot, _pos_phot, data,
+                                          init_params, mask, error)
+        if result is None:
+            print(f"satstar split fit: STPSF position fit failed for {label}; "
+                  f"fitting the hybrid with a free position", flush=True)
+    if result is None:
+        result = psfphot(data, init_params=init_params, mask=mask, error=error)
+    if split_pos_grid is not None and 'flux_fit_posfit' not in result.colnames:
+        result['flux_fit_posfit'] = np.full(len(result), np.nan)
+    return result
+
 def satstar_fit_switch_signature(filename, *, deblend_with_zeroframe=False,
                                  env=None):
     """Cache key for the ``satstar_fit_switches`` of one frame.
@@ -5386,26 +5416,14 @@ def get_saturated_stars(fitsdata, path_prefix='/orange/adamginsburg/jwst/w51/psf
 
             # Split fit (#1479): bounded in-FOV NIRCam fits only; a locked
             # fit has no position to take from STPSF.
-            result = None
-            if (_split_pos_grid is not None and not _is_miri and not _nc_lock
-                    and not _use_large_infov):
-                _pos_psf_for_fit = psf_in_cutout_coords(_split_pos_grid, x0, y0)
-                _pos_phot = PSFPhotometry(localbkg_estimator=localbkg_estimator,
-                                          fitter=lmfitter,
-                                          psf_model=_pos_psf_for_fit,
-                                          fit_shape=_size_eff,
-                                          aperture_radius=15*fwhm_pix)
-                result = _split_position_flux_fit(psfphot, _pos_phot, cutout_fit,
-                                                  init_params, mask, err_cutout_eff)
-                if result is None:
-                    print(f"satstar split fit: STPSF position fit failed for source "
-                          f"{ii+1}; fitting the hybrid with a free position",
-                          flush=True)
-            if result is None:
-                result = psfphot(cutout_fit, init_params=init_params, mask=mask,
-                                 error=err_cutout_eff)
-            if _split_pos_grid is not None and 'flux_fit_posfit' not in result.colnames:
-                result['flux_fit_posfit'] = np.full(len(result), np.nan)
+            result = _fit_infov_satstar(
+                psfphot, cutout_fit, init_params, mask=mask, error=err_cutout_eff,
+                split_pos_grid=_split_pos_grid, x0=x0, y0=y0,
+                pos_phot_kwargs=dict(localbkg_estimator=localbkg_estimator,
+                                     fitter=lmfitter, fit_shape=_size_eff,
+                                     aperture_radius=15*fwhm_pix),
+                is_miri=_is_miri, nc_lock=_nc_lock,
+                large_infov=_use_large_infov, label=f"source {ii+1}")
 
             if len(result) == 0:
                 # Empty result is a real fit failure for an existing

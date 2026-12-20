@@ -208,6 +208,115 @@ def test_split_fit_returns_none_when_the_position_fit_fails(grid):
     assert not hyb.psf_model.x_0.fixed and not hyb.psf_model.y_0.fixed
 
 
+# ---- one in-FOV satstar fit: when the split runs, and what it returns ------
+
+SEED = (X - X0 + 0.4, Y - Y0 - 0.3)
+POS = (X - X0 + 0.05, Y - Y0 - 0.02)
+# what get_saturated_stars hands over; every fit must receive these objects
+DATA = np.zeros((2 * PAD, 2 * PAD))
+MASK = np.zeros((2 * PAD, 2 * PAD), dtype=bool)
+ERR = np.ones((2 * PAD, 2 * PAD))
+
+
+class _StubPhot:
+    """Stands in for ``PSFPhotometry``: records each call's ``init_params``,
+    whether the model's position was fixed then, and the data, mask and error
+    it was given, and returns one row at the given position (``init_params``'
+    position when ``row`` is None)."""
+
+    def __init__(self, psf_model, row=None, flux=1.0):
+        self.psf_model, self.row, self.flux, self.calls = psf_model, row, flux, []
+        self.inputs = []
+
+    def __call__(self, data, init_params=None, mask=None, error=None):
+        self.inputs.append((data, mask, error))
+        x, y = (self.row if self.row is not None
+                else (float(init_params['x'][0]), float(init_params['y'][0])))
+        self.calls.append({'x': float(init_params['x'][0]), 'y': float(init_params['y'][0]),
+                           'fixed': bool(self.psf_model.x_0.fixed)})
+        return QTable({'x_fit': [x], 'y_fit': [y], 'flux_fit': [self.flux],
+                       'x_err': [0.5], 'y_err': [0.5]})
+
+
+def _infov(monkeypatch, grid, *, split_grid, pos_row=POS, **flags):
+    """Run ``_fit_infov_satstar`` with the hybrid and the STPSF position fit
+    stubbed; returns the result, the hybrid stub and the position stubs."""
+    made = []
+
+    def _make(psf_model=None, **kw):
+        made.append(_StubPhot(psf_model, row=pos_row, flux=2.0))
+        made[-1].kwargs = kw
+        return made[-1]
+    monkeypatch.setattr(ssf, 'PSFPhotometry', _make)
+    hyb = _StubPhot(ssf.psf_in_cutout_coords(grid, X0, Y0), flux=3.0)
+    ssf._set_position_fixed(hyb.psf_model, False)
+    init = QTable({'x': [SEED[0]], 'y': [SEED[1]]})
+    kw = dict(is_miri=False, nc_lock=False, large_infov=False)
+    kw.update(flags)
+    res = ssf._fit_infov_satstar(hyb, DATA, init, MASK, ERR,
+                                 split_pos_grid=split_grid, x0=X0, y0=Y0,
+                                 pos_phot_kwargs={'fit_shape': 41}, label='source 7',
+                                 **kw)
+    return res, hyb, made
+
+
+def test_infov_fit_splits_a_bounded_nircam_fit(monkeypatch, grid):
+    res, hyb, made = _infov(monkeypatch, grid, split_grid=_grid(dx=0.1))
+    assert len(made) == 1 and made[0].kwargs == {'fit_shape': 41}
+    # the position model is a cutout view of the split grid at this cutout
+    assert isinstance(made[0].psf_model, ssf._CutoutOriginGriddedPSF)
+    assert (made[0].psf_model._cutout_xoff, made[0].psf_model._cutout_yoff) == (X0, Y0)
+    assert made[0].calls == [{'x': SEED[0], 'y': SEED[1], 'fixed': False}]
+    # the hybrid ran once, at the STPSF position, with the position fixed
+    assert hyb.calls == [{'x': POS[0], 'y': POS[1], 'fixed': True}]
+    assert float(res['flux_fit'][0]) == 3.0 and float(res['flux_fit_posfit'][0]) == 2.0
+
+
+@pytest.mark.parametrize('flag', ['nc_lock', 'is_miri', 'large_infov'])
+def test_infov_fit_does_not_split_a_locked_miri_or_large_psf_fit(monkeypatch, grid, flag):
+    """A locked fit has no position to take from STPSF; MIRI and the large
+    spike-resolving PSF fit as before.  Their rows get a NaN
+    ``flux_fit_posfit`` so a split frame's catalog has one column set."""
+    res, hyb, made = _infov(monkeypatch, grid, split_grid=_grid(dx=0.1), **{flag: True})
+    assert made == []
+    assert hyb.calls == [{'x': SEED[0], 'y': SEED[1], 'fixed': False}]
+    assert float(res['flux_fit'][0]) == 3.0
+    assert 'flux_fit_posfit' in res.colnames and np.isnan(res['flux_fit_posfit'][0])
+
+
+def test_infov_fit_falls_back_to_the_free_hybrid_fit(monkeypatch, grid, capsys):
+    """No finite STPSF position: the hybrid fits as it would unsplit, with a
+    free position from the seed, and ``flux_fit_posfit`` is NaN."""
+    res, hyb, made = _infov(monkeypatch, grid, split_grid=_grid(dx=0.1),
+                            pos_row=(np.nan, np.nan))
+    assert len(made) == 1 and len(made[0].calls) == 1
+    assert hyb.calls == [{'x': SEED[0], 'y': SEED[1], 'fixed': False}]
+    assert float(res['flux_fit'][0]) == 3.0 and np.isnan(res['flux_fit_posfit'][0])
+    assert 'STPSF position fit failed for source 7' in capsys.readouterr().out
+
+
+def test_infov_fit_without_a_split_grid_adds_no_column(monkeypatch, grid):
+    res, hyb, made = _infov(monkeypatch, grid, split_grid=None)
+    assert made == []
+    assert hyb.calls == [{'x': SEED[0], 'y': SEED[1], 'fixed': False}]
+    assert 'flux_fit_posfit' not in res.colnames
+
+
+@pytest.mark.parametrize('pos_row', [POS, (np.nan, np.nan)], ids=['position', 'no-position'])
+@pytest.mark.parametrize('split', [True, False], ids=['split-grid', 'no-split-grid'])
+def test_infov_fit_hands_every_fit_the_data_mask_and_error(monkeypatch, grid, split, pos_row):
+    """The STPSF position fit, the hybrid at that position and the free
+    fallback all fit the cutout, mask and error (the background-scatter error,
+    SATSTAR_ERR_BKG_SCATTER) that get_saturated_stars handed over."""
+    res, hyb, made = _infov(monkeypatch, grid, split_grid=_grid(dx=0.1) if split else None,
+                            pos_row=pos_row)
+    assert len(made) == int(split) and len(hyb.inputs) == 1
+    for stub in made + [hyb]:
+        assert stub.inputs
+        for data, mask, error in stub.inputs:
+            assert data is DATA and mask is MASK and error is ERR
+
+
 # ---- call sites in get_saturated_stars -------------------------------------
 
 @pytest.fixture(scope='module')
@@ -245,17 +354,54 @@ def test_infov_fit_psf_is_a_cutout_view(tree):
     for v in values:
         if not _calls_view(v):
             assert isinstance(v, ast.Name) and v.id == 'big_grid', ast.unparse(v)
-    # the PSFPhotometry model is the view; the split fit's STPSF position
-    # model (#1479) is a view of its own grid
-    fits = [kw.value for n in ast.walk(tree) if isinstance(n, ast.Call)
+    # the PSFPhotometry model is the view
+    names = [getattr(v, 'id', None) for v in _phot_models(tree)]
+    assert names and set(names) == {'_psf_for_fit'}, names
+
+
+def _phot_models(tree):
+    return [kw.value for n in ast.walk(tree) if isinstance(n, ast.Call)
             and getattr(n.func, 'id', None) == 'PSFPhotometry'
             for kw in n.keywords if kw.arg == 'psf_model']
-    names = [getattr(v, 'id', None) for v in fits]
-    assert '_psf_for_fit' in names
-    assert set(names) <= {'_psf_for_fit', '_pos_psf_for_fit'}, names
-    pos_psf = _assigned(tree, '_pos_psf_for_fit')
+
+
+def test_split_position_psf_is_a_cutout_view_of_the_split_grid():
+    """The split fit's STPSF position model (#1479) is a view of its own grid
+    at this cutout."""
+    helper = ast.parse(textwrap.dedent(inspect.getsource(ssf._fit_infov_satstar)))
+    names = [getattr(v, 'id', None) for v in _phot_models(helper)]
+    assert names == ['_pos_psf_for_fit'], names
+    pos_psf = _assigned(helper, '_pos_psf_for_fit')
     assert pos_psf and all(_calls_view(v) for v in pos_psf)
-    assert all(getattr(v.args[0], 'id', None) == '_split_pos_grid' for v in pos_psf)
+    assert all(getattr(v.args[0], 'id', None) == 'split_pos_grid' for v in pos_psf)
+
+
+def test_infov_fit_gets_the_loop_state_and_the_hybrid_fit_settings(tree):
+    """``get_saturated_stars`` hands ``_fit_infov_satstar`` this source's lock,
+    MIRI and large-PSF state, the split grid and cutout origin, and the
+    hybrid ``PSFPhotometry``'s own settings for the position fit."""
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+             and getattr(n.func, 'id', None) == '_fit_infov_satstar']
+    assert len(calls) == 1
+    call = calls[0]
+    assert [getattr(a, 'id', None) for a in call.args] == [
+        'psfphot', 'cutout_fit', 'init_params']
+    kw = {k.arg: k.value for k in call.keywords}
+    expect = {'mask': 'mask', 'error': 'err_cutout_eff',
+              'split_pos_grid': '_split_pos_grid', 'x0': 'x0', 'y0': 'y0',
+              'is_miri': '_is_miri', 'nc_lock': '_nc_lock',
+              'large_infov': '_use_large_infov'}
+    assert {k: getattr(kw.get(k), 'id', None) for k in expect} == expect
+    assert ast.unparse(kw['label']) == "f'source {ii + 1}'"
+    hybrid = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+              and getattr(n.func, 'id', None) == 'PSFPhotometry'
+              and any(k.arg == 'psf_model' and getattr(k.value, 'id', None) == '_psf_for_fit'
+                      for k in n.keywords)]
+    assert len(hybrid) == 1
+    hyb_kw = {k.arg: ast.unparse(k.value) for k in hybrid[0].keywords if k.arg != 'psf_model'}
+    pos_kw = kw['pos_phot_kwargs']
+    assert isinstance(pos_kw, ast.Call) and getattr(pos_kw.func, 'id', None) == 'dict'
+    assert {k.arg: ast.unparse(k.value) for k in pos_kw.keywords} == hyb_kw
 
 
 def test_split_position_grid_is_loaded_without_the_core(tree):

@@ -659,9 +659,9 @@ def test_split_refits_a_hybrid_cache_and_keeps_its_own(tmp_path, cache_env, monk
 
 
 def test_adopt_existing_keeps_a_cache_fitted_before_the_split(
-        tmp_path, cache_env, monkeypatch, env):
+        tmp_path, cache_env, monkeypatch, env, capsys):
     """m8 subtracts what m7 fitted: an m7 hybrid catalog without the split is
-    adopted as it is."""
+    adopted as it is, and the log says so although its core is this run's."""
     CL, calls, fn = cache_env
     monkeypatch.setenv(eh.EPSF_CORE_DIR_ENV, env['cores'])
     monkeypatch.setenv(eh.SATSTAR_EPSF_CORE_SPLIT_ENV, 'F480M')
@@ -669,6 +669,22 @@ def test_adopt_existing_keeps_a_cache_fitted_before_the_split(
     CL.load_or_make_satstar_catalog(fn, path_prefix=str(tmp_path),
                                     recovery_signature='off', adopt_existing=True)
     assert calls['n'] == 0
+    out = capsys.readouterr().out
+    assert 'Adopting satstar catalog frame_satstar_catalog.fits' in out
+    assert 'split fit False;' in out and 'this run splits: True' in out
+
+
+def test_adopt_existing_is_quiet_for_a_matching_cache(
+        tmp_path, cache_env, monkeypatch, env, capsys):
+    """A catalog fitted with this run's core and split is adopted silently."""
+    CL, calls, fn = cache_env
+    monkeypatch.setenv(eh.EPSF_CORE_DIR_ENV, env['cores'])
+    monkeypatch.setenv(eh.SATSTAR_EPSF_CORE_SPLIT_ENV, 'F480M')
+    _cached(tmp_path, epsfsha=eh.expected_psf_signature('F480M', 'NRCBLONG'), split=True)
+    CL.load_or_make_satstar_catalog(fn, path_prefix=str(tmp_path),
+                                    recovery_signature='off', adopt_existing=True)
+    assert calls['n'] == 0
+    assert 'Adopting' not in capsys.readouterr().out
 
 
 def test_remove_saturated_stars_stamps_the_split_the_cache_expects(
