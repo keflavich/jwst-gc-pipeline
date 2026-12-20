@@ -59,7 +59,7 @@ from jwst_gc_pipeline.photometry.astrometry_offsets import measure_offset
 from jwst_gc_pipeline.reduction.roll_correction import _tangent, _untangent
 
 __all__ = ['tangent_arcsec', 'untangent_arcsec', 'parse_frame_name', 'fit_linear', 'apply_linear',
-           'measure_bulk', 'tie_frame', 'collate', 'run_tile', 'wcs_table_rows', 'main']
+           'measure_bulk', 'tie_frame', 'collate', 'run_tile', 'regenerated_crf', 'wcs_table_rows', 'main']
 
 RAD2AS = 206264.80624709636
 FRAME_RE = re.compile(r'^(?P<filt>f\d+[nmw])_(?P<det>nrc[ab](?:[1-5]|long))_(?P<tile>o\d{3})_visit(?P<visit>\d{3})_'
@@ -322,6 +322,28 @@ def _reference_tree(ref, frames_xieta, ra0, dec0):
     return rxi, reta, rb, cKDTree(np.c_[rxi[rb], reta[rb]])
 
 
+def regenerated_crf(crf_dir, crf, catalog=''):
+    """The crf in ``crf_dir`` that is the same frame (exposure+detector) and tile as ``crf``.
+
+    Matched on the frame stem and the ``_o<obs>_crf.fits`` tail, not the whole name: the lineage token
+    between them follows the field's destreak policy at reduction time (gc-treasury F480M was reduced as
+    ``_destreak_`` and is ``_align_`` since #1271).  Exactly one match is required; none (the frame was not
+    regenerated) or two (both lineages on disk) is an error.
+    """
+    from jwst_gc_pipeline.reduction.roman_tie_wcs import frame_key
+
+    base = os.path.basename(crf)
+    tail = re.search(r'_o\d{3}_crf\.fits$', base)
+    if tail is None:
+        raise ValueError(f'{catalog}: FILENAME {base} does not end in _o<obs>_crf.fits')
+    hits = sorted(glob.glob(os.path.join(crf_dir, f'{frame_key(base)}_*{tail.group(0)}')))
+    if len(hits) != 1:
+        raise FileNotFoundError(f'{catalog}: {len(hits)} regenerated crf for {base} in --crf-dir {crf_dir} '
+                                f'({[os.path.basename(h) for h in hits]}); regenerate every frame of the tile '
+                                f'(once, one lineage) before measuring its Roman maps')
+    return hits[0]
+
+
 def wcs_table_rows(tile, paths, ref, filt, tie_qmax=0.1, tie_qpct=20.0, keep_qmax=1.0, min_n=50, crf_dir=None):
     """Per-frame Roman maps for the IMAGE-level tie (``reduction.roman_tie_wcs``).
 
@@ -329,13 +351,13 @@ def wcs_table_rows(tile, paths, ref, filt, tie_qmax=0.1, tie_qpct=20.0, keep_qma
     (x_fit, y_fit), not from the catalogue's stored sky columns, so the map and the WCS fingerprint
     stored with it describe the same WCS.  Returns (rows, frame_log).
 
-    ``crf_dir``: evaluate the pixel positions through the crf OF THE SAME NAME in this directory instead
-    of the catalogue's FILENAME.  The map has to be measured on the WCS the tie will be applied on top
+    ``crf_dir``: evaluate the pixel positions through the SAME FRAME's crf in this directory
+    (:func:`regenerated_crf`) instead of the catalogue's FILENAME.  The map has to be measured on the WCS the tie will be applied on top
     of, and ``roman_tie_wcs`` refuses any frame whose WCS misses the stored fingerprint by more than
     ``FP_TOL_MAS``.  A catalogue made on frames that have since been regenerated from _cal (newer
     offsets table, roll row, code) therefore needs the regenerated crf here: the pixel positions carry
     over (same detector pixels), the WCS does not.  ``cat_vs_crf_mas`` then reports how far the
-    regenerated WCS moved the catalogue's stars.  A missing regenerated crf is an error, not a skip.
+    regenerated WCS moved the catalogue's stars.  A missing or ambiguous regenerated crf is an error.
     """
     from jwst.datamodels import ImageModel
     from jwst_gc_pipeline.reduction.roman_tie_wcs import fingerprint, fingerprint_pixels, frame_key
@@ -347,10 +369,7 @@ def wcs_table_rows(tile, paths, ref, filt, tie_qmax=0.1, tie_qpct=20.0, keep_qma
             d = h[1].data
             crf = os.path.normpath(h[1].header['FILENAME'])
             if crf_dir is not None:
-                crf = os.path.join(crf_dir, os.path.basename(crf))
-                if not os.path.exists(crf):
-                    raise FileNotFoundError(f'{p}: no regenerated crf {crf} in --crf-dir; regenerate every '
-                                            f'frame of the tile before measuring its Roman maps')
+                crf = regenerated_crf(crf_dir, crf, p)
             x, y = np.asarray(d['x_fit'], float), np.asarray(d['y_fit'], float)
             flux, q, flags = np.asarray(d['flux_fit'], float), np.asarray(d['qfit'], float), np.asarray(d['flags'], int)
             rac = np.asarray(d['skycoord_centroid.ra'], float)
@@ -467,7 +486,7 @@ def main(argv=None):
     ap.add_argument('--out-dir', help='catalogue mode: directory for the tied/raw collations')
     ap.add_argument('--wcs-table', help='image mode: write the per-frame map table for reduction.roman_tie_wcs '
                                         'to this ECSV (refuses to overwrite) instead of collating catalogues')
-    ap.add_argument('--crf-dir', help='image mode: measure on the crf of the same name in this directory (frames '
+    ap.add_argument('--crf-dir', help='image mode: measure on the same frame\'s crf in this directory (frames '
                                       'regenerated from _cal since the catalogues were made), not the '
                                       "catalogue's FILENAME")
     ap.add_argument('--tie-qmax', type=float, default=0.1)

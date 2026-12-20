@@ -310,8 +310,13 @@ def test_crf_dir_measures_on_the_regenerated_frame(tmp_path):
     old = _synthetic_frame(tmp_path / f'{STEM}_destreak_o063_crf.fits', n=n)
     regen_dir = tmp_path / 'regen'
     regen_dir.mkdir()
-    # the frame regenerated from _cal since the catalogue was made sits 5 mas north of the old one
-    regen = _synthetic_frame(regen_dir / f'{STEM}_destreak_o063_crf.fits', n=n, dec_ref=-28.97 + 5 / 3.6e6)
+    # the frame regenerated from _cal since the catalogue was made sits 5 mas north of the old one, and
+    # carries the other lineage token (gc-treasury F480M: _destreak_ when catalogued, _align_ since #1271)
+    regen = _synthetic_frame(regen_dir / f'{STEM}_align_o063_crf.fits', n=n, dec_ref=-28.97 + 5 / 3.6e6)
+    # other frames / tiles / derived products in the directory are not matches
+    for other in (f'{STEM[:-1]}2_align_o063_crf.fits', f'{STEM}_align_o064_crf.fits',
+                  f'{STEM}_align_o063_crf_m7_satstar_model.fits'):
+        (regen_dir / other).write_bytes(b'')
     catp, refp, x, y, rat, dect = _measure_inputs(tmp_path, old, n, CAT_NAME)
     ref = RF.read_reference(refp, -9.6, -6.0)
 
@@ -352,9 +357,13 @@ def test_crf_dir_measures_on_the_regenerated_frame(tmp_path):
     assert RT._sep_mas(np.asarray(tc['fp_ra'][0]), np.asarray(tc['fp_dec'][0]), fra, fdec).max() < 1e-6
     assert tc.meta['crf_dir'] == os.path.realpath(regen_dir)
 
-    # every frame must have been regenerated: a missing one is an error, not a skip
+    # both lineages on disk is ambiguous; a missing frame is an error, not a skip
+    (regen_dir / f'{STEM}_destreak_o063_crf.fits').write_bytes(b'')
+    with pytest.raises(FileNotFoundError, match='2 regenerated crf'):
+        RF.wcs_table_rows('o063', [catp], ref, 'f212n', crf_dir=str(regen_dir))
+    os.remove(regen_dir / f'{STEM}_destreak_o063_crf.fits')
     os.remove(regen)
-    with pytest.raises(FileNotFoundError, match='regenerate every'):
+    with pytest.raises(FileNotFoundError, match='0 regenerated crf'):
         RF.wcs_table_rows('o063', [catp], ref, 'f212n', crf_dir=str(regen_dir))
     # --crf-dir is image mode only: an argparse error (exit 2), not a catalogue-mode run
     with pytest.raises(SystemExit) as ex:
