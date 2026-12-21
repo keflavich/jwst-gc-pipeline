@@ -4338,8 +4338,30 @@ def external_catalog_readme_lines(items):
             return dest[len(prefix):] if dest.startswith(prefix) \
                 else Path(dest).name
 
+        # An addendum is a further top-level ``RELEASE_NOTE*.md`` shipped
+        # beside the note the candidate MANIFEST names (its schema has room
+        # for one).  It carries what was measured after the note was written
+        # -- a frame offset, a recommended cut -- so a README that named only
+        # the note pointed readers past it.
+        addenda = sorted(
+            in_product(it) for it in rows
+            if it is not note and "/" not in in_product(it)
+            and in_product(it).startswith("RELEASE_NOTE")
+            and in_product(it).endswith(".md"))
         if note is not None:
             lines += [f"Release note: `{in_product(note)}`.", ""]
+        if addenda:
+            if note is not None:
+                label = ("Release note addendum" if len(addenda) == 1
+                         else "Release note addenda")
+                tail = " -- read with the release note."
+            else:
+                # no note declared: these ARE the notes, not additions to one
+                label = "Release note" if len(addenda) == 1 else "Release notes"
+                tail = "."
+            lines += [f"{label}: "
+                      + ", ".join(f"`{name}`" for name in addenda)
+                      + tail, ""]
         for it in sorted(cats, key=lambda it: it["dest"]):
             prov = it.get("external_catalog") or {}
             code = prov.get("code") or {}
