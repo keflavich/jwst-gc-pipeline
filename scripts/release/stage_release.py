@@ -4351,12 +4351,17 @@ def external_catalog_readme_lines(items):
         if note is not None:
             lines += [f"Release note: `{in_product(note)}`.", ""]
         if addenda:
-            label = ("Release note addendum" if len(addenda) == 1
-                     else "Release note addenda")
+            if note is not None:
+                label = ("Release note addendum" if len(addenda) == 1
+                         else "Release note addenda")
+                tail = " -- read with the release note."
+            else:
+                # no note declared: these ARE the notes, not additions to one
+                label = "Release note" if len(addenda) == 1 else "Release notes"
+                tail = "."
             lines += [f"{label}: "
                       + ", ".join(f"`{name}`" for name in addenda)
-                      + (" -- read with the release note." if note is not None
-                         else "."), ""]
+                      + tail, ""]
         for it in sorted(cats, key=lambda it: it["dest"]):
             prov = it.get("external_catalog") or {}
             code = prov.get("code") or {}

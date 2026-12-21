@@ -485,6 +485,47 @@ def test_readme_names_a_release_note_addendum(sr, tmp_path, monkeypatch):
     assert readme.count('`RELEASE_NOTE.md`') == 1
 
 
+def test_readme_names_several_addenda_but_not_a_nested_note(sr, tmp_path,
+                                                            monkeypatch):
+    root = _release(sr, monkeypatch, tmp_path)
+    cand = make_candidate(tmp_path / 'candidates', sums=False)
+    (cand / 'RELEASE_NOTE_ADDENDUM_2.md').write_text('second\n')
+    (cand / 'RELEASE_NOTE_ADDENDUM.md').write_text('first\n')
+    # starts with RELEASE_NOTE and ends .md, but is not top-level: the
+    # path-separator guard, not the name test, must keep it out
+    (cand / 'RELEASE_NOTE_extras').mkdir()
+    (cand / 'RELEASE_NOTE_extras' / 'figures.md').write_text('figs\n')
+    (cand / 'RELEASE_NOTE_ADDENDUM.md.bak').write_text('old\n')
+    write_sums(cand)
+    field_dir, _ = sr.stage_external_catalog('zz_ext', 'v9.1-test', root,
+                                             'peppar_v3', cand)
+    readme = (field_dir / 'README.md').read_text()
+    assert ('Release note addenda: `RELEASE_NOTE_ADDENDUM.md`, '
+            '`RELEASE_NOTE_ADDENDUM_2.md` -- read with the release note.'
+            ) in readme
+    assert 'figures.md' not in readme and 'RELEASE_NOTE_extras' not in readme
+    assert '.md.bak' not in readme
+
+
+def test_readme_with_no_declared_note_calls_the_files_release_notes(
+        sr, tmp_path, monkeypatch):
+    """With no `release_note` in the candidate MANIFEST there is nothing for
+    a file to be an addendum TO: the README names them as the notes."""
+    root = _release(sr, monkeypatch, tmp_path)
+    cand = make_candidate(tmp_path / 'candidates', sums=False,
+                          manifest_extra={'release_note': None})
+    (cand / 'RELEASE_NOTE_ADDENDUM.md').write_text('offset\n')
+    write_sums(cand)
+    field_dir, _ = sr.stage_external_catalog('zz_ext', 'v9.1-test', root,
+                                             'peppar_v3', cand)
+    readme = (field_dir / 'README.md').read_text()
+    assert ('Release notes: `RELEASE_NOTE.md`, `RELEASE_NOTE_ADDENDUM.md`.'
+            ) in readme
+    assert 'addend' not in readme.split('Release notes:')[0].lower()
+    assert 'Release note:' not in readme
+    assert 'read with the release note' not in readme
+
+
 def test_readme_without_an_addendum_is_unchanged(sr, tmp_path, monkeypatch):
     root = _release(sr, monkeypatch, tmp_path)
     cand = make_candidate(tmp_path / 'candidates')
