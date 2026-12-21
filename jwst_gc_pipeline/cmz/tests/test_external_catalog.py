@@ -464,6 +464,35 @@ def test_manifest_checksums_and_readme_record_the_product(sr, ec, tmp_path,
     assert 'image-only release' not in readme
 
 
+def test_readme_names_a_release_note_addendum(sr, tmp_path, monkeypatch):
+    """The candidate MANIFEST names one `release_note`; an addendum shipped
+    beside it (the 2026-12 peppar/jwst1pass frame offsets) must be named
+    in the README too, or readers never learn it exists."""
+    root = _release(sr, monkeypatch, tmp_path)
+    cand = make_candidate(tmp_path / 'candidates', sums=False)
+    (cand / 'RELEASE_NOTE_ADDENDUM.md').write_text('Gaia DR3 offset\n')
+    # a gate output under a subdirectory is not an addendum
+    (cand / 'gates' / 'RELEASE_NOTE_draft.md').write_text('draft\n')
+    write_sums(cand)
+    field_dir, _ = sr.stage_external_catalog('zz_ext', 'v9.1-test', root,
+                                             'peppar_v3', cand)
+    readme = (field_dir / 'README.md').read_text()
+    assert 'Release note: `RELEASE_NOTE.md`.' in readme
+    assert ('Release note addendum: `RELEASE_NOTE_ADDENDUM.md` -- read with '
+            'the release note.') in readme
+    assert 'RELEASE_NOTE_draft.md' not in readme
+    # the named note is never listed again as its own addendum
+    assert readme.count('`RELEASE_NOTE.md`') == 1
+
+
+def test_readme_without_an_addendum_is_unchanged(sr, tmp_path, monkeypatch):
+    root = _release(sr, monkeypatch, tmp_path)
+    cand = make_candidate(tmp_path / 'candidates')
+    field_dir, _ = sr.stage_external_catalog('zz_ext', 'v9.1-test', root,
+                                             'peppar_v3', cand)
+    assert 'addend' not in (field_dir / 'README.md').read_text().lower()
+
+
 def test_adding_to_a_staged_release_keeps_built_and_existing_checksums(
         sr, tmp_path, monkeypatch):
     """`built` is what release_freshness compares quarantine twins against;
