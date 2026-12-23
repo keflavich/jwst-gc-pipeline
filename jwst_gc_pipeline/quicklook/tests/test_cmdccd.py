@@ -177,6 +177,33 @@ def test_gated_match_recovers_the_offset_and_drops_magnitude_mismatches():
     assert len(ij) > 0.9 * n
 
 
+def test_the_magnitude_gate_is_two_sided():
+    """A Roman source 1 mag brighter than its JWST pair (a blend) is dropped,
+    as is one 1 mag fainter; a one-sided gate would keep the brighter ones."""
+    rng = np.random.default_rng(7)
+    jwst, roman, n = _pair_catalogs(rng)
+    brighter, fainter = np.arange(0, 200), np.arange(200, 400)
+    roman['F213_mag'][brighter] -= 1.0
+    roman['F213_mag'][fainter] += 1.0
+    ij, ir, info = RJ.gated_match(jwst, roman, 80, 0.5)
+    assert info['n_mutual'] - info['n_kept'] >= 400
+    assert not np.isin(ir, brighter).any()
+    assert not np.isin(ir, fainter).any()
+    assert len(ij) > 0.85 * n
+
+
+def test_chance_rate_with_no_shift_reproduces_the_gated_match():
+    """At zero shift the 'chance' test is the real match, gate and Vega
+    conversion included, so it must count exactly the kept pairs."""
+    rng = np.random.default_rng(8)
+    jwst, roman, n = _pair_catalogs(rng)
+    _, _, info = RJ.gated_match(jwst, roman, 80, 0.5)
+    ch = RJ.chance_rate(jwst, roman, 80, 0.5, info['f213_minus_f212n_vega_median'],
+                        shift_arcsec=0.0)
+    assert ch['n_mutual'] == info['n_mutual']
+    assert ch['n_gated'] == info['n_kept']
+
+
 def test_chance_rate_is_small_for_an_uncorrelated_shift():
     rng = np.random.default_rng(4)
     jwst, roman, n = _pair_catalogs(rng)
@@ -203,13 +230,16 @@ def test_halo_clean_treats_a_missing_band_as_not_clean():
     assert RJ.halo_clean([0, 1, 32, 33, -1]).tolist() == [True, True, False, False, False]
 
 
-def _three_band(nrow=6):
-    """Six matched stars, each failing exactly one selection (row 0 passes all)."""
+def _three_band(nrow=9):
+    """Matched stars, each failing exactly one selection (row 0 passes all).
+
+    ``l`` is the row number, so a test can name the rows a diagram kept.
+    """
     z = np.zeros(nrow)
     jwst = {'mag_F212N': z + 15.0, 'mag_F480M': z + 13.5,
             'emag_F212N': z + 0.01, 'emag_F480M': z + 0.01,
             'qflag_F212N': np.zeros(nrow, int), 'qflag_F480M': np.zeros(nrow, int),
-            'l': z + 0.01, 'b': z - 0.01}
+            'l': np.arange(nrow, dtype=float), 'b': z - 0.01}
     roman = {'F184_mag': z + 18.0, 'F184_mag_rms': z + 0.02,
              'F184_n_det': np.full(nrow, 4), 'F184_n_sat': np.zeros(nrow, int)}
     jwst['qflag_F480M'][1] = 32           # halo candidate in F480M
@@ -217,17 +247,47 @@ def _three_band(nrow=6):
     roman['F184_n_sat'][3] = 1            # F184 saturated in one exposure
     roman['F184_n_det'][4] = 1            # F184 single detection
     jwst['mag_F480M'][5] = np.nan         # no F480M
+    jwst['qflag_F212N'][6] = 32 | 1       # halo candidate in F212N
+    roman['F184_mag_rms'][7] = 0.2        # low S/N in F184: 0.2 / sqrt(4) = 0.1
+    jwst['emag_F480M'][8] = 0.2           # low S/N in F480M
     idx = np.arange(nrow)
     return jwst, roman, idx
+
+
+def _rows(sample):
+    return sorted(int(v) for v in sample[2])
 
 
 def test_each_selection_removes_only_its_own_failure():
     jwst, roman, idx = _three_band()
     s, notes = RJ.diagram_samples(jwst, roman, idx, idx, snr_max_err=0.05)
-    assert len(s['ccd'][0]) == 1                       # only row 0
-    assert len(s['cmd480'][0]) == 4                    # rows 1 (halo) and 5 (no F480M) out
-    assert len(s['cmd212'][0]) == 5                    # row 4 (one F184 detection) out
+    assert _rows(s['ccd']) == [0]
+    # S/N and F184 cuts belong to the CCD alone; halo flags and missing bands
+    # remove a row from every diagram that uses that band.
+    assert _rows(s['cmd480']) == [0, 2, 3, 4, 7, 8]
+    assert _rows(s['cmd212']) == [0, 1, 2, 3, 5, 7, 8]
     assert set(notes) == {'cmd480', 'ccd', 'cmd212'}
+
+
+def test_cmd_values_are_the_named_colours_and_magnitudes():
+    jwst, roman, idx = _three_band()
+    s, _ = RJ.diagram_samples(jwst, roman, idx, idx, snr_max_err=0.05)
+    x, y, _, _ = s['cmd480']
+    assert np.allclose(x, 15.0 - 13.5) and np.allclose(y, 13.5)
+    x, y, _, _ = s['cmd212']
+    assert np.allclose(x, 18.0 - RJ.ROMAN_AB_MINUS_VEGA['F184'] - 15.0)
+    assert np.allclose(y, 15.0)
+
+
+def test_the_cmd212_note_reports_the_saturated_bright_share():
+    jwst, roman, idx = _three_band()
+    jwst['mag_F212N'][:4] = 10.0           # rows 0-3 bright; row 3 saturated F184
+    _, notes = RJ.diagram_samples(jwst, roman, idx, idx, snr_max_err=0.05)
+    assert '25% of the rows brighter than F212N = 11' in notes['cmd212']
+    assert 'color-color diagram drops them' in notes['cmd212']
+    jwst['mag_F212N'][:] = 15.0            # no bright rows: no percentage
+    _, notes = RJ.diagram_samples(jwst, roman, idx, idx, snr_max_err=0.05)
+    assert '%' not in notes['cmd212'] and 'kept here;' in notes['cmd212']
 
 
 def test_f184_is_converted_to_vega():
@@ -343,19 +403,30 @@ def _write_inputs(tmp_path, rng):
     return jpath, rdir, n
 
 
-def test_build_end_to_end(tmp_path):
+MIN_STARS = 10
+
+
+@pytest.fixture(scope='module')
+def built(tmp_path_factory):
+    """One synthetic end-to-end build, shared by the tests that read it."""
     pytest.importorskip('pyarrow')
     sys.path.insert(0, str(REPO / 'scripts' / 'quicklook'))
     try:
         import build_cmd_ccd_explorer as B
     finally:
         sys.path.pop(0)
+    tmp_path = tmp_path_factory.mktemp('cmdccd_build')
     rng = np.random.default_rng(6)
     jpath, rdir, n = _write_inputs(tmp_path, rng)
     out = tmp_path / 'site'
     rc = B.main(['--jwst1pass', str(jpath), '--roman', str(rdir), '--out', str(out),
-                 '--cache', str(tmp_path / 'cache'), '--min-stars', '10'])
+                 '--cache', str(tmp_path / 'cache'), '--min-stars', str(MIN_STARS)])
     assert rc == 0
+    return {'tmp': tmp_path, 'jpath': jpath, 'out': out, 'n': n}
+
+
+def test_build_end_to_end(built):
+    tmp_path, out, n = built['tmp'], built['out'], built['n']
     idx = json.loads((out / cmdccdview.DATA_FILE).read_text())
     assert [d['id'] for d in idx['diagrams']] == ['cmd480', 'ccd', 'cmd212']
     assert idx['match']['n_kept'] > 0.95 * n
@@ -372,3 +443,128 @@ def test_build_end_to_end(tmp_path):
     page = (out / cmdccdview.PAGE_FILE).read_text()
     assert cmdccdview.DATA_FILE in page
     assert len(list((tmp_path / 'cache').glob('*.npz'))) == 2
+
+
+def test_build_per_cell_counts_match_a_recount_of_the_input(built):
+    """Every input row passes the cmd480 selection and sits inside its
+    extent, so each cell's cmd480 count is a plain count of input positions;
+    the cell list is exactly the cells holding MIN_STARS or more."""
+    from astropy.table import Table
+    t = Table.read(built['jpath'])
+    l, b = RJ.galactic(np.asarray(t['ra']), np.asarray(t['dec']))
+    ci, cj = RJ.cell_index(l, b, SIZE)
+    keys, counts = np.unique(np.stack([ci, cj], 1), axis=0, return_counts=True)
+    expect = {f'{i},{j}': int(c) for (i, j), c in zip(keys, counts)}
+    out = built['out']
+    idx = json.loads((out / cmdccdview.DATA_FILE).read_text())
+    assert {c['k'] for c in idx['cells']} == {k for k, c in expect.items()
+                                               if c >= MIN_STARS}
+    maps = {d['id']: json.loads((out / d['file']).read_text()) for d in idx['diagrams']}
+    for c in idx['cells']:
+        assert c['n']['cmd480'] == expect[c['k']]
+        for did, m in maps.items():
+            n = c['n'].get(did, 0)
+            assert n <= c['n']['cmd480']
+            hexes = m['cells'].get(c['k'])
+            assert (sum(hexes['h'][2::3]) if hexes else 0) == n
+
+
+_NODE_HARNESS = r"""
+const fs = require('fs'), vm = require('vm'), path = require('path');
+const [outDir, cellA, cellB] = [process.argv[2], JSON.parse(process.argv[3]),
+                                JSON.parse(process.argv[4])];
+const html = fs.readFileSync(path.join(outDir, 'cmd_ccd_explorer.html'), 'utf8');
+const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+  .map(m => m[1]).find(s => s.includes('DATA_URL'));
+function element(id) {
+  return {id, value: '', textContent: '', checked: true, width: 520, height: 420,
+          handlers: {}, addEventListener(t, f) { this.handlers[t] = f; },
+          getContext() { return ctx; },
+          getBoundingClientRect() { return {left: 0, top: 0, width: 400, height: 400}; }};
+}
+const ctx = new Proxy({}, {get: () => () => ({width: 10}), set: () => true});
+const els = {};
+const document = {getElementById: id => (els[id] = els[id] || element(id))};
+const win = {handlers: {}, addEventListener(t, f) { win.handlers[t] = f; }};
+let world = null;                      // what the stub sky returns for any pixel
+const aladinStub = {pix2world: () => world, setOverlayImageLayer() {}, addOverlay() {},
+                    removeOverlay() {}, gotoRaDec() {}, setFoV() {}};
+const overlay = () => ({add() {}, removeAll() {}});
+const A = {init: Promise.resolve(), aladin: () => aladinStub, graphicOverlay: overlay,
+           polygon: () => ({}), HiPS: () => ({})};
+function fetch(url) {
+  const body = fs.readFileSync(path.join(outDir, url), 'utf8');
+  return Promise.resolve({ok: true, json: () => Promise.resolve(JSON.parse(body))});
+}
+const sandbox = {document, window: win, A, fetch, console, Promise, Math, JSON, Object,
+                 isFinite, setTimeout};
+vm.createContext(sandbox);
+vm.runInContext(script, sandbox);
+const settle = () => new Promise(r => setTimeout(r, 20));
+const key = (k, extra) => win.handlers.keydown(Object.assign(
+  {key: k, target: {tagName: 'DIV'}, preventDefault() {}, stopPropagation() {}}, extra || {}));
+const state = () => ({current: sandbox.current, sel: els.diagram.value,
+                      hovered: sandbox.hovered && sandbox.hovered.k,
+                      pinned: sandbox.pinned && sandbox.pinned.k,
+                      label: els.cmdlabel.textContent});
+(async () => {
+  for (let i = 0; i < 5; i++) await settle();
+  const log = {start: state()};
+  key('c'); log.c1 = state(); key('c'); log.c2 = state(); key('c'); log.c3 = state();
+  key('C'); log.back = state();
+  key('c', {target: {tagName: 'INPUT', type: 'text'}}); log.input = state();
+  key('c', {target: {tagName: 'TEXTAREA'}}); log.textarea = state();
+  key('c', {ctrlKey: true}); log.ctrl = state();
+  key('c', {target: {tagName: 'INPUT', type: 'checkbox'}}); log.checkbox = state();
+  const sky = els.sky.handlers;
+  world = cellA.icrs; sky.mousemove({clientX: 1, clientY: 1}); log.hoverA = state();
+  sky.click({clientX: 1, clientY: 1}); log.pinA = state();
+  world = cellB.icrs; sky.mousemove({clientX: 2, clientY: 2}); log.hoverB = state();
+  key('c'); log.cycleOnB = state();
+  sky.mouseleave(); log.left = state();
+  key('Escape'); log.esc = state();
+  world = cellA.icrs; sky.click({clientX: 1, clientY: 1}); sky.click({clientX: 1, clientY: 1});
+  log.toggled = state();
+  world = [0, 89.9]; sky.mousemove({clientX: 3, clientY: 3}); log.offgrid = state();
+  process.stdout.write(JSON.stringify(log));
+})();
+"""
+
+
+@pytest.mark.skipif(shutil.which('node') is None, reason='node not installed')
+def test_the_page_script_cycles_hovers_and_pins_on_a_real_build(built, tmp_path):
+    """The page's own script, run under node against the synthetic build,
+    with the sky viewer and the DOM stubbed: `c` wraps both ways and is left
+    alone in text fields and with a modifier, a hovered cell beats the pinned
+    one and survives a diagram change, Escape and a second click unpin."""
+    from astropy.coordinates import SkyCoord
+    import astropy.units as u
+    idx = json.loads((built['out'] / cmdccdview.DATA_FILE).read_text())
+    cells = sorted(idx['cells'], key=lambda c: -c['n']['cmd480'])[:2]
+    arg = []
+    for c in cells:
+        ic = SkyCoord(l=c['l'] * u.deg, b=c['b'] * u.deg, frame='galactic').icrs
+        arg.append(json.dumps({'k': c['k'], 'icrs': [float(ic.ra.deg), float(ic.dec.deg)]}))
+    js = tmp_path / 'harness.js'
+    js.write_text(_NODE_HARNESS)
+    res = subprocess.run(['node', str(js), str(built['out'])] + arg,
+                         capture_output=True, text=True, timeout=60)
+    assert res.returncode == 0, res.stderr
+    log = json.loads(res.stdout)
+    ka, kb = cells[0]['k'], cells[1]['k']
+    assert (log['start']['current'], log['start']['sel']) == (0, 'cmd480')
+    assert log['start']['label'].startswith('Whole footprint')
+    assert [log[s]['sel'] for s in ('c1', 'c2', 'c3', 'back')] == \
+        ['ccd', 'cmd212', 'cmd480', 'cmd212']
+    for s in ('input', 'textarea', 'ctrl'):
+        assert log[s]['current'] == log['back']['current'], s
+    assert log['checkbox']['sel'] == 'cmd480'        # a checkbox is not a text field
+    assert (log['hoverA']['hovered'], log['hoverA']['pinned']) == (ka, None)
+    assert log['pinA']['pinned'] == ka and log['pinA']['label'].endswith('— pinned')
+    assert (log['hoverB']['hovered'], log['hoverB']['pinned']) == (kb, ka)
+    assert not log['hoverB']['label'].endswith('— pinned')   # hover wins the label
+    assert log['cycleOnB']['sel'] == 'ccd' and log['cycleOnB']['hovered'] == kb
+    assert log['left']['hovered'] is None and log['left']['label'].endswith('— pinned')
+    assert log['esc']['pinned'] is None and log['esc']['label'].startswith('Whole footprint')
+    assert log['toggled']['pinned'] is None
+    assert log['offgrid']['hovered'] is None

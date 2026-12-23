@@ -278,6 +278,11 @@ def roman_mag_error(mag_rms, n_det):
         return np.where(n >= 2, np.asarray(mag_rms, float) / np.sqrt(n), np.nan)
 
 
+#: F212N (Vega) brighter than which the cmd212 note reports the share of rows
+#: with a saturated F184 exposure.
+SATURATED_NOTE_F212N = 11.0
+
+
 #: id, menu label, x label, y label, y inverted (magnitude axes are).
 #: "A vs B" puts A on x, as in the request ("f212n-f480m vs f480m ... 480 on
 #: y"); so the CCD has F184 - F212N on x, and shares that axis with diagram 3.
@@ -324,11 +329,18 @@ def diagram_samples(jwst, roman, ij, ir, snr_max_err):
           & (mj['emag_F212N'] <= snr_max_err) & (mj['emag_F480M'] <= snr_max_err))
     out['ccd'] = (f184[s2] - mj['mag_F212N'][s2],
                   mj['mag_F212N'][s2] - mj['mag_F480M'][s2], mj['l'][s2], mj['b'][s2])
+    # cmd212 keeps rows whose F184 saturated in some exposure, which can be most
+    # of its bright end; the note says what share they are.
+    bright = s3 & (mj['mag_F212N'] < SATURATED_NOTE_F212N)
+    share = (f' ({100.0 * float(sat184[bright].mean()):.0f}% of the rows brighter '
+             f'than F212N = {SATURATED_NOTE_F212N:g})') if bright.any() else ''
     notes = {
         'cmd480': 'jwst1pass primary rows with F212N and F480M; qflag bit 32 '
                   '(halo/spike candidate) clear in both bands.',
-        'cmd212': 'jwst1pass F212N (bit 32 clear) matched to Roman rst1pass '
-                  'F184 detected in 2 or more exposures.',
+        'cmd212': ('jwst1pass F212N (bit 32 clear) matched to Roman rst1pass '
+                   'F184 detected in 2 or more exposures.  Rows with F184 '
+                   f'saturated in one or more exposures are kept here{share}; '
+                   'the color-color diagram drops them.'),
         'ccd': (f'Matched rows with F184, F212N and F480M, each with a magnitude '
                 f'error <= {snr_max_err:g} mag (S/N >= {1.0857 / snr_max_err:.0f}); '
                 f'F184 unsaturated in every exposure; bit 32 clear in both JWST '
