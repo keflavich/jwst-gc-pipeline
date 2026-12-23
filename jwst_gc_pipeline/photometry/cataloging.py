@@ -79,6 +79,7 @@ from jwst_gc_pipeline.photometry.psf_fitting import (
 # module at load time is fine: it does NOT import this module at top level
 # (only lazily in its dispatch branch), so there is no import cycle.
 from jwst_gc_pipeline.frame_wcs import frame_wcs
+from jwst_gc_pipeline.inode_safety import copy_to_new_inode, open_fits_update
 from jwst_gc_pipeline.reduction import miri_saturation_dq
 from jwst_gc_pipeline.photometry import crowdsource_catalogs_long as _L
 from jwst_gc_pipeline.photometry.crowdsource_catalogs_long import (
@@ -4151,7 +4152,7 @@ def _stamp_bg_frame_suffix(bg_path, each_suffix):
     divides the raw daofind ``peak`` by a high-pass noise map) passed 96-99%
     of the detections.
     """
-    with fits.open(bg_path, mode='update') as h:
+    with open_fits_update(bg_path) as h:
         hdu = h['SCI'] if 'SCI' in [x.name for x in h] else h[0]
         hdu.header[BG_FRAME_SUFFIX_KEY] = (
             str(each_suffix), 'per-exposure crf suffix the bg was built from')
@@ -8884,7 +8885,6 @@ def _maybe_dedup_m8(m8_path, options, label='m8'):
             # an additive per-field copy so neither is lost. Primary output name is unchanged
             # (readers unaffected); a combined all-band table is built by combine_brick_allband.py.
             # Only brick collides (other targets have unique target dirs), so guard on it.
-            import shutil
             _tgt = str(getattr(options, 'target', '') or '')
             _fld = str(getattr(options, 'field', '') or '')
             # Since #772 the primary name ALREADY carries the token, so copying
@@ -8896,7 +8896,8 @@ def _maybe_dedup_m8(m8_path, options, label='m8'):
                         continue
                     _scoped = _src.replace('.fits', f'_o{_fld}.fits')
                     if _scoped != _src:
-                        shutil.copy(_src, _scoped)
+                        # new inode: a re-run must not rewrite a linked copy (#1399)
+                        copy_to_new_inode(_src, _scoped)
                 print(f"manual [{label}]: proposal-scoped copies -> *_o{_fld}.fits (anti-clobber)", flush=True)
             _stage = _flag_stage
         return out
@@ -11031,11 +11032,11 @@ def _stamp_wcs_source(path):
     FAIL-SOFT, like the sidecar stamping above: provenance never breaks
     cataloging.
     """
-    from astropy.io import fits as _fits
-
     from jwst_gc_pipeline.frame_wcs import wcs_provenance_cards
     try:
-        with _fits.open(path, mode='update') as _h:
+        # A catalog may be hard-linked into a release (#1399): never edit its
+        # inode in place.
+        with open_fits_update(path) as _h:
             for _k, _v, _c in wcs_provenance_cards():
                 _h[0].header[_k] = (_v, _c)
     except (OSError, KeyError, IndexError, ValueError):

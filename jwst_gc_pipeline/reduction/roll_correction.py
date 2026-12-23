@@ -101,6 +101,7 @@ import numpy as np
 import astropy.units as u
 from astropy.io import fits
 
+from jwst_gc_pipeline.inode_safety import open_fits_update
 from jwst_gc_pipeline.reduction.fits_wcs_sync import sync_header_to_gwcs
 
 __all__ = ['resolve_roll_arcsec', 'rotation_about_pivot', 'roll_correction_needed',
@@ -303,7 +304,7 @@ def _write_roll(fn, delta_arcsec, total_arcsec, pivot=None, mode=None, previous_
     NRCALL centre through the frame's current WCS), re-sync the SIP header,
     and stamp the roll keywords with ``total_arcsec`` as the roll the frame
     now carries.  Returns (pivot, dra_deg, ddec_deg, verify_mas)."""
-    with fits.open(fn, mode='update') as hdul:
+    with open_fits_update(fn) as hdul:
         hdul['SCI'].header[PENDING] = (True, 'roll correction apply in progress')
 
     from jwst.datamodels import ImageModel
