@@ -2366,6 +2366,14 @@ CMD_VIEWER_CARD = (
     "diagram for the whole sample and for whichever pointing is under the "
     "cursor.")
 
+#: Built by ``scripts/quicklook/build_cmd_ccd_explorer.py``, gated the same way.
+CMD_CCD_VIEWER_FILE = "cmd_ccd_explorer.html"
+CMD_CCD_VIEWER_CARD = (
+    CMD_CCD_VIEWER_FILE, "JWST × Roman color-magnitude and color-color explorer",
+    "2′ Galactic cells, each shown in F212N−F480M vs F480M, F184−F212N vs "
+    "F212N−F480M and F184−F212N vs F212N, with Roman F184 matched to JWST "
+    "F212N. Press c to cycle the diagrams.")
+
 #: Built by ``scripts/quicklook/build_panner.py``, gated the same way: it needs
 #: the per-field HiPS layers, so on a machine without them the card would point
 #: at a 404.
@@ -3057,6 +3065,8 @@ def main(argv=None):
     quicklooks = list(QUICKLOOKS)
     if (out_dir / CMD_VIEWER_FILE).exists():
         quicklooks.append(CMD_VIEWER_CARD)
+    if (out_dir / CMD_CCD_VIEWER_FILE).exists():
+        quicklooks.append(CMD_CCD_VIEWER_CARD)
     if (out_dir / PANNER_FILE).exists():
         quicklooks.append(PANNER_CARD)
     if hips_inventory is not None:

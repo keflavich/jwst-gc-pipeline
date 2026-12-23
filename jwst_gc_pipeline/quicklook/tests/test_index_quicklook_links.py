@@ -116,6 +116,20 @@ def test_main_adds_the_card_once_the_explorer_is_there(tmp_path):
     assert html.count('Color-magnitude explorer') == 1
 
 
+def test_the_roman_cmd_ccd_card_is_gated_on_the_page_existing(tmp_path):
+    out = tmp_path / 'site'
+    out.mkdir()
+    releases = _empty_release(tmp_path)
+    html = _run_main(out, releases)
+    assert 'cmd_ccd_explorer.html' not in html
+    (out / 'cmd_ccd_explorer.html').write_text('<!doctype html><title>x</title>')
+    html = _run_main(out, releases)
+    assert "href='cmd_ccd_explorer.html'" in html
+    assert html.count('JWST × Roman color-magnitude and color-color explorer') == 1
+    # the F212N explorer's card stays tied to its own file
+    assert "href='cmd_explorer.html'" not in html
+
+
 def test_the_panner_card_is_gated_on_the_page_existing(tmp_path, monkeypatch):
     """Same rule as the CMD explorer: the panner is built by its own script
     from the per-field HiPS layers, so on a machine without them a card would

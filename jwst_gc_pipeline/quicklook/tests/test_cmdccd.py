@@ -1,0 +1,374 @@
+"""The JWST x Roman CMD/CCD explorer: grid, match, selections, page.
+
+The things that are easy to get wrong and silent when wrong:
+
+* the browser and the builder must put a star in the SAME 2' cell, so the
+  page's own ICRS -> Galactic code is run under node and compared with astropy;
+* the match must not pair a star with a neighbour, so mutual-NN and the
+  magnitude gate are tested on fields built to fool each alone;
+* the S/N cut, the halo bit and the F184 saturation flag each remove what
+  they say and nothing else.
+"""
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from jwst_gc_pipeline.quicklook import cmdccdview
+from jwst_gc_pipeline.quicklook import roman_jwst_cells as RJ
+
+REPO = Path(__file__).resolve().parents[3]
+SIZE = 2.0 / 60.0
+
+
+# ---- grid ------------------------------------------------------------------------
+def test_wrap_l_puts_the_galactic_centre_at_zero():
+    assert RJ.wrap_l([359.9, 0.1, 180.0, 179.9]).tolist() == pytest.approx(
+        [-0.1, 0.1, -180.0, 179.9])
+
+
+def test_cell_index_floors_negative_coordinates_downward():
+    """``int()`` truncates toward zero and would merge cells -1 and 0 into a
+    4' cell straddling l = 0 -- exactly where the Galactic Centre is."""
+    i, j = RJ.cell_index([-1e-6, 1e-6, -SIZE, SIZE * 1.5], [-1e-6, 0, 0, -SIZE * 0.5], SIZE)
+    assert i.tolist() == [-1, 0, -1, 1]
+    assert j.tolist() == [-1, 0, 0, -1]
+
+
+def test_occupied_cells_dilate_and_membership_round_trip():
+    l = np.array([-0.5 * SIZE, 2.5 * SIZE])
+    b = np.array([-0.5 * SIZE, -3.5 * SIZE])
+    codes = RJ.occupied_cells(l, b, SIZE)
+    assert len(codes) == 2
+    grown = RJ.occupied_cells(l, b, SIZE, dilate=1)
+    assert len(grown) == 18
+    # a point one cell east of the first star is in the grown set only
+    probe_l, probe_b = np.array([0.5 * SIZE]), np.array([-0.5 * SIZE])
+    assert not RJ.in_cells(probe_l, probe_b, codes, SIZE)[0]
+    assert RJ.in_cells(probe_l, probe_b, grown, SIZE)[0]
+    # two cells away is in neither
+    assert not RJ.in_cells(np.array([1.5 * SIZE]), probe_b, grown, SIZE)[0]
+
+
+def test_cell_outline_encloses_its_centre_and_has_the_cell_size():
+    from astropy.coordinates import SkyCoord
+    import astropy.units as u
+    poly = np.array(RJ.cell_polygon_icrs(-3, 4, SIZE))
+    g = SkyCoord(poly[:, 0] * u.deg, poly[:, 1] * u.deg).galactic
+    l = RJ.wrap_l(g.l.deg)
+    assert l.min() == pytest.approx(-3 * SIZE, abs=1e-6)
+    assert l.max() == pytest.approx(-2 * SIZE, abs=1e-6)
+    assert g.b.deg.min() == pytest.approx(4 * SIZE, abs=1e-6)
+    assert g.b.deg.max() == pytest.approx(5 * SIZE, abs=1e-6)
+
+
+def test_page_rotation_matrix_matches_astropy():
+    from astropy.coordinates import SkyCoord
+    import astropy.units as u
+    rng = np.random.default_rng(1)
+    ra = rng.uniform(265.5, 267.5, 200)
+    dec = rng.uniform(-30.0, -28.0, 200)
+    R = np.array(cmdccdview.ICRS_TO_GALACTIC)
+    g = R @ RJ.unit_vectors(ra, dec).T
+    l = np.degrees(np.arctan2(g[1], g[0]))
+    b = np.degrees(np.arcsin(g[2]))
+    ref = SkyCoord(ra * u.deg, dec * u.deg).galactic
+    assert np.max(np.abs(l - RJ.wrap_l(ref.l.deg))) * 3.6e6 < 1.0      # mas
+    assert np.max(np.abs(b - ref.b.deg)) * 3.6e6 < 1.0
+
+
+def _js_functions(*names):
+    src = cmdccdview._SCRIPT
+    out = []
+    for name in names:
+        m = re.search(r'^function ' + name + r'\(.*?^\}', src, re.S | re.M)
+        assert m, f'{name} not found in the page script'
+        out.append(m.group(0))
+    return '\n'.join(out)
+
+
+@pytest.mark.skipif(shutil.which('node') is None, reason='node not installed')
+def test_the_page_and_the_builder_agree_on_every_star_s_cell(tmp_path):
+    """Run the page's own icrsToGal + cellKeyAt under node."""
+    rng = np.random.default_rng(2)
+    ra = rng.uniform(265.8, 267.2, 3000)
+    dec = rng.uniform(-29.6, -28.4, 3000)
+    l, b = RJ.galactic(ra, dec)
+    i, j = RJ.cell_index(l, b, SIZE)
+    expect = [f'{a},{c}' for a, c in zip(i, j)]
+    script = (f'var ICRS_TO_GAL = {json.dumps(cmdccdview.ICRS_TO_GALACTIC)};\n'
+              f'var DATA = {{cell_deg: {SIZE!r}}};\n'
+              + _js_functions('icrsToGal', 'cellKeyAt') +
+              f'\nvar ra = {json.dumps(ra.tolist())}, dec = {json.dumps(dec.tolist())};\n'
+              'var out = ra.map(function (r, k) { var g = icrsToGal(r, dec[k]);'
+              ' return cellKeyAt(g[0], g[1]); });\n'
+              'process.stdout.write(JSON.stringify(out));\n')
+    p = tmp_path / 'cells.js'
+    p.write_text(script)
+    got = json.loads(subprocess.run(['node', str(p)], capture_output=True, text=True,
+                                    check=True).stdout)
+    # A star within ~1 mas of an edge may legitimately land either side.
+    edge = ((np.abs(l / SIZE - np.round(l / SIZE)) * SIZE * 3.6e6 < 1) |
+            (np.abs(b / SIZE - np.round(b / SIZE)) * SIZE * 3.6e6 < 1))
+    mismatch = [k for k in range(len(expect)) if got[k] != expect[k] and not edge[k]]
+    assert not mismatch, [(expect[k], got[k]) for k in mismatch[:5]]
+
+
+# ---- match ----------------------------------------------------------------------
+def _field(n, rng, ra0=266.4, dec0=-28.9, half_arcsec=20.0):
+    ra = ra0 + rng.uniform(-1, 1, n) * half_arcsec / 3600 / np.cos(np.radians(dec0))
+    dec = dec0 + rng.uniform(-1, 1, n) * half_arcsec / 3600
+    return ra, dec
+
+
+def test_mutual_nearest_refuses_a_one_sided_match():
+    """B1 is A0's nearest, but A1 is B1's nearest: A0 must stay unmatched."""
+    mas = 1 / 3.6e6
+    ra_a = np.array([0.0, 30 * mas]) + 10.0
+    ra_b = np.array([40 * mas]) + 10.0
+    ia, ib, sep = RJ.mutual_nearest(ra_a, np.zeros(2), ra_b, np.zeros(1), 80)
+    assert ia.tolist() == [1] and ib.tolist() == [0]
+    assert sep[0] == pytest.approx(10, abs=1e-3)
+
+
+def test_mutual_nearest_respects_the_radius():
+    mas = 1 / 3.6e6
+    ia, _, _ = RJ.mutual_nearest(np.array([10.0]), np.array([0.0]),
+                                 np.array([10.0 + 90 * mas]), np.array([0.0]), 80)
+    assert len(ia) == 0
+
+
+def test_mutual_nearest_handles_an_empty_side():
+    ia, ib, sep = RJ.mutual_nearest(np.array([10.0]), np.array([0.0]),
+                                    np.zeros(0), np.zeros(0), 80)
+    assert len(ia) == len(ib) == len(sep) == 0
+
+
+def _pair_catalogs(rng, n=4000, n_extra=4000, offset=-0.2):
+    ra, dec = _field(n, rng)
+    f212 = rng.uniform(12, 20, n)
+    jitter = 15 / 3.6e6
+    jwst = {'ra': ra, 'dec': dec, 'mag_F212N': f212}
+    # Roman sees the same stars, 15 mas jitter, F213 = F212N + offset (Vega),
+    # plus as many unrelated faint stars that JWST does not have.
+    rra, rdec = _field(n_extra, rng)
+    roman = {'ra': np.concatenate([ra + rng.normal(0, jitter, n), rra]),
+             'dec': np.concatenate([dec + rng.normal(0, jitter, n), rdec]),
+             'F213_mag': np.concatenate([f212 + offset + RJ.ROMAN_AB_MINUS_VEGA['F213']
+                                         + rng.normal(0, 0.03, n),
+                                         rng.uniform(18, 23, n_extra)])}
+    return jwst, roman, n
+
+
+def test_gated_match_recovers_the_offset_and_drops_magnitude_mismatches():
+    rng = np.random.default_rng(3)
+    jwst, roman, n = _pair_catalogs(rng)
+    ij, ir, info = RJ.gated_match(jwst, roman, 80, 0.5)
+    assert info['f213_minus_f212n_vega_median'] == pytest.approx(-0.2, abs=0.01)
+    # Every kept pair is a true pair: Roman index < n is "the same star".
+    true = (ir < n) & (ir == ij)
+    assert true.mean() > 0.995
+    assert info['n_kept'] <= info['n_mutual']
+    assert len(ij) > 0.9 * n
+
+
+def test_chance_rate_is_small_for_an_uncorrelated_shift():
+    rng = np.random.default_rng(4)
+    jwst, roman, n = _pair_catalogs(rng)
+    _, _, info = RJ.gated_match(jwst, roman, 80, 0.5)
+    ch = RJ.chance_rate(jwst, roman, 80, 0.5, info['f213_minus_f212n_vega_median'])
+    assert ch['n_gated'] < 0.02 * info['n_kept']
+
+
+def test_gated_match_refuses_without_calibration_stars():
+    rng = np.random.default_rng(5)
+    jwst, roman, _ = _pair_catalogs(rng)
+    jwst['mag_F212N'] = jwst['mag_F212N'] * 0 + 22.0
+    with pytest.raises(ValueError, match='calibration range'):
+        RJ.gated_match(jwst, roman, 80, 0.5)
+
+
+# ---- selections -----------------------------------------------------------------
+def test_roman_error_is_nan_for_a_single_detection():
+    e = RJ.roman_mag_error([0.04, 0.04, 0.04], [1, 4, 0])
+    assert np.isnan(e[0]) and e[1] == pytest.approx(0.02) and np.isnan(e[2])
+
+
+def test_halo_clean_treats_a_missing_band_as_not_clean():
+    assert RJ.halo_clean([0, 1, 32, 33, -1]).tolist() == [True, True, False, False, False]
+
+
+def _three_band(nrow=6):
+    """Six matched stars, each failing exactly one selection (row 0 passes all)."""
+    z = np.zeros(nrow)
+    jwst = {'mag_F212N': z + 15.0, 'mag_F480M': z + 13.5,
+            'emag_F212N': z + 0.01, 'emag_F480M': z + 0.01,
+            'qflag_F212N': np.zeros(nrow, int), 'qflag_F480M': np.zeros(nrow, int),
+            'l': z + 0.01, 'b': z - 0.01}
+    roman = {'F184_mag': z + 18.0, 'F184_mag_rms': z + 0.02,
+             'F184_n_det': np.full(nrow, 4), 'F184_n_sat': np.zeros(nrow, int)}
+    jwst['qflag_F480M'][1] = 32           # halo candidate in F480M
+    jwst['emag_F212N'][2] = 0.2           # low S/N in F212N
+    roman['F184_n_sat'][3] = 1            # F184 saturated in one exposure
+    roman['F184_n_det'][4] = 1            # F184 single detection
+    jwst['mag_F480M'][5] = np.nan         # no F480M
+    idx = np.arange(nrow)
+    return jwst, roman, idx
+
+
+def test_each_selection_removes_only_its_own_failure():
+    jwst, roman, idx = _three_band()
+    s, notes = RJ.diagram_samples(jwst, roman, idx, idx, snr_max_err=0.05)
+    assert len(s['ccd'][0]) == 1                       # only row 0
+    assert len(s['cmd480'][0]) == 4                    # rows 1 (halo) and 5 (no F480M) out
+    assert len(s['cmd212'][0]) == 5                    # row 4 (one F184 detection) out
+    assert set(notes) == {'cmd480', 'ccd', 'cmd212'}
+
+
+def test_f184_is_converted_to_vega():
+    jwst, roman, idx = _three_band()
+    s, _ = RJ.diagram_samples(jwst, roman, idx, idx, snr_max_err=0.05)
+    assert s['ccd'][0][0] == pytest.approx(18.0 - RJ.ROMAN_AB_MINUS_VEGA['F184'] - 15.0)
+    assert s['ccd'][1][0] == pytest.approx(1.5)
+
+
+def test_diagram_axes_follow_the_request():
+    """"A vs B" is A on x, as the request spells it for the first diagram."""
+    ids = [d[0] for d in RJ.DIAGRAMS]
+    assert ids == ['cmd480', 'ccd', 'cmd212']
+    d = {x[0]: x for x in RJ.DIAGRAMS}
+    assert d['cmd480'][2].startswith('F212N − F480M') and d['cmd480'][3].startswith('F480M')
+    assert d['ccd'][2].startswith('F184 − F212N') and d['ccd'][3].startswith('F212N − F480M')
+    assert d['cmd212'][2].startswith('F184 − F212N') and d['cmd212'][3].startswith('F212N')
+    assert d['cmd480'][4] and d['cmd212'][4] and not d['ccd'][4]
+
+
+# ---- page -----------------------------------------------------------------------
+def _index(**over):
+    data = {
+        'built': '2026-12-23 20:00 UTC', 'cell_deg': SIZE, 'cell_arcmin': 2.0,
+        'centre': [266.4, -28.9], 'fov': 1.2,
+        'diagrams': [{'id': d[0], 'label': d[1], 'x': d[2], 'y': d[3], 'invert_y': d[4],
+                      'file': f'cmd_ccd_explorer_{d[0]}.json', 'n': 10,
+                      'extent': [0, 1, 0, 1], 'note': 'note ' + d[0], 'redvec': [0.5, 0.5]}
+                     for d in RJ.DIAGRAMS],
+        'cells': [], 'match': {'radius_mas': 80, 'dmag_gate': 0.5, 'n_kept': 1000,
+                               'f213_minus_f212n_vega_median': -0.1,
+                               'chance': {'shift_arcsec': 3.0, 'n_gated': 10}},
+        'reddening': {'law': 'CT06_MWGC (dust_extinction)', 'A_F184/A_F212N': 1.25,
+                      'A_F480M/A_F212N': 0.42},
+        'inputs': {'roman_ab_minus_vega': RJ.ROMAN_AB_MINUS_VEGA},
+        'min_stars': 50, 'max_err': 0.05,
+    }
+    data.update(over)
+    return data
+
+
+def test_the_page_offers_all_three_diagrams_in_a_menu():
+    page = cmdccdview.render(_index())
+    opts = re.findall(r"<option value='([^']+)'>", page)
+    assert opts == ['cmd480', 'ccd', 'cmd212']
+    assert "<select id=diagram" in page
+
+
+def test_c_cycles_and_is_not_stolen_from_text_inputs_or_copy():
+    page = cmdccdview.render(_index())
+    assert "ev.key === 'c'" in page
+    assert 'ev.ctrlKey || ev.metaKey' in page
+    assert "tag === 'INPUT'" in page and 'isContentEditable' in page
+    # capture phase, so Aladin's own key handling does not see it first
+    assert re.search(r"addEventListener\('keydown', function \(ev\) \{.*?\}, true\);",
+                     page, re.S)
+
+
+def test_the_page_points_at_its_data_and_states_the_chance_rate():
+    page = cmdccdview.render(_index(), 'idx.json')
+    assert '"idx.json"' in page
+    assert '1.0% of the pairs are chance matches' in page
+    assert 'CT06_MWGC' in page and 'Fritz' not in page
+
+
+def test_the_page_says_it_is_not_a_release():
+    page = cmdccdview.render(_index())
+    assert 'Quicklook, not a release' in page
+    assert 'not yet public' in page
+
+
+def test_the_colour_axis_of_the_ccd_is_not_inverted():
+    """A colour-colour diagram runs redder-upward; only magnitude axes flip."""
+    assert re.search(r'inv \? b\.y \+ v \* b\.h : b\.y \+ \(1 - v\) \* b\.h',
+                     cmdccdview._SCRIPT)
+
+
+# ---- end to end ------------------------------------------------------------------
+def _write_inputs(tmp_path, rng):
+    """A 6' x 6' field around (l, b) = (0.01, -0.02) in both catalogs."""
+    from astropy.coordinates import SkyCoord
+    from astropy.io import fits
+    from astropy.table import Table
+    import astropy.units as u
+    import pandas as pd
+    n = 6000
+    l = 0.01 + rng.uniform(-0.05, 0.05, n)
+    b = -0.02 + rng.uniform(-0.05, 0.05, n)
+    c = SkyCoord(l=l * u.deg, b=b * u.deg, frame='galactic').icrs
+    f212 = rng.uniform(12, 20, n)
+    f480 = f212 - rng.uniform(0.5, 2.5, n)
+    t = Table({'ra': c.ra.deg, 'dec': c.dec.deg, 'primary': np.ones(n, bool),
+               'mag_F212N': f212, 'emag_F212N': np.full(n, 0.01),
+               'qflag_F212N': np.zeros(n, np.int16),
+               'mag_F480M': f480, 'emag_F480M': np.full(n, 0.02),
+               'qflag_F480M': np.zeros(n, np.int16)})
+    jpath = tmp_path / 'joint.fits'
+    t.write(jpath)
+    rdir = tmp_path / 'roman'
+    (rdir / 'tiles').mkdir(parents=True)
+    df = pd.DataFrame({'ra': c.ra.deg, 'dec': c.dec.deg, 'l': l % 360, 'b': b,
+                       'nfilt': np.full(n, 2),
+                       'F184_mag': f212 + 1.2 + RJ.ROMAN_AB_MINUS_VEGA['F184'],
+                       'F184_mag_rms': np.full(n, 0.02), 'F184_n_det': np.full(n, 4),
+                       'F184_n_sat': np.zeros(n, int),
+                       'F213_mag': f212 - 0.1 + RJ.ROMAN_AB_MINUS_VEGA['F213'],
+                       'F213_n_det': np.full(n, 4)})
+    df.to_parquet(rdir / 'tiles' / 't000.parquet')
+    pd.DataFrame({'file': ['t000.parquet'], 'n': [n],
+                  'l_min': [float(np.min(l % 360))], 'l_max': [float(np.max(l % 360))],
+                  'b_min': [float(b.min())], 'b_max': [float(b.max())]}
+                 ).to_csv(rdir / 'tiles.csv', index=False)
+    return jpath, rdir, n
+
+
+def test_build_end_to_end(tmp_path):
+    pytest.importorskip('pyarrow')
+    sys.path.insert(0, str(REPO / 'scripts' / 'quicklook'))
+    try:
+        import build_cmd_ccd_explorer as B
+    finally:
+        sys.path.pop(0)
+    rng = np.random.default_rng(6)
+    jpath, rdir, n = _write_inputs(tmp_path, rng)
+    out = tmp_path / 'site'
+    rc = B.main(['--jwst1pass', str(jpath), '--roman', str(rdir), '--out', str(out),
+                 '--cache', str(tmp_path / 'cache'), '--min-stars', '10'])
+    assert rc == 0
+    idx = json.loads((out / cmdccdview.DATA_FILE).read_text())
+    assert [d['id'] for d in idx['diagrams']] == ['cmd480', 'ccd', 'cmd212']
+    assert idx['match']['n_kept'] > 0.95 * n
+    assert idx['match']['f213_minus_f212n_vega_median'] == pytest.approx(-0.1, abs=1e-6)
+    # 6' x 6' box offset from the grid -> a 4 x 4 block of 2' cells
+    assert 9 <= len(idx['cells']) <= 16
+    for d in idx['diagrams']:
+        m = json.loads((out / d['file']).read_text())
+        assert m['id'] == d['id']
+        assert len(m['all']['h']) % 3 == 0
+        total = sum(sum(c['h'][2::3]) for c in m['cells'].values())
+        assert total <= m['all']['n']
+        assert set(m['cells']) <= {c['k'] for c in idx['cells']}
+    page = (out / cmdccdview.PAGE_FILE).read_text()
+    assert cmdccdview.DATA_FILE in page
+    assert len(list((tmp_path / 'cache').glob('*.npz'))) == 2
