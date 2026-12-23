@@ -110,6 +110,7 @@ import time
 import numpy as np
 from astropy.io import fits
 
+from jwst_gc_pipeline.inode_safety import open_fits_update
 from jwst_gc_pipeline.reduction.distortion_scale_correction import scaled_wcs, verify_scale
 from jwst_gc_pipeline.reduction.fits_wcs_sync import sync_header_to_gwcs
 from jwst_gc_pipeline.reduction.roll_correction import (
@@ -298,7 +299,7 @@ def array_center_pixel(xstart=1, ystart=1):
 
 
 def _write_orientation(fn, angle, pivot, npivot, row):
-    with fits.open(fn, mode='update') as hdul:
+    with open_fits_update(fn) as hdul:
         hdul['SCI'].header[PENDING] = (True, 'MIRI orientation apply in progress')
 
     from jwst.datamodels import ImageModel

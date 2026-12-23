@@ -54,6 +54,7 @@ from jwst_gc_pipeline.reduction.destreak_generation import assert_single_destrea
 from jwst_gc_pipeline.reduction import g1only_dq
 from jwst_gc_pipeline.reduction.mast_obs_scope import observation_scope_mask
 
+from jwst_gc_pipeline.inode_safety import copy_to_new_inode
 from jwst_gc_pipeline.reduction.align_to_catalogs import merge_a_plus_b
 from jwst_gc_pipeline.reduction.fits_wcs_sync import sync_header_to_gwcs
 from jwst_gc_pipeline.reduction.saturated_star_finding import remove_saturated_stars
@@ -569,7 +570,7 @@ def write_perexposure_crf(asn_data, output_dir, field, skip_outlier_detection,
                       f"per-exposure cal match; per-exposure crf NOT written",
                       flush=True)
                 continue
-            shutil.copy(_pc, _target)
+            copy_to_new_inode(_pc, _target)
             print(f"  crf rename ({label}): {os.path.basename(_pc)} -> "
                   f"{os.path.basename(_target)}", flush=True)
     elif skip_outlier_detection:
@@ -610,24 +611,30 @@ def write_perexposure_crf(asn_data, output_dir, field, skip_outlier_detection,
                 continue
             # A COPY, NOT a hard link / symlink / rename, even though each
             # of these is 117 MB (~5.6 GB per module pass).  The member
-            # frame is written AGAIN after this crf exists, by writers with
-            # three different inode semantics:
+            # frame is written AGAIN after this crf exists, and until #1399
+            # the writers had three different inode semantics, so an aliased
+            # crf would sometimes track its member and sometimes fork from it:
             #   * shutil.copyfile(cal, align) in the merged pass re-derives
-            #     _align.fits for these same exposures and TRUNCATES the
-            #     existing inode in place ('wb'), so a hard-linked crf would
-            #     silently become the unaligned _cal content;
+            #     _align.fits for these same exposures and truncated the
+            #     existing inode in place ('wb');
             #   * fits.open(fn, mode='update') in fix_alignment (DVA,
-            #     provenance stamping, placement/filter corrections) edits
-            #     the member's headers in place, which a hard link inherits;
+            #     provenance stamping, placement/filter corrections) edited
+            #     the member's headers in place;
             #   * HDUList.writeto(overwrite=True) / DataModel.save unlink
             #     first, which BREAKS the link instead of following it.
-            # So an aliased crf would sometimes track its member and
-            # sometimes fork from it, decided by whichever writer ran last --
-            # and with no mtime of its own to show that it moved.  A rename
-            # is out too: the caller runs check_wcs(member['expname']) right
-            # after this returns, and the merged pass writes that same path.
-            # Guarded by tests/test_crf_copy_is_not_a_link.py.
-            shutil.copy(_src, _target)
+            # Those in-place writers now go through jwst_gc_pipeline.
+            # inode_safety (copy_to_new_inode / open_fits_update), so every
+            # writer produces a NEW inode and a hard link would FORK from its
+            # member rather than track it.  That is still wrong: the fork
+            # point depends on which writer ran last, the crf has no mtime of
+            # its own to show that it moved, and a release hard-links this
+            # crf, so it must be a snapshot with its own inode.  So the crf
+            # stays a COPY (itself written to a new inode, so a crf that is
+            # already hard-linked into a release keeps its released bytes).
+            # A rename is out too: the caller runs check_wcs(member['expname'])
+            # right after this returns, and the merged pass writes that same
+            # path.  Guarded by tests/test_crf_copy_is_not_a_link.py.
+            copy_to_new_inode(_src, _target)
             _n_crf += 1
         print(f"  outlier_detection skipped ({label}): "
               f"wrote {_n_crf} per-exposure crf as "
@@ -1206,7 +1213,9 @@ def main(filtername, module, Observations=None, regionname='brick', do_destreak=
                 # copyfile (not copy) skips chmod, avoiding PermissionError when
                 # a previous run by another user owns the destination file in a
                 # group-writable shared workspace (e.g. W51 with t.yoo files).
-                shutil.copyfile(fname, member['expname'])
+                # Into a NEW inode, not a truncation of the existing _align.fits
+                # (a released frame may be hard-linked to it, #1399).
+                copy_to_new_inode(fname, member['expname'], metadata=False)
 
                 fix_alignment(member['expname'], proposal_id=proposal_id,
                               module=module, field=field, basepath=basepath,
@@ -1430,7 +1439,9 @@ def main(filtername, module, Observations=None, regionname='brick', do_destreak=
                 # copyfile (not copy) skips chmod, avoiding PermissionError when
                 # a previous run by another user owns the destination file in a
                 # group-writable shared workspace (e.g. W51 with t.yoo files).
-                shutil.copyfile(fname, member['expname'])
+                # Into a NEW inode, not a truncation of the existing _align.fits
+                # (a released frame may be hard-linked to it, #1399).
+                copy_to_new_inode(fname, member['expname'], metadata=False)
 
                 fix_alignment(member['expname'], proposal_id=proposal_id, module=module, field=field, basepath=basepath, filtername=filtername, use_average=use_average)
 

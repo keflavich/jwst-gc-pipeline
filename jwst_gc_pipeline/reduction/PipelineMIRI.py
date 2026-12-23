@@ -51,6 +51,7 @@ from jwst.associations.lib.rules_level3_base import DMS_Level3_Base
 from jwst.tweakreg.utils import adjust_wcs
 from jwst.datamodels import ImageModel
 
+from jwst_gc_pipeline.inode_safety import copy_to_new_inode, open_fits_update
 from jwst_gc_pipeline.reduction.align_to_catalogs import merge_a_plus_b
 from jwst_gc_pipeline.reduction.miri_false_jump import JUMP_POST_HOOK
 
@@ -184,7 +185,7 @@ def _edge_trim_dq(fn, east=MIRI_TRIM_EAST, west=MIRI_TRIM_WEST, rows=MIRI_TRIM_R
     the raw array edge.  The EAST trim is adaptive (per-frame glow detection)
     unless MIRI_TRIM_EAST_ADAPT=0; ``east`` then acts as a floor (minimum east
     columns).  Idempotent: re-flagging already-flagged pixels is a no-op."""
-    with fits.open(fn, mode='update') as fh:
+    with open_fits_update(fn) as fh:
         dq = fh['DQ'].data
         if dq is None:
             return
@@ -585,7 +586,9 @@ def main(filtername, Observations=None, regionname='brick',
             # (EPERM) when the cal is owned by another user / the output dir is
             # setgid+ACL (w51 F2100W re-reduction 2026-06-25).  The align copy
             # only needs the cal DATA for fix_alignment; its mode is irrelevant.
-            shutil.copyfile(cal_name, align_name)
+            # A NEW inode (copy_to_new_inode), not a truncation of the existing
+            # _align.fits: a released frame may be hard-linked to it (#1399).
+            copy_to_new_inode(cal_name, align_name, metadata=False)
 
             # Detector edge-glow trim: DQ-flag a margin around the frame so the
             # contaminated edge pixels are excluded from the image3 resample
@@ -790,7 +793,7 @@ def main(filtername, Observations=None, regionname='brick',
                     print(f"  WARNING: product crf {os.path.basename(pc)} EXPSTART={es} "
                           f"has no per-exposure cal match; per-exposure crf NOT written")
                     continue
-                shutil.copy(pc, target)
+                copy_to_new_inode(pc, target)
                 print(f"  crf rename: {os.path.basename(pc)} -> {os.path.basename(target)}")
         else:
             print(f"  (no product-named crf {prod_name}_*_o{field}_crf.fits found; "

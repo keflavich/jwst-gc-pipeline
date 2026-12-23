@@ -93,6 +93,8 @@ from collections import Counter, namedtuple
 import numpy as np
 from astropy.io import fits
 
+from jwst_gc_pipeline.inode_safety import open_fits_update
+
 SATURATED = 2
 DO_NOT_USE = 1
 FLAG_BITS = SATURATED | DO_NOT_USE
@@ -572,7 +574,7 @@ def apply_to_hdul(hdul, filename, label=''):
 
 def apply_to_file(path, label=''):
     """Apply in place to a FITS file on disk.  Returns as ``apply_to_hdul``."""
-    with fits.open(path, mode='update') as hdul:
+    with open_fits_update(path) as hdul:
         n = apply_to_hdul(hdul, path, label=label)
         if n is None:
             return None

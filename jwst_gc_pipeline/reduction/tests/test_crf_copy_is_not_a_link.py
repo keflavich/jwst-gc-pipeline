@@ -4,25 +4,32 @@ On the ``skip_outlier_detection`` path (#161, the NIRCam default) each
 per-exposure ``*_o<field>_crf.fits`` is written by copying the aligned member
 frame -- 117 MB apiece, ~5.6 GB per module pass.  A hard link or a rename would
 make that free, and the size is the obvious reason to reach for one.  It is not
-safe, because the member frame is MUTATED after the crf exists, by three writers
-with three different inode semantics:
+safe, because the member frame is MUTATED after the crf exists, and the writers
+that did it had three different inode semantics (until #1399 made every one of
+them produce a new inode):
 
 * ``shutil.copyfile(cal, align)`` -- the merged pass re-derives ``_align.fits``
   from ``_cal.fits`` for the same exposures the nrca/nrcb passes already wrote
-  crf for.  ``copyfile`` opens the destination ``'wb'``, so it TRUNCATES the
+  crf for.  ``copyfile`` opens the destination ``'wb'``, so it TRUNCATED the
   existing inode in place.  A hard-linked crf would silently become the
   unaligned ``_cal`` content -- the astrometry failure this repo keeps paying
   for, with no mtime change on the crf to show for it.
 * ``fits.open(fn, mode='update')`` -- ``dva_correction.apply_dva_correction``,
   ``versioning.stamping._mirror_keys`` and the placement/filter corrections all
-  edit the member's headers in place.  A hard-linked crf inherits every one of
+  edit the member's headers in place.  A hard-linked crf inherited every one of
   those edits.
 * ``HDUList.writeto(fn, overwrite=True)`` / ``DataModel.save`` -- astropy
   unlinks first, so this one BREAKS the link instead of following it.
 
 Between them the crf would sometimes track its member and sometimes fork from
-it, decided by which writer happened to touch the file last.  A symlink is worse
-still: it follows the path across a whole re-reduction.
+it, decided by which writer happened to touch the file last.  Since #1399 the
+first two go through ``jwst_gc_pipeline.inode_safety`` (``copy_to_new_inode``,
+``open_fits_update``), so every writer forks: a link would now always freeze at
+the old content.  That is still wrong -- the crf is a snapshot made at one
+moment, and the release hard-links it -- so it stays a COPY, and the copy is
+itself made with ``copy_to_new_inode`` so an existing crf that a release already
+links to keeps its released bytes when the reduction is re-run.  A symlink is
+worse still: it follows the path across a whole re-reduction.
 
 ``os.rename`` is not available either -- ``check_wcs(member['expname'])`` reads
 the member a few lines below the crf block, and the merged pass writes to that
@@ -60,7 +67,12 @@ _ALIASING_NAMES = {
 #: the crf name, and only ``os.replace`` is a rename.
 _ALIASING_QUALIFIED = {("os", "replace"): "a rename"}
 
-_COPY_NAMES = {"copy", "copyfile", "copy2"}
+#: The branch must copy, and since #1399 it must do so into a NEW inode.
+_COPY_NAMES = {"copy", "copyfile", "copy2", "copy_to_new_inode"}
+
+#: ``shutil`` copies that write into an EXISTING destination inode.  Onto an
+#: already-released crf they would rewrite the released bytes.
+_IN_PLACE_COPIES = {"copy", "copyfile", "copy2"}
 
 
 def _skip_outlier_crf_branch():
@@ -117,9 +129,12 @@ def test_the_crf_branch_copies():
 def test_the_crf_branch_does_not_alias_the_member_frame():
     """No link/rename: the member is mutated after the crf is written.
 
-    The merged pass truncates ``_align.fits`` in place via ``shutil.copyfile``
-    and ``fix_alignment`` edits headers via ``mode='update'``; either would
-    reach through a hard link into an already-written crf.
+    Before #1399 the merged pass truncated ``_align.fits`` in place via
+    ``shutil.copyfile`` and ``fix_alignment`` edited headers via
+    ``mode='update'``; either reached through a hard link into an
+    already-written crf.  Both now fork the member to a new inode, which would
+    leave a linked crf frozen at the old content -- still not a snapshot taken
+    on purpose.
     """
     aliased = {}
     for mod, name in _calls(_skip_outlier_crf_branch()):
@@ -130,10 +145,58 @@ def test_the_crf_branch_does_not_alias_the_member_frame():
     assert not aliased, (
         f"the skip_outlier_detection crf branch uses "
         f"{sorted(set(aliased.values()))} ({sorted(aliased)}). The member frame "
-        f"is written again after the crf exists -- shutil.copyfile truncates "
-        f"its inode in place in the merged pass, and fits.open(mode='update') "
-        f"edits it in place in fix_alignment -- so an aliased crf silently "
-        f"changes content with no mtime of its own to show it.")
+        f"is written again after the crf exists (a new inode since #1399), so "
+        f"an aliased crf would freeze at whichever generation it was linked "
+        f"to, with no mtime of its own to show it.")
+
+
+def test_the_crf_branch_copies_into_a_new_inode():
+    """#1399: a raw ``shutil.copy*`` onto an existing crf rewrites its inode.
+
+    The crf of a released exposure is hard-linked into the release tree; a
+    re-reduction that copies the member onto the same crf name with
+    ``shutil.copy`` truncates that inode and changes the released bytes.
+    ``copy_to_new_inode`` builds the copy beside the crf and renames it in.
+    """
+    names = _calls(_skip_outlier_crf_branch())
+    raw = sorted(_spell(mod, name) for mod, name in names
+                 if name in _IN_PLACE_COPIES)
+    assert not raw, (
+        f"the skip_outlier_detection crf branch calls {raw}, which write "
+        f"into an existing destination inode; use "
+        f"jwst_gc_pipeline.inode_safety.copy_to_new_inode (#1399)")
+    assert (None, "copy_to_new_inode") in names, (
+        "the crf branch no longer copies via copy_to_new_inode")
+
+
+def test_the_copy_leaves_the_old_crf_and_is_not_the_member_inode(tmp_path):
+    """The behaviour the call choice buys, driven through the same helper.
+
+    A crf that already exists and is hard-linked elsewhere (a release) keeps
+    its bytes; the new crf is a snapshot of the member with its own inode, and
+    a later write to the member does not reach it.
+    """
+    import os
+    from jwst_gc_pipeline.inode_safety import copy_to_new_inode
+
+    member = tmp_path / "jw_cal_align.fits"
+    crf = tmp_path / "jw_cal_o001_crf.fits"
+    released = tmp_path / "released_crf.fits"
+    member.write_bytes(b"member-v2")
+    crf.write_bytes(b"crf-v1")
+    os.link(crf, released)
+
+    copy_to_new_inode(member, crf)
+
+    assert released.read_bytes() == b"crf-v1"
+    assert crf.read_bytes() == b"member-v2"
+    assert os.stat(crf).st_ino != os.stat(member).st_ino
+    assert os.stat(crf).st_nlink == 1
+
+    # the member is rewritten in place afterwards: the snapshot must not move
+    with open(member, "wb") as fh:
+        fh.write(b"member-v3")
+    assert crf.read_bytes() == b"member-v2"
 
 
 def test_the_reason_is_recorded_at_the_call_site():
@@ -146,3 +209,6 @@ def test_the_reason_is_recorded_at_the_call_site():
     assert "copyfile" in context and "mode='update'" in context, (
         "the note no longer names the two in-place writers that make an "
         "aliased crf unsafe")
+    assert "inode_safety" in context and "NEW inode" in context, (
+        "the note no longer says that those writers now produce a new inode "
+        "(#1399), which is why a link would fork rather than track")

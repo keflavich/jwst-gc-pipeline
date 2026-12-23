@@ -78,6 +78,7 @@ from astropy.io import fits
 from astropy.modeling.models import Rotation2D, Shift
 from astropy.table import Table
 
+from jwst_gc_pipeline.inode_safety import open_fits_update
 from jwst_gc_pipeline.reduction.fits_wcs_sync import sync_header_to_gwcs
 
 __all__ = ['TABLE', 'MARKER', 'PENDING', 'DistortionRotationError', 'correction_enabled',
@@ -268,7 +269,7 @@ def apply_distortion_rotation_correction(fn, table=None, verbose=True):
                   f"({det}, {filt}, {pupil})")
         return None
 
-    with fits.open(fn, mode='update') as hdul:
+    with open_fits_update(fn) as hdul:
         hdul['SCI'].header[PENDING] = (True, 'distortion-rotation apply in progress')
 
     from jwst.datamodels import ImageModel
