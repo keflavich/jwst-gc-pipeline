@@ -80,15 +80,19 @@ def collection_path(release_dir, collection_root=None):
     ``collection_root`` defaults to `GLOBUS_COLLECTION_ROOT`, read at call time."""
     if collection_root is None:
         collection_root = GLOBUS_COLLECTION_ROOT
-    # Logical paths, not resolved ones: a rule names the path a reader asks
-    # for, which is the path under the collection root even if a directory on
-    # the way is a link.
-    try:
-        rel = Path(os.path.abspath(release_dir)).relative_to(
-            Path(os.path.abspath(collection_root)))
-    except ValueError:
-        return None
-    return "/" + rel.as_posix().strip("/") + "/"
+    # Logical paths first: a rule names the path a reader asks for, which is
+    # the path under the collection root even if a directory on the way is a
+    # link.  Then resolved paths, so a release root spelled through a link to
+    # the collection (a /blue alias of /orange) is still filtered.  Without
+    # that second try such a spelling reads as "off the collection", nothing
+    # is hidden, and every staged version gets a public page.
+    for norm in (os.path.abspath, os.path.realpath):
+        try:
+            rel = Path(norm(release_dir)).relative_to(Path(norm(collection_root)))
+        except ValueError:
+            continue
+        return "/" + rel.as_posix().strip("/") + "/"
+    return None
 
 
 def is_public(release_dir, public_paths, collection_root=None):

@@ -2610,8 +2610,13 @@ def main(argv=None):
               "too; do not deploy this build", file=sys.stderr)
     elif release_visibility.collection_path(args.release_root) is None:
         # A scratch release root (tests, previews) is not on the collection, so
-        # no rule can apply to it and none is read.
+        # no rule can apply to it and none is read.  Say so: a real release
+        # root that somehow reads as off the collection would otherwise give
+        # every staged version a page with no word in the log.
         public_paths = None
+        print(f"note: --release-root {args.release_root} is not under the Globus "
+              f"collection root {release_visibility.GLOBUS_COLLECTION_ROOT}; "
+              "staged versions are not filtered", file=sys.stderr)
     else:
         try:
             public_paths = release_visibility.list_public_rule_paths()
@@ -2669,6 +2674,14 @@ def main(argv=None):
                 stale_page.unlink()
                 print(f"  {field}: removed {stale_page.name} -- {v} is not public")
         if not versions:
+            # Every staged version of this field is private: its landing page
+            # from an earlier build would go on being served, and the index
+            # would keep its card (the roster drops a card only when the page
+            # is gone).  A field with nothing staged at all is left alone.
+            landing = out_dir / f"{field}.html"
+            if hidden_versions.get(field) and landing.is_file():
+                landing.unlink()
+                print(f"  {field}: removed {landing.name} -- no version is public")
             print(f"skip {field}: no released version (MANIFEST.json and a public "
                   f"read rule)")
             continue
