@@ -31,6 +31,57 @@ FLOOR_MIN_STARS = 5
 # fits are noise, and dividing a flux by it is meaningless.
 MIN_RATIO = 0.5
 
+#: Columns of a per-frame ``*_wingcal_calibrators.fits`` (one row per bucket).
+CALIBRATOR_COLUMNS = ('rmask_px', 'ratio_median', 'n_stars', 'ratio_madstd')
+#: Header key of a calibrator file naming how its buckets were measured.
+METHOD_KEY = 'WCMETHOD'
+#: Version of the per-frame calibrator measurement
+#: (``saturated_star_finding._wing_selfcal``) that a calibrator file records
+#: under :data:`METHOD_KEY`.  Bump it whenever that measurement changes, so
+#: the cross-frame pool never mixes files measured two ways.
+METHOD_VERSION = 'wsc1'
+
+
+def wingcal_method_signature():
+    """What a calibrator file written now records under :data:`METHOD_KEY`."""
+    return METHOD_VERSION
+
+
+def empty_calibrator_table():
+    """A calibrator table with the bucket columns and no rows: what a frame
+    that measured no calibrator writes, so a rerun replaces the previous
+    run's file instead of leaving it for the pool."""
+    from astropy.table import Table
+    return Table(names=CALIBRATOR_COLUMNS, dtype=(int, float, int, float))
+
+
+def split_calibrators_by_method(methods, want=None):
+    """Which calibrator files a pool may read, by their recorded method.
+
+    ``methods`` maps each file to its :data:`METHOD_KEY` value, or None for a
+    file that records none (written before the key existed).  A file of
+    another method is always left out.  An unstamped file is left out when any
+    file of the current method (``want``, default
+    :func:`wingcal_method_signature`) is in the selection: on a tree that is
+    being regenerated, an unstamped file is one the new code has not yet
+    rewritten (a frame it has not reached, or a frame whose earlier run left
+    a file the new one did not replace).  With no current-method file at all
+    the unstamped files are kept, so a tree that was never rerun keeps its
+    pool.
+
+    Returns ``(keep, report)``: ``keep`` in the input order; ``report`` has
+    ``current``, ``legacy`` and ``other`` (lists of files) and ``legacy_used``.
+    """
+    want = wingcal_method_signature() if want is None else want
+    current = [f for f, m in methods.items() if m == want]
+    legacy = [f for f, m in methods.items() if m is None]
+    other = [f for f, m in methods.items() if m is not None and m != want]
+    legacy_used = not current
+    keep = [f for f in methods
+            if methods[f] == want or (legacy_used and methods[f] is None)]
+    return keep, dict(current=current, legacy=legacy, other=other,
+                      legacy_used=legacy_used)
+
 
 def wingcal_max_se():
     """Largest bucket standard error that is applied.

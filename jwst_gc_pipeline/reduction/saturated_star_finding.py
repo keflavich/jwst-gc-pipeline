@@ -25,7 +25,9 @@ from jwst_gc_pipeline.photometry.wingcal import (
     bucket_se as wingcal_bucket_se, interp_wingcal_ratio,
     MIN_RATIO as WINGCAL_MIN_RATIO, passes_se_gate as wingcal_passes_se_gate,
     relative_scatter_floor as wingcal_rel_floor, wingcal_max_se,
-    WING_MULT_TABLE, wing_multiplier_ratio)
+    WING_MULT_TABLE, wing_multiplier_ratio,
+    METHOD_KEY as WINGCAL_METHOD_KEY, empty_calibrator_table,
+    wingcal_method_signature)
 from jwst_gc_pipeline.photometry.psf_fitting import annulus_scatter_sigma
 from jwst_gc_pipeline.photometry.psf_grid_io import load_stpsf_grid
 from jwst_gc_pipeline.photometry.epsf_hybrid import (
@@ -6650,6 +6652,28 @@ def get_saturated_stars(fitsdata, path_prefix='/orange/adamginsburg/jwst/w51/psf
         return base_tab
 
 
+def wingcal_calibrator_table(measurements, header):
+    """The table a frame's ``*_wingcal_calibrators.fits`` holds.
+
+    ``measurements``: the buckets ``apply_wing_selfcal`` published
+    (``rmask_px``, ``ratio_median``, ``n_stars``, ``ratio_madstd``), or None
+    when the frame measured none, which gives an empty table.  The meta
+    carries the frame ``header``, the PSF model the frame's satstar fit used
+    (``satstar_psf_provenance_meta``) and the measurement method
+    (``WCMETHOD``, ``wingcal.wingcal_method_signature``), which
+    ``merge_catalogs.select_wingcal_calibrator_files`` reads to keep files
+    measured another way, or by an earlier run, out of the pool."""
+    if measurements is None or len(measurements) == 0:
+        tab = empty_calibrator_table()
+    else:
+        tab = measurements
+    tab.meta.update(header)
+    tab.meta.update(satstar_psf_provenance_meta(
+        get_filtername(header), detector=_psf_provenance_detector(header)))
+    tab.meta[WINGCAL_METHOD_KEY] = wingcal_method_signature()
+    return tab
+
+
 def _wing_selfcal(data, err, sat_mask, psf_grid, radii, *, fwhm_pix=2.0,
                   peak_lo=None, peak_hi=None, severity_floor=0.0,
                   n_stars_max=30, min_stars=8, edge=110):
@@ -7408,6 +7432,10 @@ def remove_saturated_stars(filename, save_suffix='_unsatstar', overwrite=True,
     print("Running get_saturated_stars", flush=True)
     builtins.satstar_severity_dropped = None
     builtins.satstar_zf_provenance = None
+    # Set only by apply_wing_selfcal: a frame that never reaches it (no
+    # saturated star, no mask radius, SATSTAR_WINGCAL=0) must not write the
+    # previous frame's buckets under its own name.
+    builtins.satstar_wingcal_measurements = None
     satstar_table = get_saturated_stars(fh, **kwargs)
     # Written whatever the fit outcome (also when nothing was accepted), and
     # empty when nothing was dropped, so a rerun never leaves a stale file for
@@ -7426,6 +7454,21 @@ def remove_saturated_stars(filename, save_suffix='_unsatstar', overwrite=True,
             _sev_fn, lambda p: _sev_dropped.write(p, overwrite=True), True)
         print(f"Saved {len(_sev_dropped)} severity-gate drop(s) to {_sev_fn}",
               flush=True)
+    # The wing self-calibration buckets, for the cross-frame pool
+    # (merge_catalogs.build_pooled_wingcal).  Written for every fitted frame,
+    # EMPTY when it measured no calibrator, and always replaced: the pool
+    # picks each exposure's file by its phase token alone, so a rerun that
+    # wrote nothing here left the previous run's file to be pooled as this
+    # run's (10678 F480M: 272 of 808 frames carry one).  Stamped with the
+    # measurement method and the PSF model.
+    _wcm = wingcal_calibrator_table(
+        getattr(builtins, 'satstar_wingcal_measurements', None), header)
+    _wcm_fn = filename.replace(
+        ".fits", f'{file_suffix}_wingcal_calibrators.fits')
+    _publish_satstar_product(
+        _wcm_fn, lambda p: _wcm.write(p, overwrite=True), True)
+    print(f"Saved {len(_wcm)} wing-selfcal calibrator bucket(s) to "
+          f"{_wcm_fn}", flush=True)
     if satstar_table is not None:
         # Which ZEROFRAME treatment the fit got (#681), on the primary header
         # that the model, residual and flag products copy; the catalog meta
@@ -7465,16 +7508,6 @@ def remove_saturated_stars(filename, save_suffix='_unsatstar', overwrite=True,
             satstar_catalog_filename,
             lambda p: satstar_table.write(p, overwrite=True), overwrite)
         print(f"Saved saturated star catalog to {satstar_catalog_filename}", flush=True)
-
-        _wcm = getattr(builtins, 'satstar_wingcal_measurements', None)
-        if _wcm is not None and len(_wcm):
-            _wcm_fn = filename.replace(
-                ".fits", f'{file_suffix}_wingcal_calibrators.fits')
-            _wcm.meta.update(header)
-            _publish_satstar_product(
-                _wcm_fn, lambda p: _wcm.write(p, overwrite=True), overwrite)
-            print(f"Saved {len(_wcm)} wing-selfcal calibrator bucket(s) to "
-                  f"{_wcm_fn}", flush=True)
 
         _rejected = getattr(builtins, 'satstar_rejected', None)
         satstar_rejected_filename = filename.replace(
