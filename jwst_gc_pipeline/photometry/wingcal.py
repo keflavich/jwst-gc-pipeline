@@ -84,18 +84,26 @@ def split_calibrators_by_method(methods, want=None):
 
 
 #: Env: the largest r_mask bucket [px] applied, per filter, as a comma list
-#: ``FILTER:R`` (``'F480M:5'``).  Buckets beyond R are not applied, so
-#: :func:`interp_wingcal_ratio` holds C at C(R) for every larger r_mask.  An
-#: empty value applies every bucket in every filter.
+#: ``FILTER:R`` (``'F480M:5'``).  The hold works on the measured BUCKETS:
+#: every bucket with ``rmask_px > R`` is dropped before
+#: :func:`interp_wingcal_ratio`, which then holds C at the largest remaining
+#: bucket for every larger r_mask.  That is C(R) when bucket R itself is
+#: measured and passes the standard-error gate; otherwise it is the largest
+#: bucket below R (no interpolation up to R).  The buckets are the integer
+#: radii ``_wing_selfcal`` measures (10678 F480M production m7 table: 3, 4,
+#: 5, ... px, bucket 5 from 1145 stars in 277 frames), so ``F480M:5`` holds
+#: at C(5).  An empty value applies every bucket in every filter.
 HOLD_ENV = 'SATSTAR_WINGCAL_HOLD_R'
 #: Default: no hold.  The 10678 F480M evidence for a 5 px hold (benchmark
-#: satstar track, 12-23): the calibrators are 1-3 mag fainter than the stars
-#: the table corrects, and beyond r ~ 5 px their masked fit sees mostly the
-#: fit box's neighbour and background light, which inflates C(r) for a faint
-#: calibrator far more than for a bright satstar (the masked-to-truth ratio
-#: changes by 0.1-0.4 with the background annulus alone).  It is one program's
-#: evidence, so the hold is set per recipe (``SATSTAR_WINGCAL_HOLD_R=F480M:5``)
-#: rather than for every field.
+#: satstar track, 12-23): beyond 5 px the pooled C(r) over-corrects real
+#: saturated stars and injected ones against DOLPHOT, CrowdPhot and the
+#: injected truth.  The evidence suggests why: the calibrators are 1-3 mag
+#: fainter than the stars the table corrects, and beyond r ~ 5 px their
+#: masked fit may see mostly the fit box's neighbour and background light,
+#: which would inflate C(r) for a faint calibrator more than for a bright
+#: satstar (the masked-to-truth ratio changes by 0.1-0.4 with the background
+#: annulus alone).  It is one program's evidence, so the hold is set per
+#: recipe (``SATSTAR_WINGCAL_HOLD_R=F480M:5``) rather than for every field.
 HOLD_DEFAULT = ''
 
 

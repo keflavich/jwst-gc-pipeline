@@ -4175,7 +4175,7 @@ def select_wingcal_calibrator_files(filtername, basepath, phase=None):
 
 
 def build_pooled_wingcal(filtername, basepath='/blue/adamginsburg/adamginsburg/jwst/brick/',
-                         write=True, phase=None, files=None):
+                         write=True, phase=None, files=None, report=None):
     """Pool per-frame wing-selfcal calibrator measurements into a per-band
     C(r) table (Phase B1).
 
@@ -4199,22 +4199,26 @@ def build_pooled_wingcal(filtername, basepath='/blue/adamginsburg/adamginsburg/j
     overrides the selection (the caller has already made it).
     """
     if files is None:
-        files, _report = select_wingcal_calibrator_files(
+        files, report = select_wingcal_calibrator_files(
             filtername, basepath, phase=phase)
         print(f"build_pooled_wingcal: {filtername}: "
-              f"{format_phase_report(_report, what='wingcal-calibrator')}",
+              f"{format_phase_report(report, what='wingcal-calibrator')}",
               flush=True)
     if not files:
         return None
     rows = []
     methods, psfmodels = set(), {}
+    n_empty, n_unread = 0, 0
     for f in files:
         try:
             tt = Table.read(f)
         except (OSError, ValueError) as err:
             print(f"WARNING: unreadable wingcal-calibrator file {f}: {err}")
+            n_unread += 1
             continue
         methods.add(str(tt.meta.get(WINGCAL_METHOD_KEY, 'unstamped')))
+        if not len(tt):
+            n_empty += 1
         if len(tt):
             _pm = str(tt.meta.get('PSFMODEL', 'unrecorded'))
             psfmodels[_pm] = psfmodels.get(_pm, 0) + 1
@@ -4250,6 +4254,16 @@ def build_pooled_wingcal(filtername, basepath='/blue/adamginsburg/adamginsburg/j
               f"({pooled.meta['WCPSFMOD']}); the C(r) mixes them", flush=True)
     pooled.meta['WCALPHS'] = _wingcal_phase_token(phase)
     pooled.meta['NWCALSRC'] = len(files)
+    # What the selection left out, so a partial refit that narrows the pool
+    # is visible in the table: files of another method, unstamped files left
+    # out beside stamped ones, unreadable files, and the pooled files that
+    # held no bucket (frames that measured no calibrator).
+    _split = (report or {}).get('method', {})
+    pooled.meta['WCNOTHER'] = len(_split.get('other', ()))
+    pooled.meta['WCNLEGCY'] = (0 if _split.get('legacy_used', True)
+                               else len(_split.get('legacy', ())))
+    pooled.meta['WCNUNRD'] = len(_split.get('unreadable', ())) + n_unread
+    pooled.meta['WCNEMPTY'] = n_empty
     if write:
         outfn = pooled_wingcal_path(basepath, filtername, phase)
         try:
@@ -4277,11 +4291,26 @@ def load_pooled_wingcal(filtername, basepath, phase=None):
     refit with changed satstar code rewrites the calibrator files, and their
     newer mtimes trigger the rebuild.  A table with no ``ratio_se`` column
     (written before #1041) is rebuilt too.
+
+    With no calibrator file on the tree at all (per-frame products cleaned
+    up), a table already on disk is used as written.  When calibrator files
+    exist but the selection leaves every one out (another method, or
+    unreadable), or every pooled file is empty, there is no table: an older
+    one on disk was built from files the current run does not accept.
     """
     files, report = select_wingcal_calibrator_files(filtername, basepath,
                                                     phase=phase)
     pooled_fn = pooled_wingcal_path(basepath, filtername, phase)
     if not files:
+        _split = report.get('method', {})
+        _n_other = len(_split.get('other', ()))
+        _n_unrd = len(_split.get('unreadable', ()))
+        if _n_other or _n_unrd:
+            print(f"load_pooled_wingcal: every {filtername} calibrator file "
+                  f"was left out ({_n_other} of another method, {_n_unrd} "
+                  f"unreadable); no pooled table, and the older table "
+                  f"{pooled_fn} is not reused", flush=True)
+            return None
         # No calibrator file to rebuild from (a tree whose per-frame products
         # were cleaned up): a table already on disk is all there is.
         if os.path.exists(pooled_fn):
@@ -4312,7 +4341,7 @@ def load_pooled_wingcal(filtername, basepath, phase=None):
     print(f"build_pooled_wingcal: {filtername}: "
           f"{format_phase_report(report, what='wingcal-calibrator')}", flush=True)
     return build_pooled_wingcal(filtername, basepath=basepath, write=True,
-                                phase=phase, files=files)
+                                phase=phase, files=files, report=report)
 
 
 #: Header keys that record which pooled C(r) table a catalog's satstar fluxes

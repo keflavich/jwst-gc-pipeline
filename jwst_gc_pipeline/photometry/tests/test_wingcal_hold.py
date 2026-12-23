@@ -92,7 +92,8 @@ def test_hold_radius_reaches_the_merged_catalog_keys():
     assert 'WCHOLDR' in MC.WINGCAL_PROVENANCE_KEYS
 
 
-@pytest.mark.parametrize('filt, c8', [('F480M', 1.11), ('F212N', 1.21)])
+@pytest.mark.parametrize('filt, c8', [('F480M', 1.11), ('F212N', 1.21),
+                                     (None, 1.21)])
 def test_per_frame_application_holds(monkeypatch, filt, c8):
     """A frame with >= 8 calibrators applies its own C(r), with the same hold;
     the buckets beyond it are still published for the pool."""

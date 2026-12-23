@@ -6664,14 +6664,36 @@ def wingcal_calibrator_table(measurements, header):
     (``satstar_psf_provenance_meta``) and the measurement method
     (``WCMETHOD``, ``wingcal.wingcal_method_signature``), which
     ``merge_catalogs.select_wingcal_calibrator_files`` reads to keep files
-    measured another way, or by an earlier run, out of the pool."""
+    measured another way, or by an earlier run, out of the pool.
+
+    ``WCFILT`` records the bandpass the header names.  A header that names
+    none (``get_filtername`` raises ``ValueError``) gets ``WCFILT`` and
+    ``PSFMODEL`` set to ``'UNKNOWN'``: the file is still written and
+    stamped, because this is provenance, and provenance must not stop the
+    satstar step.  Such a file is never held (``wingcal_hold_radius`` matches
+    no filter for it)."""
     if measurements is None or len(measurements) == 0:
         tab = empty_calibrator_table()
     else:
         tab = measurements
     tab.meta.update(header)
-    tab.meta.update(satstar_psf_provenance_meta(
-        get_filtername(header), detector=_psf_provenance_detector(header)))
+    try:
+        filtername = get_filtername(header)
+    except ValueError as err:
+        print(f"wingcal_calibrator_table: {err}; recording the filter and "
+              f"PSF model as UNKNOWN", flush=True)
+        filtername = None
+    if filtername is None:
+        tab.meta['WCFILT'] = 'UNKNOWN'
+        tab.meta['PSFMODEL'] = 'UNKNOWN'
+    else:
+        tab.meta['WCFILT'] = filtername
+        try:
+            _det = _psf_provenance_detector(header)
+        except KeyError:
+            # no DETECTOR key: record every detector applied for the filter
+            _det = None
+        tab.meta.update(satstar_psf_provenance_meta(filtername, detector=_det))
     tab.meta[WINGCAL_METHOD_KEY] = wingcal_method_signature()
     return tab
 
