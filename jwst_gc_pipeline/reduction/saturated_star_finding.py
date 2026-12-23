@@ -27,7 +27,8 @@ from jwst_gc_pipeline.photometry.wingcal import (
     relative_scatter_floor as wingcal_rel_floor, wingcal_max_se,
     WING_MULT_TABLE, wing_multiplier_ratio,
     METHOD_KEY as WINGCAL_METHOD_KEY, empty_calibrator_table,
-    wingcal_method_signature)
+    wingcal_method_signature, hold_bucket_mask as wingcal_hold_bucket_mask,
+    wingcal_hold_radius)
 from jwst_gc_pipeline.photometry.psf_fitting import annulus_scatter_sigma
 from jwst_gc_pipeline.photometry.psf_grid_io import load_stpsf_grid
 from jwst_gc_pipeline.photometry.epsf_hybrid import (
@@ -6634,7 +6635,8 @@ def get_saturated_stars(fitsdata, path_prefix='/orange/adamginsburg/jwst/w51/psf
         base_tab = apply_wing_selfcal(
             base_tab, data - full_model_image, err_working, saturated,
             big_grid, fwhm_pix=float(_fwhm_wc),
-            severity_floor=float(_sev_floor or 0.0))
+            severity_floor=float(_sev_floor or 0.0),
+            filtername=get_filtername(header))
         # Opt-in uncapped catalog flux (#1186): catalog only, model unchanged.
         base_tab = apply_uncapped_flux(base_tab, get_filtername(header))
         # Opt-in F150W wing multiplier (#1036): catalog only, model unchanged.
@@ -6809,7 +6811,7 @@ def _wing_selfcal(data, err, sat_mask, psf_grid, radii, *, fwhm_pix=2.0,
 
 
 def apply_wing_selfcal(base_tab, data_sub, err, sat_mask, psf_grid, *,
-                       fwhm_pix=2.0, severity_floor=0.0):
+                       fwhm_pix=2.0, severity_floor=0.0, filtername=None):
     """Correct satstar CATALOG fluxes for the wing-fit bias measured on this
     frame (see _wing_selfcal).  The rendered/subtracted MODEL keeps the raw
     fitted amplitude on purpose: the fit matched the observed wings, so
@@ -6823,7 +6825,10 @@ def apply_wing_selfcal(base_tab, data_sub, err, sat_mask, psf_grid, *,
     (default 0.05) are applied, and the interpolation is anchored at
     C(0) = 1 (see :mod:`jwst_gc_pipeline.photometry.wingcal`, #1041).  When
     no bucket passes, the per-frame correction is skipped and the rows keep
-    ``wingcal_ratio == 1``, which leaves them to the pooled fallback."""
+    ``wingcal_ratio == 1``, which leaves them to the pooled fallback.
+    Buckets beyond ``filtername``'s hold radius
+    (``SATSTAR_WINGCAL_HOLD_R``, :func:`~jwst_gc_pipeline.photometry.wingcal.wingcal_hold_radius`)
+    are measured and persisted but not applied, as in the pooled fallback."""
     if os.environ.get('SATSTAR_WINGCAL', '1') in ('0', 'false', 'False'):
         return base_tab
     if base_tab is None or 'wingcal_rmask' not in base_tab.colnames:
@@ -6873,6 +6878,12 @@ def apply_wing_selfcal(base_tab, data_sub, err, sat_mask, psf_grid, *,
                       f"r={r}px ratio={v:.3f} se={s:.3f}"
                       for r, v, s in zip(rs[sel], vs[sel], se[sel])),
                   flush=True)
+    held = use & ~wingcal_hold_bucket_mask(rs, filtername)
+    if held.any():
+        print(f"wing-selfcal: C held at r={wingcal_hold_radius(filtername):g} px "
+              f"(SATSTAR_WINGCAL_HOLD_R); bucket(s) "
+              f"r={rs[held].astype(int).tolist()} not applied", flush=True)
+        use = use & ~held
     if not use.any():
         print("wing-selfcal: no bucket passes the SE gate; per-frame "
               "application skipped", flush=True)

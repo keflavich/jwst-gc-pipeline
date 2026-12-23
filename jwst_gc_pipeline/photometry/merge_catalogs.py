@@ -81,7 +81,8 @@ from jwst_gc_pipeline.photometry.wingcal import (
     pool_bucket as wingcal_pool_bucket,
     relative_scatter_floor as wingcal_rel_floor, wingcal_max_se,
     METHOD_KEY as WINGCAL_METHOD_KEY, split_calibrators_by_method,
-    wingcal_method_signature)
+    wingcal_method_signature, HOLD_ENV as WINGCAL_HOLD_ENV,
+    hold_bucket_mask as wingcal_hold_bucket_mask, wingcal_hold_radius)
 from jwst_gc_pipeline.photometry.residual_background import (
     RESBKG_COLUMNS, combine_frames as combine_resbkg_frames)
 from jwst_gc_pipeline.scratch_basepath import apply_basepath_override
@@ -4330,7 +4331,8 @@ def load_pooled_wingcal(filtername, basepath, phase=None):
 #: ``WCMAXSE``: the ``ratio_se`` gate in force.  ``replace_saturated`` adds
 #: ``WCROWSRC`` (:func:`_copy_wingcal_provenance`), and writes ``WCSHA =
 #: 'unrecorded'`` for a satstar table that predates these keys.
-WINGCAL_PROVENANCE_KEYS = ('WCSHA', 'WCTABLE', 'WCNAPP', 'WCSEL', 'WCMAXSE')
+WINGCAL_PROVENANCE_KEYS = ('WCSHA', 'WCTABLE', 'WCNAPP', 'WCSEL', 'WCMAXSE',
+                           'WCHOLDR')
 
 #: Frozen copies of applied pooled C(r) tables live here, under
 #: ``{basepath}/catalogs``.  A subdirectory, so no ``catalogs/*`` glob sees them.
@@ -4403,7 +4405,7 @@ def freeze_pooled_wingcal(pooled, filtername, basepath, phase=None,
 
 
 def _set_wingcal_provenance(satstar_cat, sha='none', table='', n_applied=0,
-                            selection='', max_se=None):
+                            selection='', max_se=None, hold_r=None):
     """Stamp :data:`WINGCAL_PROVENANCE_KEYS` on ``satstar_cat.meta``."""
     satstar_cat.meta['WCSHA'] = sha
     satstar_cat.meta['WCTABLE'] = table
@@ -4411,6 +4413,8 @@ def _set_wingcal_provenance(satstar_cat, sha='none', table='', n_applied=0,
     satstar_cat.meta['WCSEL'] = selection
     satstar_cat.meta['WCMAXSE'] = float(wingcal_max_se() if max_se is None
                                         else max_se)
+    # the largest bucket radius applied (0: every bucket), wingcal.HOLD_ENV
+    satstar_cat.meta['WCHOLDR'] = float(hold_r or 0.0)
 
 
 def apply_pooled_wingcal(satstar_cat, filtername,
@@ -4436,16 +4440,18 @@ def apply_pooled_wingcal(satstar_cat, filtername,
     per-band table has been rebuilt by a later run."""
     if satstar_cat is None:
         return satstar_cat
+    hold_r = wingcal_hold_radius(filtername)
     if ('wingcal_ratio' not in satstar_cat.colnames
             or 'wingcal_rmask' not in satstar_cat.colnames):
-        _set_wingcal_provenance(satstar_cat)
+        _set_wingcal_provenance(satstar_cat, hold_r=hold_r)
         return satstar_cat
     pooled = load_pooled_wingcal(filtername, basepath, phase=phase)
     satstar_cat['wingcal_pooled'] = np.zeros(len(satstar_cat), dtype=bool)
     _set_wingcal_provenance(
         satstar_cat,
         selection=('' if pooled is None
-                   else str(pooled.meta.get('WCALSEL', ''))))
+                   else str(pooled.meta.get('WCALSEL', ''))),
+        hold_r=hold_r)
     if pooled is None or len(pooled) == 0:
         return satstar_cat
     ratio_now = np.asarray(satstar_cat['wingcal_ratio'], float)
@@ -4471,6 +4477,12 @@ def apply_pooled_wingcal(satstar_cat, filtername,
     else:
         print(f"apply_pooled_wingcal: {filtername}: table has no ratio_se; "
               f"applying it without the SE gate")
+    held = ~wingcal_hold_bucket_mask(rs, filtername)
+    if held.any():
+        print(f"apply_pooled_wingcal: {filtername}: C held at "
+              f"r={wingcal_hold_radius(filtername):g} px ({WINGCAL_HOLD_ENV}); "
+              f"bucket(s) r={rs[held].astype(int).tolist()} not applied")
+        rs, vs = rs[~held], vs[~held]
     if rs.size == 0:
         return satstar_cat
     ratio = interp_wingcal_ratio(rmask[need], rs, vs)
@@ -4487,7 +4499,8 @@ def apply_pooled_wingcal(satstar_cat, filtername,
                                         field=field)
     _set_wingcal_provenance(satstar_cat, sha=sha, table=frozen,
                             n_applied=int(need.sum()),
-                            selection=str(pooled.meta.get('WCALSEL', '')))
+                            selection=str(pooled.meta.get('WCALSEL', '')),
+                            hold_r=hold_r)
     print(f"apply_pooled_wingcal: {int(need.sum())} satstar row(s) in "
           f"{filtername} calibrated from the pooled C(r) "
           f"(median ratio {np.median(ratio):.3f}; table sha256 {sha[:12]})")

@@ -83,6 +83,60 @@ def split_calibrators_by_method(methods, want=None):
                       legacy_used=legacy_used)
 
 
+#: Env: the largest r_mask bucket [px] applied, per filter, as a comma list
+#: ``FILTER:R`` (``'F480M:5'``).  Buckets beyond R are not applied, so
+#: :func:`interp_wingcal_ratio` holds C at C(R) for every larger r_mask.  An
+#: empty value applies every bucket in every filter.
+HOLD_ENV = 'SATSTAR_WINGCAL_HOLD_R'
+#: Why F480M is held at 5 px (benchmark satstar track, 12-23): the calibrators
+#: are 1-3 mag fainter than the stars the table corrects, and beyond r ~ 5 px
+#: their masked fit sees mostly the 4r+21 px box's neighbour and background
+#: light, which inflates C(r) for a faint calibrator far more than for a
+#: bright satstar (the masked-to-truth ratio changes by 0.1-0.4 with the
+#: background annulus alone).  On real F480M satstars of 41 production tiles,
+#: matched to CrowdPhot, the production table read +0.05 to +0.10 mag too
+#: faint at r_mask 6-9 px while C held at C(5) put them within 0.06 mag of the
+#: unmasked satstar level; F212N at r_mask 5.6-8 px was already within 0.03
+#: mag, so it is not held.
+HOLD_DEFAULT = 'F480M:5'
+
+
+def wingcal_hold_radius(filtername, environ=None):
+    """The largest bucket radius [px] applied for ``filtername``, or None
+    (every bucket).  Read from :data:`HOLD_ENV` (default
+    :data:`HOLD_DEFAULT`).  Raises ValueError on a malformed entry."""
+    env = os.environ if environ is None else environ
+    spec = env.get(HOLD_ENV, HOLD_DEFAULT)
+    want = str(filtername or '').strip().upper()
+    for item in str(spec).split(','):
+        item = item.strip()
+        if not item:
+            continue
+        filt, sep, rad = item.partition(':')
+        if not sep:
+            raise ValueError(f"{HOLD_ENV}: entry {item!r} is not FILTER:R")
+        try:
+            radius = float(rad)
+        except ValueError as err:
+            raise ValueError(f"{HOLD_ENV}: entry {item!r} has no numeric "
+                             f"radius") from err
+        if not np.isfinite(radius) or radius <= 0:
+            raise ValueError(f"{HOLD_ENV}: entry {item!r} needs a radius > 0")
+        if filt.strip().upper() == want:
+            return radius
+    return None
+
+
+def hold_bucket_mask(rs, filtername, environ=None):
+    """True for the buckets of radius ``rs`` that are applied for
+    ``filtername`` (all of them unless :func:`wingcal_hold_radius` is set)."""
+    rs = np.asarray(rs, dtype=float)
+    r_hold = wingcal_hold_radius(filtername, environ)
+    if r_hold is None:
+        return np.ones(rs.shape, dtype=bool)
+    return rs <= r_hold
+
+
 def wingcal_max_se():
     """Largest bucket standard error that is applied.
 
