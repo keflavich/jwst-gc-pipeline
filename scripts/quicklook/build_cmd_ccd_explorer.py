@@ -42,13 +42,15 @@ from jwst_gc_pipeline.quicklook import cmdccdview                  # noqa: E402
 DEFAULT_CACHE = '/orange/adamginsburg/jwst/quicklook/cmd_ccd_cache'
 
 #: Pinned plot limits (x0, x1, y0, y1), so successive builds draw the same box.
-#: ``cmd480`` from the 0.2/99.8 percentiles of the 2026-12-23 jwst1pass v1
-#: sample (x 0.19..5.03, y 9.78..18.90), rounded out.  None = take the
-#: 0.2/99.8 percentiles of this build, rounded out to EXTENT_ROUND.
+#: From the 0.2/99.8 percentiles of the first full build (2026-12-23,
+#: jwst1pass v1 x rst1pass mosaic_v2), rounded out:
+#:   cmd480 x -0.00..5.23, y 9.41..19.27;  ccd x -0.01..2.01, y -0.01..3.52;
+#:   cmd212 x -0.06..2.03, y 10.21..19.88.
+#: None = take the 0.2/99.8 percentiles of this build, rounded out.
 DEFAULT_EXTENTS = {
     'cmd480': (0.0, 5.5, 9.5, 19.5),
-    'ccd': None,
-    'cmd212': None,
+    'ccd': (-0.5, 2.5, -0.5, 4.0),
+    'cmd212': (-0.5, 2.5, 10.0, 20.0),
 }
 EXTENT_ROUND = 0.5
 
