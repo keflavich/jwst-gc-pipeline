@@ -2620,6 +2620,8 @@ def main(argv=None):
     else:
         try:
             public_paths = release_visibility.list_public_rule_paths()
+            if not public_paths:     # never a real state; see list_public_rule_paths
+                raise release_visibility.ACLListingError("no public read rule listed")
         except release_visibility.ACLListingError as err:
             raise SystemExit(
                 "REFUSING to build the site: the collection's Globus read rules "

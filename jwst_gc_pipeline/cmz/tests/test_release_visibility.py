@@ -102,6 +102,11 @@ def test_list_reads_the_cli_json(rv, tmp_path):
 @pytest.mark.parametrize("body", [
     "echo 'token expired' >&2; exit 1\n",
     "echo 'not json'\n",
+    # a valid listing with no public rule: what a lapsed login returns, and
+    # accepted it would empty the site (pr-reviewer, #1489)
+    "echo '{\"DATA\": []}'\n",
+    "echo '{\"DATA\": [{\"principal_type\": \"identity\", "
+    "\"permissions\": \"r\", \"path\": \"/releases/\"}]}'\n",
 ])
 def test_list_failure_raises(rv, tmp_path, body):
     with pytest.raises(rv.ACLListingError):
@@ -139,6 +144,12 @@ def _rules(monkeypatch, mw, versions):
     paths = {f"/releases/{v}/testfield/" for v in versions}
     monkeypatch.setattr(mw.release_visibility, "list_public_rule_paths",
                         lambda: paths)
+
+
+def _other_field_public_only(monkeypatch, mw):
+    """Some rule exists (an empty set is refused), none for testfield."""
+    monkeypatch.setattr(mw.release_visibility, "list_public_rule_paths",
+                        lambda: {"/releases/v1.9-2026.10/otherfield/"})
 
 
 def test_staged_version_gets_no_page(mw, site, monkeypatch):
@@ -266,7 +277,7 @@ def test_field_with_no_public_version_loses_its_landing_page(mw, site, monkeypat
     root, out = site
     for name in ("testfield.html", "testfield.v1.9-2026.10.html"):
         (out / name).write_text("old")
-    _rules(monkeypatch, mw, [])
+    _other_field_public_only(monkeypatch, mw)
     mw.main(['--fields', 'testfield', '--release-root', str(root), '--out', str(out)])
     assert not (out / "testfield.html").exists()
     assert not (out / "testfield.v1.9-2026.10.html").exists()
@@ -281,6 +292,32 @@ def test_field_with_nothing_staged_keeps_its_page(mw, tmp_path, monkeypatch):
     root.mkdir()
     out.mkdir()
     (out / "testfield.html").write_text("hand-made")
-    _rules(monkeypatch, mw, [])
+    _other_field_public_only(monkeypatch, mw)
     mw.main(['--fields', 'testfield', '--release-root', str(root), '--out', str(out)])
     assert (out / "testfield.html").read_text() == "hand-made"
+
+
+def test_field_dir_linked_out_of_the_collection_keeps_its_logical_path(rv, tmp_path):
+    # Logical paths are tried before resolved ones: a rule names the path a
+    # reader asks for, so a field directory that is a link elsewhere is still
+    # judged by its place under the collection.
+    coll = tmp_path / "orange"
+    elsewhere = tmp_path / "elsewhere" / "arches"
+    elsewhere.mkdir(parents=True)
+    (coll / "releases/v1.10-2026.12").mkdir(parents=True)
+    d = coll / "releases/v1.10-2026.12/arches"
+    d.symlink_to(elsewhere)
+    assert rv.collection_path(d, collection_root=coll) == "/releases/v1.10-2026.12/arches/"
+    assert rv.is_public(d, {"/releases/v1.10-2026.12/arches/"}, collection_root=coll)
+
+
+def test_empty_rule_set_stops_the_build_before_writing(mw, site, monkeypatch):
+    # Whatever produced it, an empty public set must not reach the page loop:
+    # it would remove every landing page and the deploy would publish that.
+    root, out = site
+    (out / "testfield.html").write_text("yesterday")
+    monkeypatch.setattr(mw.release_visibility, "list_public_rule_paths", lambda: set())
+    with pytest.raises(SystemExit) as exc:
+        mw.main(['--fields', 'testfield', '--release-root', str(root), '--out', str(out)])
+    assert "REFUSING" in str(exc.value)
+    assert (out / "testfield.html").read_text() == "yesterday"
