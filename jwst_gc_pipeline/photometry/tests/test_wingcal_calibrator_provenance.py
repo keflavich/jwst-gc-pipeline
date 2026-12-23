@@ -289,3 +289,24 @@ def test_zero_row_measurements_without_columns_give_the_bucket_columns():
                        'FILTER': 'F480M', 'PUPIL': 'CLEAR'})
     t = SSF.wingcal_calibrator_table(Table(), hdr)
     assert tuple(t.colnames) == CALIBRATOR_COLUMNS and len(t) == 0
+
+
+
+def test_only_empty_files_do_not_reuse_a_table_on_disk(tree):
+    """Every frame now writes its file, empty when it measured no calibrator.
+    When every current file is empty, an older table on disk (built from
+    files those empty ones replaced) is not served: the pool is rebuilt and
+    comes back empty.  Before, a tree with no calibrator file at all used
+    such a table as written; that fallback stays for trees with no file."""
+    base, pdir = tree
+    cur = wingcal_method_signature()
+    old = Table({'rmask_px': [3, 5], 'ratio': [1.05, 1.11],
+                 'ratio_se': [0.01, 0.01], 'n_stars_total': [9, 9],
+                 'n_frames': [3, 3]})
+    old.write(MC.pooled_wingcal_path(str(base), 'f480m', 'm7'),
+              format='ascii.ecsv')
+    assert MC.load_pooled_wingcal('f480m', str(base),
+                                  phase='m7')['ratio'].tolist() == [1.05, 1.11]
+    _calib(pdir, EXP1, 'm7', None, method=cur, empty=True)
+    _calib(pdir, EXP2, 'm7', None, method=cur, empty=True)
+    assert MC.load_pooled_wingcal('f480m', str(base), phase='m7') is None
