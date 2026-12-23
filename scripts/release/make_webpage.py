@@ -24,6 +24,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import urllib.parse
 from pathlib import Path
 
@@ -33,7 +34,8 @@ import hips_index
 import release_freshness
 import make_preview_rgb
 import preview_plan
-from stage_release import FIELDS, field_release_dir
+import release_visibility
+from stage_release import FIELDS, field_release_dir, release_version_key
 import astrometry_provenance
 from jwst_gc_pipeline.aladin_controls import aladin_controls_js
 from jwst_gc_pipeline.aladin_loader import aladin_fallback_chain_html
@@ -2587,7 +2589,39 @@ def main(argv=None):
                              "without one the HiPS sections are omitted")
     parser.add_argument("--cmz-moc",
                         help="site-relative URL of the coverage MOC .fits (optional)")
+    parser.add_argument("--include-unpublished", action="store_true",
+                        help="also build pages for versions with no public Globus "
+                             "read rule (staged, not released). For a private "
+                             "preview into a scratch --out; never deploy it "
+                             "(issue #1487)")
     args = parser.parse_args(argv)
+
+    # Which staged versions are RELEASED is decided by the collection's read
+    # rules, not by MANIFEST.json being on disk (issue #1487).  Read them before
+    # anything is written: if they cannot be read, stop with the previous site
+    # untouched.  Guessing either way is worse.  "All public" puts a private
+    # version on the landing page now that versions sort numerically, and
+    # "none public" empties the site, which `deploy_site.sh --delete` then
+    # mirrors onto the server.  `refresh_offsets.sh` skips the deploy on a
+    # non-zero exit.
+    if args.include_unpublished:
+        public_paths = None
+        print("note: --include-unpublished -- building pages for staged versions "
+              "too; do not deploy this build", file=sys.stderr)
+    elif release_visibility.collection_path(args.release_root) is None:
+        # A scratch release root (tests, previews) is not on the collection, so
+        # no rule can apply to it and none is read.
+        public_paths = None
+    else:
+        try:
+            public_paths = release_visibility.list_public_rule_paths()
+        except release_visibility.ACLListingError as err:
+            raise SystemExit(
+                "REFUSING to build the site: the collection's Globus read rules "
+                f"could not be listed, so which staged versions are public is "
+                f"unknown.\n  {err}\nNothing was written. Re-run once the "
+                "Globus CLI works, or pass --include-unpublished for a private "
+                "preview build (never deploy that one).")
 
     out_dir = Path(args.out)
     hips_inventory = hips_index.load_inventory(
@@ -2595,20 +2629,48 @@ def main(argv=None):
     assets = out_dir / "assets"
     assets.mkdir(parents=True, exist_ok=True)
 
+    hidden_versions = {}     # field -> staged versions with no public read rule
+
     def discover_versions(field):
-        """All release versions of a field present on disk, latest first.
-        (Version strings like v1.0-2026.06 / v1.1-2026.07 sort correctly as text.)"""
+        """Released versions of a field, latest first.
+
+        The sort is numeric (`release_version_key`).  As text, ``v1.10-2026.12``
+        sorts below ``v1.9-2026.10``, so the landing page stayed on the older
+        version (#1487).  A version whose directory has no anonymous or
+        all-authenticated read rule is staged, not released, and gets no page
+        (`release_visibility`).
+        """
         root = Path(args.release_root)
         found = [p.name for p in root.iterdir() if p.is_dir()
                  and (field_release_dir(field, p.name, args.release_root) / "MANIFEST.json").is_file()]
-        return sorted(found, reverse=True)
+        found.sort(key=release_version_key, reverse=True)
+        if public_paths is None:
+            return found
+        hidden = [v for v in found if not release_visibility.is_public(
+            field_release_dir(field, v, args.release_root), public_paths)]
+        if hidden and field not in hidden_versions:
+            hidden_versions[field] = hidden
+            print(f"  {field}: no page for {', '.join(hidden)} -- staged, but no "
+                  f"public Globus read rule (stage_release.py --set-acl --public "
+                  f"grants one)")
+        return [v for v in found if v not in hidden]
 
     fields_info = []
     overview_entries = []          # (field, latest release dir, index-relative href)
     for field in args.fields:
         versions = discover_versions(field)
+        # A page this build no longer writes would otherwise stay in --out, and
+        # `deploy_site.sh` would keep serving it: the out dir is never cleared.
+        # Only a version page (`<field>.<version>.html`) for a version that is
+        # on disk but not public is removed.  Anything else is left alone.
+        for v in hidden_versions.get(field, ()):
+            stale_page = out_dir / f"{field}.{v}.html"
+            if stale_page.is_file():
+                stale_page.unlink()
+                print(f"  {field}: removed {stale_page.name} -- {v} is not public")
         if not versions:
-            print(f"skip {field}: no MANIFEST.json in any version")
+            print(f"skip {field}: no released version (MANIFEST.json and a public "
+                  f"read rule)")
             continue
         latest = versions[0]
         latest_dir = field_release_dir(field, latest, args.release_root)
