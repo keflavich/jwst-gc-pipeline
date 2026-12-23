@@ -270,3 +270,22 @@ def test_frame_with_calibrators_writes_them_stamped(tmp_path, monkeypatch):
     back = Table.read(_calfile(fn))
     assert back['ratio_median'].tolist() == [1.02, 1.08]
     assert back.meta[METHOD_KEY] == wingcal_method_signature()
+
+
+def test_empty_files_do_not_count_toward_the_psf_model_mix(tree, capsys):
+    """A frame with no calibrator contributes no bucket, so its PSF model
+    does not mix into the C(r)."""
+    base, pdir = tree
+    cur = wingcal_method_signature()
+    _calib(pdir, EXP1, 'm7', 1.10, method=cur, psfmodel='STPSF+EPSFCORE')
+    _calib(pdir, EXP2, 'm7', None, method=cur, psfmodel='STPSF', empty=True)
+    pooled = MC.build_pooled_wingcal('f480m', basepath=str(base), phase='m7')
+    assert pooled.meta['WCPSFMOD'] == 'STPSF+EPSFCORE:1'
+    assert 'different PSF models' not in capsys.readouterr().out
+
+
+def test_zero_row_measurements_without_columns_give_the_bucket_columns():
+    hdr = fits.Header({'INSTRUME': 'NIRCAM', 'DETECTOR': 'NRCALONG',
+                       'FILTER': 'F480M', 'PUPIL': 'CLEAR'})
+    t = SSF.wingcal_calibrator_table(Table(), hdr)
+    assert tuple(t.colnames) == CALIBRATOR_COLUMNS and len(t) == 0
