@@ -102,6 +102,11 @@ def test_list_reads_the_cli_json(rv, tmp_path):
 @pytest.mark.parametrize("body", [
     "echo 'token expired' >&2; exit 1\n",
     "echo 'not json'\n",
+    # a valid listing with no public rule: what a lapsed login returns, and
+    # accepted it would empty the site (pr-reviewer, #1489)
+    "echo '{\"DATA\": []}'\n",
+    "echo '{\"DATA\": [{\"principal_type\": \"identity\", "
+    "\"permissions\": \"r\", \"path\": \"/releases/\"}]}'\n",
 ])
 def test_list_failure_raises(rv, tmp_path, body):
     with pytest.raises(rv.ACLListingError):
@@ -139,6 +144,12 @@ def _rules(monkeypatch, mw, versions):
     paths = {f"/releases/{v}/testfield/" for v in versions}
     monkeypatch.setattr(mw.release_visibility, "list_public_rule_paths",
                         lambda: paths)
+
+
+def _other_field_public_only(monkeypatch, mw):
+    """Some rule exists (an empty set is refused), none for testfield."""
+    monkeypatch.setattr(mw.release_visibility, "list_public_rule_paths",
+                        lambda: {"/releases/v1.9-2026.10/otherfield/"})
 
 
 def test_staged_version_gets_no_page(mw, site, monkeypatch):
@@ -192,3 +203,121 @@ def test_include_unpublished_builds_every_staged_version(mw, site, monkeypatch):
     mw.main(['--fields', 'testfield', '--release-root', str(root), '--out', str(out),
              '--include-unpublished'])
     assert ">v1.10-2026.12 (latest)<" in (out / "testfield.html").read_text()
+
+
+# ---- review follow-ups on #1488 ---------------------------------------------------
+def test_rows_without_a_path_or_not_dicts_grant_nothing(rv):
+    listing = {"DATA": [
+        "junk", None,
+        {"principal_type": "anonymous", "permissions": "r", "path": ""},
+        {"principal_type": "anonymous", "permissions": "r"},
+        {"principal_type": "anonymous", "permissions": "r",
+         "path": "/releases/v1.9-2026.10/x/"},
+    ]}
+    assert rv.parse_public_rule_paths(listing) == {"/releases/v1.9-2026.10/x/"}
+
+
+def test_field_name_that_prefixes_another_is_not_public(rv, tmp_path):
+    # collection_path ends in "/", so "sickle" does not match a rule on "sickle2/"
+    assert rv.collection_path(tmp_path / "releases/v1.1-2026.07/sickle",
+                              collection_root=tmp_path).endswith("/sickle/")
+    assert rv.is_public(tmp_path / "releases/v1.1-2026.07/sickle",
+                        {"/releases/v1.1-2026.07/sickle2/"},
+                        collection_root=tmp_path) is False
+
+
+def test_nonzero_exit_with_json_on_stdout_raises(rv, tmp_path):
+    body = (f"cat <<'EOF'\n{json.dumps(_LISTING)}\nEOF\nexit 3\n")
+    with pytest.raises(rv.ACLListingError):
+        rv.list_public_rule_paths("cid", cli=_fake_cli(tmp_path, body))
+
+
+def test_cli_timeout_raises(rv, tmp_path):
+    with pytest.raises(rv.ACLListingError):
+        rv.list_public_rule_paths("cid", cli=_fake_cli(tmp_path, "sleep 5\n"),
+                                  timeout=0.3)
+
+
+def test_root_spelled_through_a_link_is_still_on_the_collection(rv, tmp_path):
+    coll = tmp_path / "orange"
+    (coll / "releases/v1.10-2026.12/gc-treasury").mkdir(parents=True)
+    alias = tmp_path / "blue-alias"
+    alias.symlink_to(coll / "releases")
+    via_link = alias / "v1.10-2026.12" / "gc-treasury"
+    assert rv.collection_path(via_link, collection_root=coll) == \
+        "/releases/v1.10-2026.12/gc-treasury/"
+    assert rv.is_public(via_link, {"/releases/v1.9-2026.10/gc-treasury/"},
+                        collection_root=coll) is False
+
+
+def test_linked_release_root_is_filtered_by_the_build(mw, tmp_path, monkeypatch):
+    coll = tmp_path / "orange"
+    monkeypatch.setattr(mw.release_visibility, "GLOBUS_COLLECTION_ROOT", coll)
+    for v in ("v1.8-2026.09", "v1.9-2026.10", "v1.10-2026.12"):
+        _fake_release(str(coll / "releases"), "testfield", v)
+    alias = tmp_path / "blue-alias"
+    alias.symlink_to(coll / "releases")
+    out = tmp_path / "site"
+    out.mkdir()
+    _rules(monkeypatch, mw, ["v1.8-2026.09", "v1.9-2026.10"])
+    mw.main(['--fields', 'testfield', '--release-root', str(alias), '--out', str(out)])
+    assert ">v1.9-2026.10 (latest)<" in (out / "testfield.html").read_text()
+    assert not (out / "testfield.v1.10-2026.12.html").exists()
+
+
+def test_off_collection_root_says_so(mw, tmp_path, capsys):
+    root, out = tmp_path / "releases", tmp_path / "site"
+    _fake_release(str(root), "testfield", "v1.9-2026.10")
+    out.mkdir()
+    mw.main(['--fields', 'testfield', '--release-root', str(root), '--out', str(out)])
+    assert "staged versions are not filtered" in capsys.readouterr().err
+
+
+def test_field_with_no_public_version_loses_its_landing_page(mw, site, monkeypatch, capsys):
+    root, out = site
+    for name in ("testfield.html", "testfield.v1.9-2026.10.html"):
+        (out / name).write_text("old")
+    _other_field_public_only(monkeypatch, mw)
+    mw.main(['--fields', 'testfield', '--release-root', str(root), '--out', str(out)])
+    assert not (out / "testfield.html").exists()
+    assert not (out / "testfield.v1.9-2026.10.html").exists()
+    text = capsys.readouterr().out
+    assert text.count("no page for") == 1           # once per field
+    assert "skip testfield" in text
+
+
+def test_field_with_nothing_staged_keeps_its_page(mw, tmp_path, monkeypatch):
+    monkeypatch.setattr(mw.release_visibility, "GLOBUS_COLLECTION_ROOT", tmp_path)
+    root, out = tmp_path / "releases", tmp_path / "site"
+    root.mkdir()
+    out.mkdir()
+    (out / "testfield.html").write_text("hand-made")
+    _other_field_public_only(monkeypatch, mw)
+    mw.main(['--fields', 'testfield', '--release-root', str(root), '--out', str(out)])
+    assert (out / "testfield.html").read_text() == "hand-made"
+
+
+def test_field_dir_linked_out_of_the_collection_keeps_its_logical_path(rv, tmp_path):
+    # Logical paths are tried before resolved ones: a rule names the path a
+    # reader asks for, so a field directory that is a link elsewhere is still
+    # judged by its place under the collection.
+    coll = tmp_path / "orange"
+    elsewhere = tmp_path / "elsewhere" / "arches"
+    elsewhere.mkdir(parents=True)
+    (coll / "releases/v1.10-2026.12").mkdir(parents=True)
+    d = coll / "releases/v1.10-2026.12/arches"
+    d.symlink_to(elsewhere)
+    assert rv.collection_path(d, collection_root=coll) == "/releases/v1.10-2026.12/arches/"
+    assert rv.is_public(d, {"/releases/v1.10-2026.12/arches/"}, collection_root=coll)
+
+
+def test_empty_rule_set_stops_the_build_before_writing(mw, site, monkeypatch):
+    # Whatever produced it, an empty public set must not reach the page loop:
+    # it would remove every landing page and the deploy would publish that.
+    root, out = site
+    (out / "testfield.html").write_text("yesterday")
+    monkeypatch.setattr(mw.release_visibility, "list_public_rule_paths", lambda: set())
+    with pytest.raises(SystemExit) as exc:
+        mw.main(['--fields', 'testfield', '--release-root', str(root), '--out', str(out)])
+    assert "REFUSING" in str(exc.value)
+    assert (out / "testfield.html").read_text() == "yesterday"

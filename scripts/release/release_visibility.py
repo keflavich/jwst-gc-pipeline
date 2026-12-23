@@ -71,7 +71,17 @@ def list_public_rule_paths(collection_id=GLOBUS_COLLECTION_ID, cli=GLOBUS_CLI,
         listing = json.loads(proc.stdout)
     except json.JSONDecodeError as err:
         raise ACLListingError(f"{' '.join(cmd)}: output is not JSON ({err})") from err
-    return parse_public_rule_paths(listing)
+    public = parse_public_rule_paths(listing)
+    # Zero public rules is not a state the site can be in: v1.0 onward are all
+    # public.  It is what a lapsed or under-privileged login returns (an empty
+    # DATA, rc 0), and accepting it would remove every page and let the deploy
+    # that follows a clean exit publish an empty site.
+    if not public:
+        raise ACLListingError(
+            f"{' '.join(cmd)}: the listing has no anonymous or all-authenticated "
+            "read rule at all; treating that as a failed read, not as 'nothing "
+            "is public'")
+    return public
 
 
 def collection_path(release_dir, collection_root=None):
@@ -80,15 +90,19 @@ def collection_path(release_dir, collection_root=None):
     ``collection_root`` defaults to `GLOBUS_COLLECTION_ROOT`, read at call time."""
     if collection_root is None:
         collection_root = GLOBUS_COLLECTION_ROOT
-    # Logical paths, not resolved ones: a rule names the path a reader asks
-    # for, which is the path under the collection root even if a directory on
-    # the way is a link.
-    try:
-        rel = Path(os.path.abspath(release_dir)).relative_to(
-            Path(os.path.abspath(collection_root)))
-    except ValueError:
-        return None
-    return "/" + rel.as_posix().strip("/") + "/"
+    # Logical paths first: a rule names the path a reader asks for, which is
+    # the path under the collection root even if a directory on the way is a
+    # link.  Then resolved paths, so a release root spelled through a link to
+    # the collection (a /blue alias of /orange) is still filtered.  Without
+    # that second try such a spelling reads as "off the collection", nothing
+    # is hidden, and every staged version gets a public page.
+    for norm in (os.path.abspath, os.path.realpath):
+        try:
+            rel = Path(norm(release_dir)).relative_to(Path(norm(collection_root)))
+        except ValueError:
+            continue
+        return "/" + rel.as_posix().strip("/") + "/"
+    return None
 
 
 def is_public(release_dir, public_paths, collection_root=None):
