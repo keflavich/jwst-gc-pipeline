@@ -42,12 +42,22 @@ from jwst_gc_pipeline.quicklook import cmdccdview                  # noqa: E402
 DEFAULT_CACHE = '/orange/adamginsburg/jwst/quicklook/cmd_ccd_cache'
 
 #: Pinned plot limits (x0, x1, y0, y1), so successive builds draw the same box.
-#: From the first full build's 0.2/99.8 percentiles, rounded out.
+#: ``cmd480`` from the 0.2/99.8 percentiles of the 2026-12-23 jwst1pass v1
+#: sample (x 0.19..5.03, y 9.78..18.90), rounded out.  None = take the
+#: 0.2/99.8 percentiles of this build, rounded out to EXTENT_ROUND.
 DEFAULT_EXTENTS = {
-    'cmd480': (-0.5, 3.5, 10.0, 21.0),
-    'ccd': (-0.5, 3.5, -0.5, 3.5),
-    'cmd212': (-0.5, 3.5, 10.0, 23.0),
+    'cmd480': (0.0, 5.5, 9.5, 19.5),
+    'ccd': None,
+    'cmd212': None,
 }
+EXTENT_ROUND = 0.5
+
+
+def rounded_extent(x, y, step=EXTENT_ROUND):
+    """0.2/99.8 percentile limits, each moved outward to a multiple of ``step``."""
+    x0, x1, y0, y1 = hexbin.percentile_extent(x, y)
+    return (math.floor(x0 / step) * step, math.ceil(x1 / step) * step,
+            math.floor(y0 / step) * step, math.ceil(y1 / step) * step)
 
 #: Pivot wavelengths (um) for the reddening vector.
 PIVOT_UM = {'F184': 1.84, 'F212N': 2.121, 'F480M': 4.817}
@@ -121,12 +131,14 @@ def build(args):
     per_cell_n = {k: {} for k in cell_keys}
     for did, label, xlabel, ylabel, invert in RJ.DIAGRAMS:
         x, y, l, b = samples[did]
-        ext = tuple(args.extent.get(did) or DEFAULT_EXTENTS[did])
-        derived = hexbin.percentile_extent(x, y) if len(x) else None
-        if derived:
-            print(f'  {did}: {len(x):,} stars; pinned extent {ext}, '
-                  f'0.2-99.8% would be ({derived[0]:.2f}, {derived[1]:.2f}, '
-                  f'{derived[2]:.2f}, {derived[3]:.2f})')
+        if len(x) < 2:
+            raise SystemExit(f'{did}: {len(x)} stars pass the selection; nothing to plot')
+        derived = hexbin.percentile_extent(x, y)
+        pinned = args.extent.get(did) or DEFAULT_EXTENTS[did]
+        ext = tuple(pinned) if pinned else rounded_extent(x, y)
+        print(f'  {did}: {len(x):,} stars; extent {ext} '
+              f'({"pinned" if pinned else "from this build"}); 0.2-99.8% '
+              f'({derived[0]:.2f}, {derived[1]:.2f}, {derived[2]:.2f}, {derived[3]:.2f})')
         grid = hexbin.Grid(*ext, nx=args.nx)
         all_cells, all_max, all_n = grid.bin(x, y)
         ci, cj = RJ.cell_index(l, b, size)
@@ -215,7 +227,10 @@ def main(argv=None):
     ap.add_argument('--out', required=True)
     ap.add_argument('--cache', default=DEFAULT_CACHE)
     ap.add_argument('--cell-arcmin', type=float, default=RJ.CELL_ARCMIN)
-    ap.add_argument('--match-mas', type=float, default=80.0,
+    # 2026-12-23 sweep (mutual pairs gated at 0.5 mag; shifted-list chance):
+    #   40 mas 1.786M (0.4%), 60 mas 1.855M (0.8%), 80 mas 1.872M (1.4%),
+    #   150 mas 1.876M (4.1%); pair separation p50 7.7, p90 30 mas.
+    ap.add_argument('--match-mas', type=float, default=60.0,
                     help='mutual-nearest-neighbour radius, JWST F212N to Roman F213')
     ap.add_argument('--dmag-gate', type=float, default=0.5,
                     help='keep pairs with |F213 - F212N - median| below this (mag)')
