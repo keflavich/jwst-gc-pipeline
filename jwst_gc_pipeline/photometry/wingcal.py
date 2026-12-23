@@ -88,17 +88,15 @@ def split_calibrators_by_method(methods, want=None):
 #: :func:`interp_wingcal_ratio` holds C at C(R) for every larger r_mask.  An
 #: empty value applies every bucket in every filter.
 HOLD_ENV = 'SATSTAR_WINGCAL_HOLD_R'
-#: Why F480M is held at 5 px (benchmark satstar track, 12-23): the calibrators
-#: are 1-3 mag fainter than the stars the table corrects, and beyond r ~ 5 px
-#: their masked fit sees mostly the 4r+21 px box's neighbour and background
-#: light, which inflates C(r) for a faint calibrator far more than for a
-#: bright satstar (the masked-to-truth ratio changes by 0.1-0.4 with the
-#: background annulus alone).  On real F480M satstars of 41 production tiles,
-#: matched to CrowdPhot, the production table read +0.05 to +0.10 mag too
-#: faint at r_mask 6-9 px while C held at C(5) put them within 0.06 mag of the
-#: unmasked satstar level; F212N at r_mask 5.6-8 px was already within 0.03
-#: mag, so it is not held.
-HOLD_DEFAULT = 'F480M:5'
+#: Default: no hold.  The 10678 F480M evidence for a 5 px hold (benchmark
+#: satstar track, 12-23): the calibrators are 1-3 mag fainter than the stars
+#: the table corrects, and beyond r ~ 5 px their masked fit sees mostly the
+#: fit box's neighbour and background light, which inflates C(r) for a faint
+#: calibrator far more than for a bright satstar (the masked-to-truth ratio
+#: changes by 0.1-0.4 with the background annulus alone).  It is one program's
+#: evidence, so the hold is set per recipe (``SATSTAR_WINGCAL_HOLD_R=F480M:5``)
+#: rather than for every field.
+HOLD_DEFAULT = ''
 
 
 def wingcal_hold_radius(filtername, environ=None):

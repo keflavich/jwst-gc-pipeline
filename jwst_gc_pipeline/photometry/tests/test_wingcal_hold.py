@@ -1,8 +1,8 @@
 """The wing-calibration hold radius (``SATSTAR_WINGCAL_HOLD_R``).
 
 Buckets beyond a filter's hold radius are measured and pooled but not
-applied, so C(r_mask) is held at C(R) for larger masks.  Default: F480M held
-at 5 px; every other filter applies every bucket.
+applied, so C(r_mask) is held at C(R) for larger masks.  Default: no hold (the 10678 recipe sets
+``F480M:5``).
 """
 import builtins
 
@@ -20,7 +20,7 @@ CS = [1.05, 1.08, 1.11, 1.20, 1.21, 1.33]
 
 
 @pytest.mark.parametrize('spec, filt, want', [
-    (None, 'F480M', 5.0), (None, 'f480m', 5.0), (None, 'F212N', None),
+    (None, 'F480M', None), (None, 'F212N', None), ('F480M:5', 'f480m', 5.0),
     ('', 'F480M', None), ('F212N:7, F480M:4', 'F480M', 4.0),
     ('F212N:7,F480M:4', 'F212N', 7.0), ('F212N:7', 'F480M', None),
     ('f480m:6.5', 'F480M', 6.5)])
@@ -37,12 +37,13 @@ def test_hold_radius_malformed_raises(spec):
 
 
 def test_hold_mask_and_interp_hold_beyond_the_radius():
-    keep = hold_bucket_mask(RS, 'F480M', {})
+    keep = hold_bucket_mask(RS, 'F480M', {HOLD_ENV: 'F480M:5'})
     assert keep.tolist() == [True, True, True, False, False, False]
     rs, vs = np.asarray(RS, float)[keep], np.asarray(CS)[keep]
     c = interp_wingcal_ratio(np.array([4.0, 5.0, 7.0, 12.0]), rs, vs)
     assert c.tolist() == pytest.approx([1.08, 1.11, 1.11, 1.11])
-    assert hold_bucket_mask(RS, 'F212N', {}).all()
+    assert hold_bucket_mask(RS, 'F212N', {HOLD_ENV: 'F480M:5'}).all()
+    assert hold_bucket_mask(RS, 'F480M', {}).all()
 
 
 def _tree(tmp_path, band):
@@ -62,8 +63,8 @@ def _satstar(rmask):
                   'wingcal_rmask': np.asarray(rmask, float)})
 
 
-@pytest.mark.parametrize('spec, c8', [(None, 1.11), ('', 1.21),
-                                      ('F480M:6', 1.20)])
+@pytest.mark.parametrize('spec, c8', [('F480M:5', 1.11), (None, 1.21),
+                                      ('', 1.21), ('F480M:6', 1.20)])
 def test_pooled_application_holds_f480m(tmp_path, monkeypatch, spec, c8):
     if spec is None:
         monkeypatch.delenv(HOLD_ENV, raising=False)
@@ -74,12 +75,12 @@ def test_pooled_application_holds_f480m(tmp_path, monkeypatch, spec, c8):
                                   basepath=str(tmp_path), phase='m7')
     assert out['wingcal_ratio'].tolist() == pytest.approx([1.08, c8], abs=2e-3)
     assert out['flux_fit'][1] == pytest.approx(1000.0 / c8, rel=2e-3)
-    assert out.meta['WCHOLDR'] == (5.0 if spec is None
-                                   else (0.0 if spec == '' else 6.0))
+    assert out.meta['WCHOLDR'] == {'F480M:5': 5.0, None: 0.0, '': 0.0,
+                                   'F480M:6': 6.0}[spec]
 
 
 def test_pooled_application_does_not_hold_f212n(tmp_path, monkeypatch):
-    monkeypatch.delenv(HOLD_ENV, raising=False)
+    monkeypatch.setenv(HOLD_ENV, 'F480M:5')
     _tree(tmp_path, 'F212N')
     out = MC.apply_pooled_wingcal(_satstar([8.0]), 'f212n',
                                   basepath=str(tmp_path), phase='m7')
@@ -95,7 +96,7 @@ def test_hold_radius_reaches_the_merged_catalog_keys():
 def test_per_frame_application_holds(monkeypatch, filt, c8):
     """A frame with >= 8 calibrators applies its own C(r), with the same hold;
     the buckets beyond it are still published for the pool."""
-    monkeypatch.delenv(HOLD_ENV, raising=False)
+    monkeypatch.setenv(HOLD_ENV, 'F480M:5')
     monkeypatch.delenv('SATSTAR_WINGCAL', raising=False)
     monkeypatch.setattr(builtins, 'satstar_wingcal_measurements', None,
                         raising=False)
