@@ -407,3 +407,28 @@ def test_pooled_table_records_what_was_left_out(tree):
     back = Table.read(MC.pooled_wingcal_path(str(base), 'f480m', 'm7'),
                       format='ascii.ecsv')
     assert back.meta['WCNOTHER'] == 1
+
+
+def test_pooled_unstamped_files_are_not_counted_as_left_out(tree):
+    """An unstamped-only tree pools its unstamped files: none is left out."""
+    base, pdir = tree
+    _calib(pdir, EXP1, 'm7', 1.10)
+    _calib(pdir, EXP2, 'm7', 1.20)
+    pooled = MC.load_pooled_wingcal('f480m', str(base), phase='m7')
+    assert pooled['n_frames'].tolist() == [2]
+    assert pooled.meta['WCNLEGCY'] == 0
+    assert pooled.meta['NWCALSRC'] == 2
+
+
+def test_file_unreadable_at_read_is_counted_without_a_report(tree):
+    """``files=`` passed with no selection report: a file that fails to read
+    is still counted in WCNUNRD."""
+    base, pdir = tree
+    good = _calib(pdir, EXP1, 'm7', 1.10, method=wingcal_method_signature())
+    bad = pdir / f'{EXP2}_{TAG}_m7_wingcal_calibrators.fits'
+    bad.write_bytes(b'not a fits file')
+    pooled = MC.build_pooled_wingcal('f480m', basepath=str(base), write=False,
+                                     phase='m7', files=[str(good), str(bad)])
+    assert pooled['ratio'].tolist() == [pytest.approx(1.10)]
+    assert pooled.meta['WCNUNRD'] == 1
+    assert pooled.meta['WCNOTHER'] == 0 and pooled.meta['WCNLEGCY'] == 0

@@ -4211,7 +4211,9 @@ def build_pooled_wingcal(filtername, basepath='/blue/adamginsburg/adamginsburg/j
     n_empty, n_unread = 0, 0
     for f in files:
         try:
-            tt = Table.read(f)
+            # format='fits': a file that is not FITS raises OSError here, not
+            # the registry's "format could not be identified" error.
+            tt = Table.read(f, format='fits')
         except (OSError, ValueError) as err:
             print(f"WARNING: unreadable wingcal-calibrator file {f}: {err}")
             n_unread += 1
