@@ -95,3 +95,27 @@ def test_page_puts_the_notice_first_under_the_header(mw):
     assert page.index('</header><main>') < page.index('Notice: exposures changed')
     # and nothing when there is no notice
     assert 'Notice:' not in mw.render_field_page('f', manifest, None)
+
+
+
+
+def test_main_puts_each_versions_notice_on_that_versions_page(mw, tmp_path):
+    """The notice rides the page of the version whose directory holds it,
+    older versions included, and no other page."""
+    import json
+    root, out = tmp_path / 'rel', tmp_path / 'site'
+    for ver in ('v1.0-2026.06', 'v1.1-2026.07'):
+        d = root / ver / 'testfield'
+        d.mkdir(parents=True)
+        (d / 'MANIFEST.json').write_text(json.dumps({
+            'version': ver, 'built': '2026-08-04T00:00:00Z', 'files': [],
+            'globus_https_base': 'https://example.invalid',
+            'globus_collection_id': '00000000-0000-0000-0000-000000000000',
+            'release_path': f'/releases/{ver}/testfield'}))
+    (root / 'v1.0-2026.06' / 'testfield' / 'NOTICE_2026-12.md').write_text(
+        '# Old-version erratum\n\nOnly the old one.\n')
+    mw.main(['--fields', 'testfield', '--release-root', str(root), '--out', str(out)])
+    old = (out / 'testfield.v1.0-2026.06.html').read_text()
+    assert 'Old-version erratum.</b> Only the old one.' in old
+    assert 'NOTICE_2026-12.md' in old
+    assert 'Old-version erratum' not in (out / 'testfield.html').read_text()
