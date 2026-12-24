@@ -533,11 +533,15 @@ const els = {};
 const document = {getElementById: id => (els[id] = els[id] || element(id))};
 const win = {handlers: {}, addEventListener(t, f) { win.handlers[t] = f; }};
 let world = null;                      // what the stub sky returns for any pixel
+// setBaseImageLayer and the layers' setOpacity are not used by this page yet;
+// they are here so a page that sets a base layer or dims an overlay at boot
+// (#1495) does not throw before the key handler is registered.
 const aladinStub = {pix2world: () => world, setOverlayImageLayer() {}, addOverlay() {},
-                    removeOverlay() {}, gotoRaDec() {}, setFoV() {}};
+                    removeOverlay() {}, gotoRaDec() {}, setFoV() {},
+                    setBaseImageLayer() {}};
 const overlay = () => ({add() {}, removeAll() {}});
 const A = {init: Promise.resolve(), aladin: () => aladinStub, graphicOverlay: overlay,
-           polygon: () => ({}), HiPS: () => ({})};
+           polygon: () => ({}), HiPS: () => ({setOpacity() {}})};
 function fetch(url) {
   const body = fs.readFileSync(path.join(outDir, url), 'utf8');
   return Promise.resolve({ok: true, json: () => Promise.resolve(JSON.parse(body))});
