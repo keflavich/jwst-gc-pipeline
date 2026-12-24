@@ -28,6 +28,12 @@ from .cmdview import BASE_SURVEY, CSS as _BASE_CSS, HIPS_LAYERS
 DATA_FILE = 'cmd_ccd_explorer_data.json'
 PAGE_FILE = 'cmd_ccd_explorer.html'
 
+#: The background the page opens on: Roman program 1054 F184 (grayscale,
+#: order 12), the band every diagram takes from Roman.  ``BASE_SURVEY`` (VVV)
+#: stays underneath it as the fallback if this layer cannot be loaded.
+BACKGROUND_HIPS = ('https://starformation.astro.ufl.edu/avm_images/'
+                   'Roman_GC_F184_hips/', 'Roman F184')
+
 #: Rotation from ICRS unit vectors to Galactic, taken from astropy's
 #: ``Galactic`` frame (the image of each ICRS axis), not the Hipparcos table:
 #: the two differ by ~22 mas, and the builder bins with astropy.
@@ -122,6 +128,9 @@ def render(data, data_href=DATA_FILE,
         A(F184)/A(F212N) = {red.get('A_F184/A_F212N', float('nan')):.3f},
         A(F480M)/A(F212N) = {red.get('A_F480M/A_F212N', float('nan')):.3f}, at the
         pivot wavelengths.</dd>
+      <dt>Background</dt><dd>Roman F184, the program 1054 level-3 mosaic. The JWST
+        treasury NIRCam (F212N/F480M) and MIRI (F770W) layers are in Aladin's
+        layer list, switched off; they cover every cell and would hide it.</dd>
       <dt>Built</dt><dd>{html.escape(str(data.get('built', '')))};
         {len(data.get('cells', []))} cells with at least {data.get('min_stars', 0)} stars
         in the first diagram.</dd>
@@ -138,6 +147,7 @@ def render(data, data_href=DATA_FILE,
 const DATA_URL = {json.dumps(data_href)};
 const HIPS = {json.dumps([{'id': i, 'url': u, 'name': n} for i, u, n in HIPS_LAYERS])};
 const BASE_SURVEY = {json.dumps(BASE_SURVEY)};
+const BACKGROUND = {json.dumps({'url': BACKGROUND_HIPS[0], 'name': BACKGROUND_HIPS[1]})};
 const ALADIN_CONTROLS = {json.dumps(ALADIN_CONTROLS)};
 const ICRS_TO_GAL = {json.dumps(ICRS_TO_GALACTIC)};
 {_SCRIPT}
@@ -334,6 +344,20 @@ function cellAtPixel(px, py) {
   return cellsByKey[cellKeyAt(g[0], g[1])] || null;
 }
 
+function setBackground() {
+  // An A.HiPS object, not a bare URL: the bare form works in some Aladin Lite
+  // v3 builds and silently does nothing in others (jwst_gc_aladin.html, setBase).
+  // If it throws, the VVV survey the viewer was created with stays up.
+  try {
+    var h = (typeof A.HiPS === 'function')
+      ? A.HiPS(BACKGROUND.url, {name: BACKGROUND.name, imgFormat: 'png'})
+      : A.imageHiPS(BACKGROUND.url, {name: BACKGROUND.name});
+    aladin.setBaseImageLayer(h);
+  } catch (err) {
+    console.warn(BACKGROUND.name + ' background failed (' + err + '); keeping ' + BASE_SURVEY);
+  }
+}
+
 function boot() {
   DATA.cells.forEach(function (c) { cellsByKey[c.k] = c; });
   choose(0);
@@ -342,10 +366,14 @@ function boot() {
   A.init.then(function () {
     aladin = A.aladin('#sky', Object.assign({}, ALADIN_CONTROLS, {
       survey: BASE_SURVEY, target: '0 0', fov: DATA.fov || 1.2, cooFrame: 'galactic'}));
+    setBackground();
     HIPS.forEach(function (L) {
       var h = (typeof A.HiPS === 'function') ? A.HiPS(L.url, {name: L.name, imgFormat: 'png'})
                                              : A.imageHiPS(L.url, {name: L.name});
       aladin.setOverlayImageLayer(h, L.id);
+      // Off at load: each covers the whole footprint and would hide the Roman
+      // background.  The layer list's Show button puts the opacity back to 1.
+      h.setOpacity(0);
     });
     var gridOv = A.graphicOverlay({color: '#58a6ff', lineWidth: 0.6, opacity: 0.45,
                                    name: DATA.cell_arcmin + '′ cells'});
