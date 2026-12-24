@@ -282,6 +282,8 @@ def test_cmd_values_are_the_named_colours_and_magnitudes():
 def test_the_cmd212_note_reports_the_saturated_bright_share():
     jwst, roman, idx = _three_band()
     jwst['mag_F212N'][:4] = 10.0           # rows 0-3 bright; row 3 saturated F184
+    jwst['mag_F212N'][6] = 10.0            # bright but F212N halo: not in cmd212
+    roman['F184_n_sat'][6] = 1             # ... so its saturation must not count
     _, notes = RJ.diagram_samples(jwst, roman, idx, idx, snr_max_err=0.05)
     assert '25% of the rows brighter than F212N = 11' in notes['cmd212']
     assert 'color-color diagram drops them' in notes['cmd212']
@@ -370,7 +372,7 @@ def _write_inputs(tmp_path, rng):
     """A 6' x 6' field around (l, b) = (0.01, -0.02) in both catalogs."""
     from astropy.coordinates import SkyCoord
     from astropy.io import fits
-    from astropy.table import Table
+    from astropy.table import Table, vstack
     import astropy.units as u
     import pandas as pd
     n = 6000
@@ -384,6 +386,13 @@ def _write_inputs(tmp_path, rng):
                'qflag_F212N': np.zeros(n, np.int16),
                'mag_F480M': f480, 'emag_F480M': np.full(n, 0.02),
                'qflag_F480M': np.zeros(n, np.int16)})
+    # Secondary rows (duplicates from overlapping tiles) spread over the box:
+    # the builder must drop them, and the per-cell recount would see them.
+    dup = t[rng.choice(n, N_SECONDARY, replace=False)]
+    dup['ra'] += rng.normal(0, 2e-4, len(dup))
+    dup['dec'] += rng.normal(0, 2e-4, len(dup))
+    dup['primary'] = False
+    t = vstack([t, dup])
     jpath = tmp_path / 'joint.fits'
     t.write(jpath)
     rdir = tmp_path / 'roman'
@@ -404,17 +413,23 @@ def _write_inputs(tmp_path, rng):
 
 
 MIN_STARS = 10
+N_SECONDARY = 300
+
+
+def _builder():
+    sys.path.insert(0, str(REPO / 'scripts' / 'quicklook'))
+    try:
+        import build_cmd_ccd_explorer as B
+    finally:
+        sys.path.pop(0)
+    return B
 
 
 @pytest.fixture(scope='module')
 def built(tmp_path_factory):
     """One synthetic end-to-end build, shared by the tests that read it."""
     pytest.importorskip('pyarrow')
-    sys.path.insert(0, str(REPO / 'scripts' / 'quicklook'))
-    try:
-        import build_cmd_ccd_explorer as B
-    finally:
-        sys.path.pop(0)
+    B = _builder()
     tmp_path = tmp_path_factory.mktemp('cmdccd_build')
     rng = np.random.default_rng(6)
     jpath, rdir, n = _write_inputs(tmp_path, rng)
@@ -422,7 +437,7 @@ def built(tmp_path_factory):
     rc = B.main(['--jwst1pass', str(jpath), '--roman', str(rdir), '--out', str(out),
                  '--cache', str(tmp_path / 'cache'), '--min-stars', str(MIN_STARS)])
     assert rc == 0
-    return {'tmp': tmp_path, 'jpath': jpath, 'out': out, 'n': n}
+    return {'tmp': tmp_path, 'jpath': jpath, 'rdir': rdir, 'out': out, 'n': n}
 
 
 def test_build_end_to_end(built):
@@ -451,6 +466,8 @@ def test_build_per_cell_counts_match_a_recount_of_the_input(built):
     the cell list is exactly the cells holding MIN_STARS or more."""
     from astropy.table import Table
     t = Table.read(built['jpath'])
+    assert (~t['primary']).sum() == N_SECONDARY
+    t = t[t['primary']]
     l, b = RJ.galactic(np.asarray(t['ra']), np.asarray(t['dec']))
     ci, cj = RJ.cell_index(l, b, SIZE)
     keys, counts = np.unique(np.stack([ci, cj], 1), axis=0, return_counts=True)
@@ -467,6 +484,35 @@ def test_build_per_cell_counts_match_a_recount_of_the_input(built):
             assert n <= c['n']['cmd480']
             hexes = m['cells'].get(c['k'])
             assert (sum(hexes['h'][2::3]) if hexes else 0) == n
+
+
+def test_reddening_vectors_point_redward():
+    """Per mag of A(F212N), CT06_MWGC: redder colors and fainter magnitudes."""
+    vec, ratios = _builder().reddening_per_mag()
+    assert ratios['A_F184/A_F212N'] == pytest.approx(1.256, abs=0.005)
+    assert ratios['A_F480M/A_F212N'] == pytest.approx(0.424, abs=0.005)
+    assert vec['cmd480'] == pytest.approx([0.576, 0.424], abs=0.005)
+    assert vec['ccd'] == pytest.approx([0.256, 0.576], abs=0.005)
+    assert vec['cmd212'] == pytest.approx([0.256, 1.0], abs=0.005)
+
+
+def test_build_takes_an_extent_override(built, tmp_path):
+    B = _builder()
+    out = tmp_path / 'site'
+    rc = B.main(['--jwst1pass', str(built['jpath']), '--roman', str(built['rdir']),
+                 '--out', str(out), '--cache', str(built['tmp'] / 'cache'),
+                 '--min-stars', str(MIN_STARS), '--extent', 'cmd212=0,2,11,19.5'])
+    assert rc == 0
+    idx = json.loads((out / cmdccdview.DATA_FILE).read_text())
+    ext = {d['id']: d['extent'] for d in idx['diagrams']}
+    assert ext['cmd212'] == [0, 2, 11, 19.5]
+    assert ext['cmd480'] == list(B.DEFAULT_EXTENTS['cmd480'])
+    grid = json.loads((out / 'cmd_ccd_explorer_cmd212.json').read_text())['grid']
+    assert grid != json.loads((built['out'] / 'cmd_ccd_explorer_cmd212.json')
+                              .read_text())['grid']
+    with pytest.raises(SystemExit):
+        B.main(['--jwst1pass', str(built['jpath']), '--roman', str(built['rdir']),
+                '--out', str(out), '--extent', 'nosuch=0,1,0,1'])
 
 
 _NODE_HARNESS = r"""
