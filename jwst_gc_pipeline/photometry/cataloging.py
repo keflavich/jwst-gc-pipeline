@@ -2927,7 +2927,7 @@ def _nmatch_confirm_for_filter(nmatch_confirm, filters, filtername):
     Raises
     ------
     ValueError
-        A listed name is not a bandpass (e.g. ``'F480M'``).
+        A listed name is not a bandpass (e.g. ``'480M'`` or ``'all'``).
     """
     raw = '' if filters is None else str(filters)
     scope = [tok.upper() for tok in raw.replace(',', ' ').split()]

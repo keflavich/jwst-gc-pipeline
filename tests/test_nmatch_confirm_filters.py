@@ -81,3 +81,17 @@ def test_cli_option_and_call_site_wiring():
     call = call[:call.index('\n                )') if '\n                )' in call else 4000]
     assert 'nmatch_confirm=_nmc,' in call
     assert "nmatch_confirm=int(mopt(opts_phase, 'manual_ext_nmatch_confirm'))" not in src
+    # the strong tier is passed unscoped, straight from its own option
+    assert "nmatch_confirm_strong=int(mopt(opts_phase, 'manual_ext_nmatch_confirm_strong'))," in call
+
+
+def test_strong_tier_is_not_scoped():
+    # a bandpass outside the scope gets nmatch_confirm=0, but the STRONG tier
+    # (--manual-ext-nmatch-confirm-strong) still keeps the nmatch-4 row
+    n = cataloging._nmatch_confirm_for_filter(3, 'F480M', 'F212N')
+    assert n == 0
+    kept = cataloging._filter_extended_emission(_table(), nmatch_confirm=n, nmatch_confirm_strong=3)
+    q = sorted(np.round(np.asarray(kept['qfit']), 3).tolist())
+    assert len(kept) == 2 and 0.5 in q
+    off = cataloging._filter_extended_emission(_table(), nmatch_confirm=0, nmatch_confirm_strong=0)
+    assert len(off) == 1
