@@ -775,6 +775,7 @@ def test_the_page_boots_on_roman_f184_over_vvv_with_the_jwst_layers_off(built, t
     for c, (_, url, name) in zip(over, cmdccdview.HIPS_LAYERS):
         L = layers[c['layer']]
         assert (L['url'], L['opts']['name']) == (url, name)
+        assert L['opts']['imgFormat'] == 'png', name
         assert L['opacity'] and L['opacity'][-1] == 0, name
 
     # Base first, overlays after: the viewer exists before either, and no
