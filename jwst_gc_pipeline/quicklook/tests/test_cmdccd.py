@@ -319,6 +319,53 @@ def test_the_background_is_roman_f184_with_the_jwst_layers_off():
     assert 'Roman F184, the program 1054 level-3 mosaic' in page
 
 
+_SET_BACKGROUND_HARNESS = r"""
+const fs = require('fs'), vm = require('vm');
+const [srcFile, mode] = [process.argv[2], process.argv[3]];
+const calls = {base: [], warn: []};
+const aladin = {setBaseImageLayer(h) {
+  if (mode === 'throw') { throw new Error('survey refused'); }
+  calls.base.push(h);
+}};
+const A = {HiPS: (url, opts) => ({url, name: opts.name, imgFormat: opts.imgFormat})};
+const sandbox = {A, aladin, console: {warn: m => calls.warn.push(String(m))}};
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(srcFile, 'utf8') + '\nsetBackground();', sandbox);
+process.stdout.write(JSON.stringify(calls));
+"""
+
+
+@pytest.mark.skipif(shutil.which('node') is None, reason='node not installed')
+@pytest.mark.parametrize('mode', ['ok', 'throw'])
+def test_set_background_loads_f184_and_keeps_vvv_if_it_fails(mode, tmp_path):
+    """The page's own setBackground, run under node: it hands Aladin an
+    A.HiPS for the F184 layer; if Aladin refuses it, the error is caught (the
+    rest of boot -- overlays, grid, mouse handlers -- still runs) and the
+    warning names the VVV survey that stays up."""
+    page = cmdccdview.render(_index())
+    consts = re.findall(r'^const (?:BACKGROUND|BASE_SURVEY) = .*;$', page, re.M)
+    assert len(consts) == 2
+    fn = re.search(r'^function setBackground\(\) \{.*?^\}$', page, re.M | re.S)
+    assert fn
+    src = tmp_path / 'set_background.js'
+    src.write_text('\n'.join(consts + [fn.group(0)]))
+    js = tmp_path / 'harness.js'
+    js.write_text(_SET_BACKGROUND_HARNESS)
+    res = subprocess.run(['node', str(js), str(src), mode],
+                         capture_output=True, text=True, timeout=60)
+    assert res.returncode == 0, res.stderr
+    calls = json.loads(res.stdout)
+    url, name = cmdccdview.BACKGROUND_HIPS
+    if mode == 'ok':
+        assert calls['base'] == [{'url': url, 'name': name, 'imgFormat': 'png'}]
+        assert calls['warn'] == []
+    else:
+        assert calls['base'] == []
+        assert len(calls['warn']) == 1
+        assert name in calls['warn'][0]
+        assert cmdccdview.BASE_SURVEY in calls['warn'][0]
+
+
 def test_the_colour_axis_of_the_ccd_is_not_inverted():
     """A colour-colour diagram runs redder-upward; only magnitude axes flip."""
     assert re.search(r'inv \? b\.y \+ v \* b\.h : b\.y \+ \(1 - v\) \* b\.h',
