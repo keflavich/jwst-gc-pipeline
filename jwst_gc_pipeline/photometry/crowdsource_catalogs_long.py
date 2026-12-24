@@ -5144,6 +5144,15 @@ def main(smoothing_scales={'f182m': 0.25, 'f187n':0.25, 'f212n':0.55,
                          "position guard does NOT reject it (W51 dark filament: +110 "
                          "emission knots admitted).  Leave OFF on emission-dominated "
                          "fields.")
+    parser.add_option("--manual-ext-nmatch-confirm-filters",
+                    dest="manual_ext_nmatch_confirm_filters",
+                    type='string', default=MANUAL_DEFAULTS['manual_ext_nmatch_confirm_filters'],
+                    help="Bandpasses the NORMAL multi-frame confirmation keep "
+                         "(--manual-ext-nmatch-confirm) applies to, separated by "
+                         "commas and/or spaces, e.g. F480M.  Other bandpasses run "
+                         "with it off.  Default empty = every bandpass (the "
+                         "behaviour without this option).  The strong tier "
+                         "(--manual-ext-nmatch-confirm-strong) is not scoped.")
     parser.add_option("--manual-ext-nmatch-confirm-qfit-max",
                     dest="manual_ext_nmatch_confirm_qfit_max",
                     type='float', default=MANUAL_DEFAULTS['manual_ext_nmatch_confirm_qfit_max'],

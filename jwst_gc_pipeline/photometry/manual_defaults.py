@@ -131,6 +131,8 @@ MANUAL_DEFAULTS = {
     'manual_ext_recover_prom_log_intercept': -0.77,
     'manual_ext_recover_prom_log_slope': 5.6,
     'manual_ext_nmatch_confirm': 0,      # OFF; star-field-only tool
+    # bandpasses the NORMAL nmatch-confirm keep applies to ('' = every bandpass)
+    'manual_ext_nmatch_confirm_filters': '',
     'manual_ext_nmatch_confirm_qfit_max': 0.6,
     'manual_ext_nmatch_confirm_maxpos_mas': 0.0,
     'manual_ext_nmatch_confirm_strong': 0,   # OFF; nmatch>=N keeps any qfit (+low_fit_quality flag)
