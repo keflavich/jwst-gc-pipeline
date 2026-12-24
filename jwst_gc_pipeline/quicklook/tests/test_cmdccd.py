@@ -299,6 +299,26 @@ def test_the_page_says_it_is_not_a_release():
     assert 'not yet public' in page
 
 
+def test_the_background_is_roman_f184_with_the_jwst_layers_off():
+    page = cmdccdview.render(_index())
+    url, name = cmdccdview.BACKGROUND_HIPS
+    assert 'Roman_GC_F184_hips' in url and name == 'Roman F184'
+    m = re.search(r'^const BACKGROUND = (\{.*\});$', page, re.M)
+    assert m and json.loads(m.group(1)) == {'url': url, 'name': name}
+    # the background is set once the viewer exists, and set as an A.HiPS
+    # object (a bare URL is silently ignored by some Aladin Lite v3 builds)
+    boot = page[page.index('A.init.then'):]
+    assert boot.index('setBackground();') < boot.index('HIPS.forEach')
+    assert 'aladin.setBaseImageLayer(h)' in page
+    assert 'A.HiPS(BACKGROUND.url' in page
+    # the JWST layers cover every cell, so they load switched off; without
+    # this the Roman background would never be seen
+    loop = boot[boot.index('HIPS.forEach'):boot.index('var gridOv')]
+    assert 'aladin.setOverlayImageLayer(h, L.id);' in loop
+    assert loop.index('setOverlayImageLayer') < loop.index('h.setOpacity(0);')
+    assert 'Roman F184, the program 1054 level-3 mosaic' in page
+
+
 def test_the_colour_axis_of_the_ccd_is_not_inverted():
     """A colour-colour diagram runs redder-upward; only magnitude axes flip."""
     assert re.search(r'inv \? b\.y \+ v \* b\.h : b\.y \+ \(1 - v\) \* b\.h',
