@@ -216,6 +216,64 @@ def dl(item):
     return f"<a href='{html.escape(item['url'])}'>download</a>"
 
 
+#: A notice a maintainer adds to a version's directory AFTER it was published
+#: -- an erratum, or a correction to what the README says (v1.9 gc-treasury:
+#: exposures rewritten in place after release, issue #1399).  It is not in
+#: ``MANIFEST.json``, which stays the record of what was released, so the page
+#: looks for it on disk.  Only top-level files count.
+NOTICE_GLOB = "NOTICE*.md"
+
+
+def release_notices(release_dir, manifest):
+    """``(title, summary, url)`` for each top-level ``NOTICE*.md`` of a release.
+
+    ``title`` is the first ``# `` heading (the file name if there is none);
+    ``summary`` is the first paragraph after it, with markdown emphasis and
+    code marks removed; ``url`` is the file's Globus HTTPS URL, or None when
+    the MANIFEST records no HTTPS base.  Sorted by file name.
+    """
+    if release_dir is None:
+        return []
+    base = (manifest.get("globus_https_base") or "").rstrip("/")
+    rpath = (manifest.get("release_path") or "").strip("/")
+    notices = []
+    for path in sorted(Path(release_dir).glob(NOTICE_GLOB)):
+        if not path.is_file():
+            continue
+        lines = path.read_text().splitlines()
+        title, start = path.name, 0
+        for i, line in enumerate(lines):
+            if line.startswith("# "):
+                title, start = line[2:].strip(), i + 1
+                break
+        para = []
+        for line in lines[start:]:
+            if not line.strip():
+                if para:
+                    break
+                continue
+            if line.startswith("#"):
+                if para:
+                    break
+                continue
+            para.append(line.strip())
+        summary = re.sub(r"[*`]", "", " ".join(para)).strip()
+        url = (f"{base}/{rpath}/{urllib.parse.quote(path.name)}"
+               if base and rpath else None)
+        notices.append((title, summary, url))
+    return notices
+
+
+def _notice_banners(notices):
+    out = []
+    for title, summary, url in notices:
+        link = (f" <a href='{html.escape(url)}'>Read the notice</a>."
+                if url else "")
+        out.append(f"<p class=warn><b>{html.escape(title)}.</b> "
+                   f"{html.escape(summary)}{link}</p>")
+    return out
+
+
 def _version_dropdown(field, active_version, all_versions):
     """A <select> to switch this region's page between release versions.
     Latest -> <field>.html; older -> <field>.<version>.html (static, no server)."""
@@ -694,7 +752,8 @@ def render_field_page(field, manifest, preview_rel, preview_channels=None,
                       diagrams=(),
                       superseded=(), reasons=None, curated=(),
                       curated_prov=(), preview_from_curated=False,
-                      release_dir=None, manifold=None, hips_inventory=None):
+                      release_dir=None, manifold=None, hips_inventory=None,
+                      notices=()):
     # A staged image whose SOURCE has since been quarantined as bad-astrometry
     # must not be presented as this field's astrometry. It is withheld from the
     # page, and the withholding is stated -- the point of the release is to be
@@ -776,6 +835,9 @@ def render_field_page(field, manifest, preview_rel, preview_channels=None,
                f"<a href='index.html'>← all fields</a>"
                f"{_version_dropdown(field, manifest['version'], all_versions)}</div>")
     out.append("</header><main>")
+    # A post-release notice (`release_notices`) is the first thing on its
+    # version's page: it corrects what the rest of the page and the README say.
+    out.extend(_notice_banners(notices))
     if withheld:
         # Two states, two sentences.  This notice used to assert -- for every
         # withheld image -- that "the m2 astrometry checkpoint corrected the
@@ -2905,7 +2967,11 @@ def main(argv=None):
                                      # today's table as if it described it
                                      release_dir=(field_release_dir(
                                          field, v, args.release_root)
-                                         if v == latest else None))
+                                         if v == latest else None),
+                                     # every version: a notice corrects the
+                                     # version it sits in, older ones included
+                                     notices=release_notices(field_release_dir(
+                                         field, v, args.release_root), manifest))
             fname = f"{field}.html" if v == latest else f"{field}.{v}.html"
             (out_dir / fname).write_text(page)
             if v == latest:
