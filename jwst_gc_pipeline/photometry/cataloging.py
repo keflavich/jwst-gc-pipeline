@@ -2913,6 +2913,35 @@ def _satstar_phantom_rows(data, xpix, ypix, flux, candidate, calib, *,
     return phantom, core_rel, peak_rel, core_snr, info
 
 
+def _nmatch_confirm_for_filter(nmatch_confirm, filters, filtername):
+    """The NORMAL-tier ``nmatch_confirm`` that applies to ``filtername``.
+
+    ``filters`` is ``--manual-ext-nmatch-confirm-filters``: bandpass names
+    separated by commas and/or spaces, case-insensitive.  Empty (the
+    default) applies ``--manual-ext-nmatch-confirm`` to every bandpass,
+    which is the behaviour before this option existed.  Otherwise a
+    bandpass outside the list gets 0 (the multi-frame confirmation keep
+    off) and a bandpass in it gets ``nmatch_confirm``.  Only the NORMAL
+    tier is scoped; ``--manual-ext-nmatch-confirm-strong`` is unchanged.
+
+    Raises
+    ------
+    ValueError
+        A listed name is not a bandpass (e.g. ``'480M'`` or ``'all'``).
+    """
+    raw = '' if filters is None else str(filters)
+    scope = [tok.upper() for tok in raw.replace(',', ' ').split()]
+    bad = [tok for tok in scope if not _HANDOFF_BANDPASS_RE.match(tok)]
+    if bad:
+        raise ValueError(
+            f"--manual-ext-nmatch-confirm-filters={raw!r}: {bad} not bandpass "
+            f"names (e.g. 'F480M' or 'F480M,F410M'; empty applies "
+            f"--manual-ext-nmatch-confirm to every bandpass)")
+    if not scope:
+        return int(nmatch_confirm)
+    return int(nmatch_confirm) if str(filtername).upper() in scope else 0
+
+
 def _filter_extended_emission(catalog, data_i2d_image=None, ww_i2d=None, *,
                               qfit_max=0.2, peak_over_bkg=20.0,
                               star_prom_min=0.0,
@@ -12980,6 +13009,13 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
                         print(f"manual [{phase}] {filt}/{module}: no previous-phase "
                               f"vetted catalog {_hpath}; previous-phase keep off",
                               flush=True)
+                _nmc_all = int(mopt(opts_phase, 'manual_ext_nmatch_confirm'))
+                _nmc_filters = mopt(opts_phase, 'manual_ext_nmatch_confirm_filters')
+                _nmc = _nmatch_confirm_for_filter(_nmc_all, _nmc_filters, filt)
+                if _nmc != _nmc_all:
+                    print(f"manual [{phase}] {filt}/{module}: multi-frame confirmation "
+                          f"keep off for {filt} (--manual-ext-nmatch-confirm-filters="
+                          f"{_nmc_filters!r})", flush=True)
                 vetted = _filter_extended_emission(
                     merged, data_i2d_image=d_i2d, ww_i2d=ww_i2d,
                     qfit_max=float(mopt(opts_phase, 'manual_ext_qfit_max')),
@@ -13006,7 +13042,7 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
                     recover_prom_gate=bool(mopt(opts_phase, 'manual_ext_recover_prom_gate')),
                     recover_prom_log_intercept=float(mopt(opts_phase, 'manual_ext_recover_prom_log_intercept')),
                     recover_prom_log_slope=float(mopt(opts_phase, 'manual_ext_recover_prom_log_slope')),
-                    nmatch_confirm=int(mopt(opts_phase, 'manual_ext_nmatch_confirm')),
+                    nmatch_confirm=_nmc,
                     nmatch_confirm_qfit_max=float(mopt(opts_phase, 'manual_ext_nmatch_confirm_qfit_max')),
                     nmatch_confirm_maxpos_mas=float(mopt(opts_phase, 'manual_ext_nmatch_confirm_maxpos_mas')),
                     nmatch_confirm_strong=int(mopt(opts_phase, 'manual_ext_nmatch_confirm_strong')),
