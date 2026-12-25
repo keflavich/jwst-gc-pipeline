@@ -216,9 +216,10 @@ needs all frames at once. The next phase's array waits on that finalize.
 
 The finest split, and the one that gets through a jammed queue: 16 × 2 cpu asks
 for the same 32 cores as the monolith but takes them a hole at a time.
-`NSHARDS` only sets granularity — the shard predicate (`index % N == I`) covers
-every frame for any `N`, and a missing marker crashes the finalize, so a lost
-shard shows up as a failure rather than as a quietly smaller catalog.
+`NSHARDS` only sets granularity — the shard predicate (`key % N == I`) covers
+every frame for any `N`, one task fits a frame in every pass that lists it, and
+a missing marker crashes the finalize, so a lost shard shows up as a failure
+rather than as a quietly smaller catalog.
 
 Its costs are operational: six dependency hops, each waiting on its slowest
 shard; a 180-second settle in every finalize (Lustre marker-metadata coherence);

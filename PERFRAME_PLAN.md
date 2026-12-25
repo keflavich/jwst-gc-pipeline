@@ -49,7 +49,9 @@ New `optparse` options on `crowdsource_catalogs_long.py`:
 - `--manual-stop-after-phase PH` — run only phases `[start..PH]` (with
   `--manual-start-phase` → exactly one phase per job).
 - `--manual-frame-shard I/N` — in the per-frame fit, process only frames with
-  `index % N == I`. Default '' = all (monolithic).
+  `key % N == I`. Default '' = all (monolithic). The key is the frame's
+  position in its pass, or in the filter's frame union when another pass
+  also lists the frame.
 - `--manual-skip-finalize` — fan-out worker: fit the (sharded) frames, write a
   per-frame completion marker, then STOP before the barrier.
 - `--manual-finalize-only` — barrier job: skip the fit; verify every candidate
