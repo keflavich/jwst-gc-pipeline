@@ -79,7 +79,10 @@ from jwst_gc_pipeline.photometry.wingcal import (
     MIN_RATIO as WINGCAL_MIN_RATIO, interp_wingcal_ratio,
     passes_se_gate as wingcal_passes_se_gate,
     pool_bucket as wingcal_pool_bucket,
-    relative_scatter_floor as wingcal_rel_floor, wingcal_max_se)
+    relative_scatter_floor as wingcal_rel_floor, wingcal_max_se,
+    METHOD_KEY as WINGCAL_METHOD_KEY, split_calibrators_by_method,
+    wingcal_method_signature, HOLD_ENV as WINGCAL_HOLD_ENV,
+    hold_bucket_mask as wingcal_hold_bucket_mask, wingcal_hold_radius)
 from jwst_gc_pipeline.photometry.residual_background import (
     RESBKG_COLUMNS, combine_frames as combine_resbkg_frames)
 from jwst_gc_pipeline.scratch_basepath import apply_basepath_override
@@ -4128,18 +4131,51 @@ def select_wingcal_calibrator_files(filtername, basepath, phase=None):
     which frame's WCS the merge reads.  A same-phase tie between variants is
     settled by file time and flagged in the report.
 
+    After the phase rule, only files of the current measurement method are
+    pooled (:func:`~jwst_gc_pipeline.photometry.wingcal.split_calibrators_by_method`,
+    read from each file's ``WCMETHOD`` header key).  The phase rule goes by
+    the phase token alone, so on a tree that is being regenerated an
+    exposure's ``_m7_`` file can still be the previous run's: a fan-out that
+    has not reached the frame yet, or (before every frame wrote a file) a
+    rerun that measured no calibrator there.  Such a file is left out rather
+    than replaced by an earlier phase's.  An unreadable file is left out with
+    a warning.
+
     Returns ``(files, report)`` as
-    :func:`~jwst_gc_pipeline.photometry.satstar_phase_selection.select_satstar_phase_files`.
+    :func:`~jwst_gc_pipeline.photometry.satstar_phase_selection.select_satstar_phase_files`,
+    with ``report['method']`` the method split.
     """
     _tok = re.compile(r'_m\d+_wingcal_calibrators\.fits$')
     files = [f for f in sorted(glob.glob(
         f'{basepath}/{filtername.upper()}/pipeline/*_wingcal_calibrators.fits'))
         if _tok.search(os.path.basename(f))]
-    return select_satstar_phase_files(files, phase=phase)
+    files, report = select_satstar_phase_files(files, phase=phase)
+    methods = {}
+    unreadable = []
+    for f in files:
+        try:
+            methods[f] = fits.getheader(f, 1).get(WINGCAL_METHOD_KEY)
+        except (OSError, IndexError) as err:
+            print(f"WARNING: unreadable wingcal-calibrator file {f}: {err}; "
+                  f"left out of the pool", flush=True)
+            unreadable.append(f)
+    kept, split = split_calibrators_by_method(methods)
+    split['unreadable'] = unreadable
+    report['method'] = split
+    left_out = len(files) - len(kept)
+    if left_out:
+        print(f"select_wingcal_calibrator_files: {filtername}: pooling "
+              f"{len(kept)} file(s) of method {wingcal_method_signature()!r}"
+              f"{' (none written yet: the unstamped files)' if split['legacy_used'] else ''}; "
+              f"left out {len(split['other'])} of another method, "
+              f"{0 if split['legacy_used'] else len(split['legacy'])} unstamped "
+              f"(written before {WINGCAL_METHOD_KEY}) and {len(unreadable)} "
+              f"unreadable", flush=True)
+    return kept, report
 
 
 def build_pooled_wingcal(filtername, basepath='/blue/adamginsburg/adamginsburg/jwst/brick/',
-                         write=True, phase=None, files=None):
+                         write=True, phase=None, files=None, report=None):
     """Pool per-frame wing-selfcal calibrator measurements into a per-band
     C(r) table (Phase B1).
 
@@ -4163,20 +4199,31 @@ def build_pooled_wingcal(filtername, basepath='/blue/adamginsburg/adamginsburg/j
     overrides the selection (the caller has already made it).
     """
     if files is None:
-        files, _report = select_wingcal_calibrator_files(
+        files, report = select_wingcal_calibrator_files(
             filtername, basepath, phase=phase)
         print(f"build_pooled_wingcal: {filtername}: "
-              f"{format_phase_report(_report, what='wingcal-calibrator')}",
+              f"{format_phase_report(report, what='wingcal-calibrator')}",
               flush=True)
     if not files:
         return None
     rows = []
+    methods, psfmodels = set(), {}
+    n_empty, n_unread = 0, 0
     for f in files:
         try:
-            tt = Table.read(f)
+            # format='fits': a file that is not FITS raises OSError here, not
+            # the registry's "format could not be identified" error.
+            tt = Table.read(f, format='fits')
         except (OSError, ValueError) as err:
             print(f"WARNING: unreadable wingcal-calibrator file {f}: {err}")
+            n_unread += 1
             continue
+        methods.add(str(tt.meta.get(WINGCAL_METHOD_KEY, 'unstamped')))
+        if not len(tt):
+            n_empty += 1
+        if len(tt):
+            _pm = str(tt.meta.get('PSFMODEL', 'unrecorded'))
+            psfmodels[_pm] = psfmodels.get(_pm, 0) + 1
         has_mad = 'ratio_madstd' in tt.colnames
         for row in tt:
             rows.append((int(row['rmask_px']), float(row['ratio_median']),
@@ -4198,8 +4245,27 @@ def build_pooled_wingcal(filtername, basepath='/blue/adamginsburg/adamginsburg/j
                           'n_frames'])
     pooled.meta['band'] = filtername.lower()
     pooled.meta['WCALSEL'] = satstar_phase_selection_signature(files)
+    # How the pooled files were measured, and with which PSF model: a C(r)
+    # measured with one PSF grid is wrong for fluxes fitted with another
+    # (STPSF vs STPSF+EPSFCORE differ by ~0.07 at r = 3-6 px in F480M).
+    pooled.meta[WINGCAL_METHOD_KEY] = ','.join(sorted(methods))
+    pooled.meta['WCPSFMOD'] = ','.join(f'{k}:{v}' for k, v in sorted(psfmodels.items()))
+    if len(psfmodels) > 1:
+        print(f"WARNING: build_pooled_wingcal: {filtername}: the pooled "
+              f"calibrator files were fitted with different PSF models "
+              f"({pooled.meta['WCPSFMOD']}); the C(r) mixes them", flush=True)
     pooled.meta['WCALPHS'] = _wingcal_phase_token(phase)
     pooled.meta['NWCALSRC'] = len(files)
+    # What the selection left out, so a partial refit that narrows the pool
+    # is visible in the table: files of another method, unstamped files left
+    # out beside stamped ones, unreadable files, and the pooled files that
+    # held no bucket (frames that measured no calibrator).
+    _split = (report or {}).get('method', {})
+    pooled.meta['WCNOTHER'] = len(_split.get('other', ()))
+    pooled.meta['WCNLEGCY'] = (0 if _split.get('legacy_used', True)
+                               else len(_split.get('legacy', ())))
+    pooled.meta['WCNUNRD'] = len(_split.get('unreadable', ())) + n_unread
+    pooled.meta['WCNEMPTY'] = n_empty
     if write:
         outfn = pooled_wingcal_path(basepath, filtername, phase)
         try:
@@ -4227,11 +4293,26 @@ def load_pooled_wingcal(filtername, basepath, phase=None):
     refit with changed satstar code rewrites the calibrator files, and their
     newer mtimes trigger the rebuild.  A table with no ``ratio_se`` column
     (written before #1041) is rebuilt too.
+
+    With no calibrator file on the tree at all (per-frame products cleaned
+    up), a table already on disk is used as written.  When calibrator files
+    exist but the selection leaves every one out (another method, or
+    unreadable), or every pooled file is empty, there is no table: an older
+    one on disk was built from files the current run does not accept.
     """
     files, report = select_wingcal_calibrator_files(filtername, basepath,
                                                     phase=phase)
     pooled_fn = pooled_wingcal_path(basepath, filtername, phase)
     if not files:
+        _split = report.get('method', {})
+        _n_other = len(_split.get('other', ()))
+        _n_unrd = len(_split.get('unreadable', ()))
+        if _n_other or _n_unrd:
+            print(f"load_pooled_wingcal: every {filtername} calibrator file "
+                  f"was left out ({_n_other} of another method, {_n_unrd} "
+                  f"unreadable); no pooled table, and the older table "
+                  f"{pooled_fn} is not reused", flush=True)
+            return None
         # No calibrator file to rebuild from (a tree whose per-frame products
         # were cleaned up): a table already on disk is all there is.
         if os.path.exists(pooled_fn):
@@ -4262,7 +4343,7 @@ def load_pooled_wingcal(filtername, basepath, phase=None):
     print(f"build_pooled_wingcal: {filtername}: "
           f"{format_phase_report(report, what='wingcal-calibrator')}", flush=True)
     return build_pooled_wingcal(filtername, basepath=basepath, write=True,
-                                phase=phase, files=files)
+                                phase=phase, files=files, report=report)
 
 
 #: Header keys that record which pooled C(r) table a catalog's satstar fluxes
@@ -4281,7 +4362,8 @@ def load_pooled_wingcal(filtername, basepath, phase=None):
 #: ``WCMAXSE``: the ``ratio_se`` gate in force.  ``replace_saturated`` adds
 #: ``WCROWSRC`` (:func:`_copy_wingcal_provenance`), and writes ``WCSHA =
 #: 'unrecorded'`` for a satstar table that predates these keys.
-WINGCAL_PROVENANCE_KEYS = ('WCSHA', 'WCTABLE', 'WCNAPP', 'WCSEL', 'WCMAXSE')
+WINGCAL_PROVENANCE_KEYS = ('WCSHA', 'WCTABLE', 'WCNAPP', 'WCSEL', 'WCMAXSE',
+                           'WCHOLDR')
 
 #: Frozen copies of applied pooled C(r) tables live here, under
 #: ``{basepath}/catalogs``.  A subdirectory, so no ``catalogs/*`` glob sees them.
@@ -4354,7 +4436,7 @@ def freeze_pooled_wingcal(pooled, filtername, basepath, phase=None,
 
 
 def _set_wingcal_provenance(satstar_cat, sha='none', table='', n_applied=0,
-                            selection='', max_se=None):
+                            selection='', max_se=None, hold_r=None):
     """Stamp :data:`WINGCAL_PROVENANCE_KEYS` on ``satstar_cat.meta``."""
     satstar_cat.meta['WCSHA'] = sha
     satstar_cat.meta['WCTABLE'] = table
@@ -4362,6 +4444,8 @@ def _set_wingcal_provenance(satstar_cat, sha='none', table='', n_applied=0,
     satstar_cat.meta['WCSEL'] = selection
     satstar_cat.meta['WCMAXSE'] = float(wingcal_max_se() if max_se is None
                                         else max_se)
+    # the largest bucket radius applied (0: every bucket), wingcal.HOLD_ENV
+    satstar_cat.meta['WCHOLDR'] = float(hold_r or 0.0)
 
 
 def apply_pooled_wingcal(satstar_cat, filtername,
@@ -4387,16 +4471,18 @@ def apply_pooled_wingcal(satstar_cat, filtername,
     per-band table has been rebuilt by a later run."""
     if satstar_cat is None:
         return satstar_cat
+    hold_r = wingcal_hold_radius(filtername)
     if ('wingcal_ratio' not in satstar_cat.colnames
             or 'wingcal_rmask' not in satstar_cat.colnames):
-        _set_wingcal_provenance(satstar_cat)
+        _set_wingcal_provenance(satstar_cat, hold_r=hold_r)
         return satstar_cat
     pooled = load_pooled_wingcal(filtername, basepath, phase=phase)
     satstar_cat['wingcal_pooled'] = np.zeros(len(satstar_cat), dtype=bool)
     _set_wingcal_provenance(
         satstar_cat,
         selection=('' if pooled is None
-                   else str(pooled.meta.get('WCALSEL', ''))))
+                   else str(pooled.meta.get('WCALSEL', ''))),
+        hold_r=hold_r)
     if pooled is None or len(pooled) == 0:
         return satstar_cat
     ratio_now = np.asarray(satstar_cat['wingcal_ratio'], float)
@@ -4422,6 +4508,12 @@ def apply_pooled_wingcal(satstar_cat, filtername,
     else:
         print(f"apply_pooled_wingcal: {filtername}: table has no ratio_se; "
               f"applying it without the SE gate")
+    held = ~wingcal_hold_bucket_mask(rs, filtername)
+    if held.any():
+        print(f"apply_pooled_wingcal: {filtername}: C held at "
+              f"r={wingcal_hold_radius(filtername):g} px ({WINGCAL_HOLD_ENV}); "
+              f"bucket(s) r={rs[held].astype(int).tolist()} not applied")
+        rs, vs = rs[~held], vs[~held]
     if rs.size == 0:
         return satstar_cat
     ratio = interp_wingcal_ratio(rmask[need], rs, vs)
@@ -4438,7 +4530,8 @@ def apply_pooled_wingcal(satstar_cat, filtername,
                                         field=field)
     _set_wingcal_provenance(satstar_cat, sha=sha, table=frozen,
                             n_applied=int(need.sum()),
-                            selection=str(pooled.meta.get('WCALSEL', '')))
+                            selection=str(pooled.meta.get('WCALSEL', '')),
+                            hold_r=hold_r)
     print(f"apply_pooled_wingcal: {int(need.sum())} satstar row(s) in "
           f"{filtername} calibrated from the pooled C(r) "
           f"(median ratio {np.median(ratio):.3f}; table sha256 {sha[:12]})")

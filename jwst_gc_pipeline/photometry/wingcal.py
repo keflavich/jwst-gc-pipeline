@@ -31,6 +31,117 @@ FLOOR_MIN_STARS = 5
 # fits are noise, and dividing a flux by it is meaningless.
 MIN_RATIO = 0.5
 
+#: Columns of a per-frame ``*_wingcal_calibrators.fits`` (one row per bucket).
+CALIBRATOR_COLUMNS = ('rmask_px', 'ratio_median', 'n_stars', 'ratio_madstd')
+#: Header key of a calibrator file naming how its buckets were measured.
+METHOD_KEY = 'WCMETHOD'
+#: Version of the per-frame calibrator measurement
+#: (``saturated_star_finding._wing_selfcal``) that a calibrator file records
+#: under :data:`METHOD_KEY`.  Bump it whenever that measurement changes, so
+#: the cross-frame pool never mixes files measured two ways.
+METHOD_VERSION = 'wsc1'
+
+
+def wingcal_method_signature():
+    """What a calibrator file written now records under :data:`METHOD_KEY`."""
+    return METHOD_VERSION
+
+
+def empty_calibrator_table():
+    """A calibrator table with the bucket columns and no rows: what a frame
+    that measured no calibrator writes, so a rerun replaces the previous
+    run's file instead of leaving it for the pool."""
+    from astropy.table import Table
+    return Table(names=CALIBRATOR_COLUMNS, dtype=(int, float, int, float))
+
+
+def split_calibrators_by_method(methods, want=None):
+    """Which calibrator files a pool may read, by their recorded method.
+
+    ``methods`` maps each file to its :data:`METHOD_KEY` value, or None for a
+    file that records none (written before the key existed).  A file of
+    another method is always left out.  An unstamped file is left out when any
+    file of the current method (``want``, default
+    :func:`wingcal_method_signature`) is in the selection: on a tree that is
+    being regenerated, an unstamped file is one the new code has not yet
+    rewritten (a frame it has not reached, or a frame whose earlier run left
+    a file the new one did not replace).  With no current-method file at all
+    the unstamped files are kept, so a tree that was never rerun keeps its
+    pool.
+
+    Returns ``(keep, report)``: ``keep`` in the input order; ``report`` has
+    ``current``, ``legacy`` and ``other`` (lists of files) and ``legacy_used``.
+    """
+    want = wingcal_method_signature() if want is None else want
+    current = [f for f, m in methods.items() if m == want]
+    legacy = [f for f, m in methods.items() if m is None]
+    other = [f for f, m in methods.items() if m is not None and m != want]
+    legacy_used = not current
+    keep = [f for f in methods
+            if methods[f] == want or (legacy_used and methods[f] is None)]
+    return keep, dict(current=current, legacy=legacy, other=other,
+                      legacy_used=legacy_used)
+
+
+#: Env: the largest r_mask bucket [px] applied, per filter, as a comma list
+#: ``FILTER:R`` (``'F480M:5'``).  The hold works on the measured BUCKETS:
+#: every bucket with ``rmask_px > R`` is dropped before
+#: :func:`interp_wingcal_ratio`, which then holds C at the largest remaining
+#: bucket for every larger r_mask.  That is C(R) when bucket R itself is
+#: measured and passes the standard-error gate; otherwise it is the largest
+#: bucket below R (no interpolation up to R).  The buckets are the integer
+#: radii ``_wing_selfcal`` measures (10678 F480M production m7 table: 3, 4,
+#: 5, ... px, bucket 5 from 1145 stars in 277 frames), so ``F480M:5`` holds
+#: at C(5).  An empty value applies every bucket in every filter.
+HOLD_ENV = 'SATSTAR_WINGCAL_HOLD_R'
+#: Default: no hold.  The 10678 F480M evidence for a 5 px hold (benchmark
+#: satstar track, 12-23): beyond 5 px the pooled C(r) over-corrects real
+#: saturated stars and injected ones against DOLPHOT, CrowdPhot and the
+#: injected truth.  The evidence suggests why: the calibrators are 1-3 mag
+#: fainter than the stars the table corrects, and beyond r ~ 5 px their
+#: masked fit may see mostly the fit box's neighbour and background light,
+#: which would inflate C(r) for a faint calibrator more than for a bright
+#: satstar (the masked-to-truth ratio changes by 0.1-0.4 with the background
+#: annulus alone).  It is one program's evidence, so the hold is set per
+#: recipe (``SATSTAR_WINGCAL_HOLD_R=F480M:5``) rather than for every field.
+HOLD_DEFAULT = ''
+
+
+def wingcal_hold_radius(filtername, environ=None):
+    """The largest bucket radius [px] applied for ``filtername``, or None
+    (every bucket).  Read from :data:`HOLD_ENV` (default
+    :data:`HOLD_DEFAULT`).  Raises ValueError on a malformed entry."""
+    env = os.environ if environ is None else environ
+    spec = env.get(HOLD_ENV, HOLD_DEFAULT)
+    want = str(filtername or '').strip().upper()
+    for item in str(spec).split(','):
+        item = item.strip()
+        if not item:
+            continue
+        filt, sep, rad = item.partition(':')
+        if not sep:
+            raise ValueError(f"{HOLD_ENV}: entry {item!r} is not FILTER:R")
+        try:
+            radius = float(rad)
+        except ValueError as err:
+            raise ValueError(f"{HOLD_ENV}: entry {item!r} has no numeric "
+                             f"radius") from err
+        if not np.isfinite(radius) or radius <= 0:
+            raise ValueError(f"{HOLD_ENV}: entry {item!r} needs a radius > 0")
+        if filt.strip().upper() == want:
+            return radius
+    return None
+
+
+def hold_bucket_mask(rs, filtername, environ=None):
+    """True for the buckets of radius ``rs`` that are applied for
+    ``filtername`` (all of them unless :func:`wingcal_hold_radius` is set)."""
+    rs = np.asarray(rs, dtype=float)
+    r_hold = wingcal_hold_radius(filtername, environ)
+    if r_hold is None:
+        return np.ones(rs.shape, dtype=bool)
+    return rs <= r_hold
+
 
 def wingcal_max_se():
     """Largest bucket standard error that is applied.
