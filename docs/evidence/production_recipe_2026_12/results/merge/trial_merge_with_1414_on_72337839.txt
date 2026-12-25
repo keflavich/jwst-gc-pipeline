@@ -1,0 +1,28 @@
+# trial merge onto origin/main 72337839, default order with #1414 right after #1411 (2026-12-04T07:28:31-05:00)
+#1360 mergedcat-residual-guards: clean
+#1361 mergedcat-residual-footprint-mask: clean
+#1362 satstar-dao-restore: clean
+#1364 footprint-mask-ring-zone: clean
+#1368 satstar-sidelobe-frac: clean
+#1369 satstar-sidelobe-maskable: clean
+#1370 footprint-mask-rejected-satstars: clean
+#1372 footprint-mask-dqsat: clean
+#1373 footprint-mask-edge-band: clean
+#1374 positive-spike-pixel-mask: clean
+#1392 spike-finder-tolerate-unusable: clean
+#1375 footprint-mask-ring-tier2: clean
+#1406 footprint-mask-kfac-per-band: clean
+#1367 single-exposure-ramp-events: CONFLICT in jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py jwst_gc_pipeline/photometry/single_exposure_events.py
+#1408 negpix-saturated-f212n: CONFLICT in jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py jwst_gc_pipeline/photometry/single_exposure_events.py
+#1365 merge-pair-rescue: clean
+#1366 dedup-nonpositive-winner: clean
+#1371 satstar-fitter-maxiters: CONFLICT in SATURATED_PIXEL_HANDLING.md jwst_gc_pipeline/reduction/saturated_star_finding.py
+#1394 near-saturation-continuous: CONFLICT in jwst_gc_pipeline/photometry/cataloging.py
+#1395 merge-partial-box-weight: clean
+#1410 satstar-snowball-veto: CONFLICT in jwst_gc_pipeline/photometry/merge_catalogs.py
+#1411 footprint-mask-snowball-veto: clean
+#1414 satstar-replace-single-exposure-guard: CONFLICT in SATURATED_PIXEL_HANDLING.md jwst_gc_pipeline/photometry/merge_catalogs.py jwst_gc_pipeline/photometry/tests/test_merge_catalogs_regressions.py
+#1376 relaxed-bright-seeds: clean
+#1413 bright-seed-frac-perband: clean
+#1377 companion-keep-far: clean
+trial tip: 34d09600

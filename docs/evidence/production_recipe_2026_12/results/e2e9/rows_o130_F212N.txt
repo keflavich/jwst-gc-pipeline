@@ -1,0 +1,6 @@
+# o130 F212N
+vetted: {'n_e8': 252609, 'n_e9': 252609, 'e9_not_e8_1mas': 0, 'e8_not_e9_1mas': 0, 'added_005': 0, 'lost_005': 0}
+raw: {'n_e8': 277193, 'n_e9': 277194, 'e9_not_e8_1mas': 1, 'e8_not_e9_1mas': 0, 'added_005': 1, 'lost_005': 0}
+bright seeds e8 9 {'RBSNRMIN': 30.0}, e9 10 {'RBSNRMIN': 30.0, 'RBFRACMN': 0.7, 'RBSATEXC': 3.0}; sites {'floor': 1, 'excl': 0, 'rep_e8_only': 0, 'rep_e9_only': 0, 'n_rep_e8': 2822, 'n_rep_e9': 2822}
+added vetted rows (0.05"): 0 {}
+lost vetted rows (0.05"): 0 {}

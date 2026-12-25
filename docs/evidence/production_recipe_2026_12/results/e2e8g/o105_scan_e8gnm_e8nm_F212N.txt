@@ -1,0 +1,7 @@
+# o105 F212N: box 13, leftover threshold 100.0, crater threshold 100.0; mosaic (4737, 11440); source e8gnm, references ['e8nm']
+## features of e8gnm (n_left 113, n_crater 79) against the e8nm extremum in the same box (regressions)
+  leftover: 113 features; e8nm below the threshold and >1.5x lower (regressions): 0; e8nm >1.5x lower but above the threshold: 0; within 1.5x: 98; e8nm >1.5x higher: 15
+  crater  : 79 features; e8nm below the threshold and >1.5x lower (regressions): 0; e8nm >1.5x lower but above the threshold: 0; within 1.5x: 71; e8nm >1.5x higher: 8
+## features of e8nm (n_left 113, n_crater 79) against the e8gnm extremum in the same box (improvements)
+  leftover: 113 features; e8gnm below the threshold and >1.5x lower (improvements): 0; e8gnm >1.5x lower but above the threshold: 0; within 1.5x: 98; e8gnm >1.5x higher: 15
+  crater  : 79 features; e8gnm below the threshold and >1.5x lower (improvements): 0; e8gnm >1.5x lower but above the threshold: 0; within 1.5x: 71; e8gnm >1.5x higher: 8
