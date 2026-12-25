@@ -191,6 +191,10 @@ SURVEYS = (
      'https://starformation.astro.ufl.edu/avm_images/jwst_miri_hips/',
      'the mid-infrared mosaic over the same fields — different sky at a '
      'different wavelength, not a rendering of the layer above'),
+    ('Roman GC first look',
+     'https://starformation.astro.ufl.edu/avm_images/Roman_FirstLook_GalacticCenter_hips/',
+     'NASA Roman first-look color image of the Galactic Center — not JWST data; '
+     'covers only the center'),
 )
 
 

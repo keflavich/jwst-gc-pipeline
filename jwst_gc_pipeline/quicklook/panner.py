@@ -88,6 +88,12 @@ PRODUCTS = (
      'overlap': 'jwst_gc_treasury_vminmax_satfill_hips',
      'note':'R = MIRI <b>F770W</b>, G = <b>F480M</b>, B = <b>F212N</b>, '
              'where MIRI and NIRCam overlap'},
+    {'key': 'roman', 'label': 'Roman first look',
+     'hips': 'Roman_FirstLook_GalacticCenter_hips',
+     'layers': 'RGB_480-mean-212_vminmax', 'centre': 'nircam',
+     'coverage': True,
+     'note': 'tile pointings over the NASA <b>Roman</b> first-look color '
+             'image (not JWST data)'},
 )
 
 #: Degrees across the viewport.  The HiPS is order 14, so its pixels are about
