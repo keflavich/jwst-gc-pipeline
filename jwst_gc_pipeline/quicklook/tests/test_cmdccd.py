@@ -685,3 +685,102 @@ def test_the_page_script_cycles_hovers_and_pins_on_a_real_build(built, tmp_path)
     assert log['esc']['pinned'] is None and log['esc']['label'].startswith('Whole footprint')
     assert log['toggled']['pinned'] is None
     assert log['offgrid']['hovered'] is None
+
+
+_BOOT_HARNESS = r"""
+const fs = require('fs'), vm = require('vm'), path = require('path');
+const outDir = process.argv[2];
+const html = fs.readFileSync(path.join(outDir, 'cmd_ccd_explorer.html'), 'utf8');
+const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+  .map(m => m[1]).find(s => s.includes('DATA_URL'));
+function element(id) {
+  return {id, value: '', textContent: '', checked: true, width: 520, height: 420,
+          handlers: {}, addEventListener(t, f) { this.handlers[t] = f; },
+          getContext() { return ctx; },
+          getBoundingClientRect() { return {left: 0, top: 0, width: 400, height: 400}; }};
+}
+const ctx = new Proxy({}, {get: () => () => ({width: 10}), set: () => true});
+const els = {};
+const document = {getElementById: id => (els[id] = els[id] || element(id))};
+const win = {handlers: {}, addEventListener(t, f) { win.handlers[t] = f; }};
+// Everything the page asks of the sky viewer, in order.
+const calls = [], layers = [];
+function hips(url, opts) {
+  const L = {url, opts, opacity: [], setOpacity(o) { this.opacity.push(o); }};
+  layers.push(L);
+  return L;
+}
+const aladinStub = {
+  pix2world: () => null, removeOverlay() {}, gotoRaDec() {}, setFoV() {},
+  addOverlay() { calls.push({call: 'addOverlay'}); },
+  setBaseImageLayer(h) { calls.push({call: 'setBaseImageLayer', layer: layers.indexOf(h)}); },
+  setOverlayImageLayer(h, id) {
+    calls.push({call: 'setOverlayImageLayer', layer: layers.indexOf(h), id});
+  }};
+const A = {init: Promise.resolve(),
+           aladin(div, opts) { calls.push({call: 'aladin', div, opts}); return aladinStub; },
+           graphicOverlay: () => ({add() {}, removeAll() {}}), polygon: () => ({}),
+           HiPS: hips};
+function fetch(url) {
+  const body = fs.readFileSync(path.join(outDir, url), 'utf8');
+  return Promise.resolve({ok: true, json: () => Promise.resolve(JSON.parse(body))});
+}
+const warnings = [];
+const sandbox = {document, window: win, A, fetch, Promise, Math, JSON, Object, isFinite,
+                 setTimeout, console: {log() {}, warn(m) { warnings.push(String(m)); },
+                                       error(m) { warnings.push(String(m)); }}};
+vm.createContext(sandbox);
+vm.runInContext(script, sandbox);
+(async () => {
+  for (let i = 0; i < 5; i++) await new Promise(r => setTimeout(r, 20));
+  const out = {calls, warnings,
+               layers: layers.map(L => ({url: L.url, opts: L.opts, opacity: L.opacity}))};
+  process.stdout.write(JSON.stringify(out));
+})();
+"""
+
+
+@pytest.mark.skipif(shutil.which('node') is None, reason='node not installed')
+def test_the_page_boots_on_roman_f184_over_vvv_with_the_jwst_layers_off(built, tmp_path):
+    """The page's own boot, run under node against the synthetic build with
+    the sky viewer recorded: the viewer is created on the VVV survey (the
+    fallback), the Roman F184 layer then replaces it as the base and is
+    never dimmed, and every JWST layer is attached as an overlay and set to
+    opacity 0 -- the state a visitor sees before touching the layer list."""
+    js = tmp_path / 'boot.js'
+    js.write_text(_BOOT_HARNESS)
+    res = subprocess.run(['node', str(js), str(built['out'])],
+                         capture_output=True, text=True, timeout=60)
+    assert res.returncode == 0, res.stderr
+    rec = json.loads(res.stdout)
+    assert rec['warnings'] == []
+    calls, layers = rec['calls'], rec['layers']
+
+    made = [c for c in calls if c['call'] == 'aladin']
+    assert len(made) == 1
+    assert made[0]['div'] == '#sky'
+    assert made[0]['opts']['survey'] == cmdccdview.BASE_SURVEY
+    assert made[0]['opts']['cooFrame'] == 'galactic'
+
+    base = [c for c in calls if c['call'] == 'setBaseImageLayer']
+    assert len(base) == 1
+    b = layers[base[0]['layer']]
+    assert b['url'] == cmdccdview.BACKGROUND_HIPS[0]
+    assert b['opts']['name'] == cmdccdview.BACKGROUND_HIPS[1]
+    assert b['opts']['imgFormat'] == 'png'
+    assert b['opacity'] == []                       # the background is never dimmed
+
+    over = [c for c in calls if c['call'] == 'setOverlayImageLayer']
+    assert [c['id'] for c in over] == [i for i, _, _ in cmdccdview.HIPS_LAYERS]
+    for c, (_, url, name) in zip(over, cmdccdview.HIPS_LAYERS):
+        L = layers[c['layer']]
+        assert (L['url'], L['opts']['name']) == (url, name)
+        assert L['opts']['imgFormat'] == 'png', name
+        assert L['opacity'] and L['opacity'][-1] == 0, name
+
+    # Base first, overlays after: the viewer exists before either, and no
+    # overlay is attached while VVV is still the base.
+    order = [c['call'] for c in calls]
+    assert order.index('aladin') < order.index('setBaseImageLayer') \
+        < order.index('setOverlayImageLayer')
+    assert len(layers) == 1 + len(cmdccdview.HIPS_LAYERS)    # no stray HiPS objects
