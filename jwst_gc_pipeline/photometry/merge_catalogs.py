@@ -5482,6 +5482,34 @@ def _write_satstar_photometry(cat, satstar_cat, idx_cat, idx_sat):
             cat[colname][idx_cat] = satstar_cat[colname][idx_sat]
 
 
+def _rescale_derived_photometry(cat, idx, flux_ratio, rel_err):
+    """Move the derived photometry of rows whose flux was just multiplied by
+    ``flux_ratio`` (the gray-zone clip correction, #1499).
+
+    ``rel_err`` is the rows' new fractional flux error; where it is NaN the
+    error columns are left as they are.  Columns the catalog lacks are skipped
+    (the per-band call's tables carry none of them).
+    """
+    flux_ratio = np.asarray(flux_ratio, float)
+    rel_err = np.asarray(rel_err, float)
+    has_err = np.isfinite(rel_err)
+    if 'flux_jy' in cat.colnames:
+        new_jy = np.asarray(cat['flux_jy'], float)[idx] * flux_ratio
+        cat['flux_jy'][idx] = new_jy
+        if 'eflux_jy' in cat.colnames:
+            cat['eflux_jy'][idx] = np.where(
+                has_err, new_jy * rel_err,
+                np.asarray(cat['eflux_jy'], float)[idx])
+    dmag = 2.5 * np.log10(flux_ratio)
+    for colname in ('mag_ab', 'mag_vega'):
+        if colname in cat.colnames:
+            cat[colname][idx] = np.asarray(cat[colname], float)[idx] - dmag
+    if 'emag_ab' in cat.colnames:
+        cat['emag_ab'][idx] = np.where(
+            has_err, 2.5 / np.log(10) * rel_err,
+            np.asarray(cat['emag_ab'], float)[idx])
+
+
 def replace_saturated(cat, filtername, radius=None, target='brick',
                       fwhm_basepath=None,
                       basepath='/blue/adamginsburg/adamginsburg/jwst/brick/',
@@ -6023,7 +6051,10 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
             if _ok.any():
                 _idx = np.where(_ok)[0]
                 _dflux = _rflux[_mi][_idx] - _catflux[_idx]
+                # before the write below: _catflux can be a view of cat['flux']
+                _ratio = _rflux[_mi][_idx] / _catflux[_idx]
                 cat['flux'][_idx] = _rflux[_mi][_idx]
+                _relerr = np.full(len(_idx), np.nan)
                 for _ec in ('dflux', 'flux_err', 'eflux'):
                     if _ec in cat.colnames:
                         _olde = np.asarray(cat[_ec], float)[_idx]
@@ -6032,7 +6063,12 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
                                      _rferr[_mi][_idx], _olde),
                             0.5 * np.abs(_dflux))
                         cat[_ec][_idx] = _newe
+                        _relerr = _newe / _rflux[_mi][_idx]
                         break
+                # The cross-band call's tables already carry flux_jy / mag_*
+                # derived from the clipped flux, and nothing recomputes them
+                # afterwards: move them with the adopted flux (#1499).
+                _rescale_derived_photometry(cat, _idx, _ratio, _relerr)
                 _clip_corr[_idx] = True
                 _clip_corr_mag[_idx] = _dmag[_idx]
                 print(f"satstar gray-zone clip correction: adopted the rejected "

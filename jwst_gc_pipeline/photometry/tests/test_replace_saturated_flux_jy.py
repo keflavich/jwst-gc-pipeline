@@ -172,3 +172,68 @@ def test_catalog_without_pixel_area_gets_nan_flux_jy_not_an_error(tmp_path, monk
     assert bool(cat[0]['replaced_saturated']) and bool(cat[1]['replaced_saturated'])
     for colname in ('flux_jy', 'eflux_jy', 'mag_ab'):
         assert np.all(np.isnan(np.asarray(cat[colname], float))), colname
+
+
+def _rejected(flux, flux_err, reason='implied_peak_gate', qfit=0.5):
+    """One gate-rejected satstar candidate on the catalog row."""
+    return Table({'skycoord_fit': SkyCoord([RA0] * u.deg, [DEC0] * u.deg),
+                  'flux_fit': [flux], 'flux_err': [flux_err],
+                  'reject_reason': [reason], 'qfit': [qfit]})
+
+
+def test_gray_zone_correction_moves_flux_jy_and_magnitudes_with_the_flux(
+        tmp_path, monkeypatch):
+    """The gray-zone clip correction adopts a rejected wing-fit flux 0.02-0.5
+    mag brighter.  In the cross-band call the row's flux_jy / mag_* were
+    derived from the clipped flux, so they must move with it (production m7:
+    101 F212N + 767 F480M corrected rows kept the clipped flux_jy and mag_ab)."""
+    monkeypatch.setattr(MC, 'load_rejected_satstar_catalog',
+                        lambda *a, **k: _rejected(1100.0, 8.0))
+    # the accepted satstar is 10" away: appended, never matched to the row
+    cat = _replace(tmp_path, monkeypatch, _catalog('flux'),
+                   _satstars([10.0], [5000.0], [12.0]))
+    row = cat[0]
+    assert not bool(row['replaced_saturated'])
+    assert bool(row['satclip_corrected'])
+    assert float(row['flux']) == pytest.approx(1100.0)
+    new_err = np.hypot(8.0, 0.5 * 100.0)
+    assert float(row['dflux']) == pytest.approx(new_err)
+    _assert_photometry_of(row, 1100.0, new_err)
+    assert float(row['satclip_corr_mag']) == pytest.approx(
+        2.5 * np.log10(1100.0 / 1000.0))
+    # the appended satstar row is untouched by the correction
+    _assert_photometry_of(cat[1], 5000.0, 12.0)
+
+
+def test_gray_zone_correction_without_derived_columns_still_corrects_flux(
+        tmp_path, monkeypatch):
+    """The per-band call's tables have no flux_jy / mag_*: only the flux and
+    its error change, and no column is invented."""
+    monkeypatch.setattr(MC, 'load_rejected_satstar_catalog',
+                        lambda *a, **k: _rejected(1100.0, 8.0))
+    cat = _catalog('flux')
+    for colname in ('flux_jy', 'eflux_jy', 'mag_ab', 'mag_vega', 'emag_ab'):
+        cat.remove_column(colname)
+    cat = _replace(tmp_path, monkeypatch, cat, _satstars([10.0], [5000.0], [12.0]))
+    assert bool(cat[0]['satclip_corrected'])
+    assert float(cat[0]['flux']) == pytest.approx(1100.0)
+    for colname in ('flux_jy', 'eflux_jy', 'mag_ab', 'mag_vega', 'emag_ab'):
+        assert colname not in cat.colnames
+
+
+def test_gray_zone_correction_without_flux_error_keeps_the_error_columns(
+        tmp_path, monkeypatch):
+    """No flux-error column: there is no new error to propagate, so
+    eflux_jy / emag_ab keep their values while flux_jy / mag_* move."""
+    monkeypatch.setattr(MC, 'load_rejected_satstar_catalog',
+                        lambda *a, **k: _rejected(1100.0, 8.0))
+    cat = _catalog('flux')
+    cat.remove_column('dflux')
+    old_ejy, old_emag = float(cat['eflux_jy'][0]), float(cat['emag_ab'][0])
+    cat = _replace(tmp_path, monkeypatch, cat, _satstars([10.0], [5000.0], [12.0]))
+    row = cat[0]
+    assert bool(row['satclip_corrected'])
+    assert float(row['flux_jy']) == pytest.approx(_jy(1100.0), rel=1e-9)
+    assert float(row['mag_ab']) == pytest.approx(_abmag(1100.0), abs=1e-9)
+    assert float(row['eflux_jy']) == pytest.approx(old_ejy, rel=1e-12)
+    assert float(row['emag_ab']) == pytest.approx(old_emag, rel=1e-12)
