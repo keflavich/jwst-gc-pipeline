@@ -237,3 +237,40 @@ def test_gray_zone_correction_without_flux_error_keeps_the_error_columns(
     assert float(row['mag_ab']) == pytest.approx(_abmag(1100.0), abs=1e-9)
     assert float(row['eflux_jy']) == pytest.approx(old_ejy, rel=1e-12)
     assert float(row['emag_ab']) == pytest.approx(old_emag, rel=1e-12)
+
+
+
+
+def _catalog_two_rows(flavour):
+    """Two clipped daophot rows 3" apart (RA0, DEC0 and DEC0 + 3"), each with
+    photometry derived from its own flux."""
+    fluxcol, errcol = (('flux', 'dflux') if flavour == 'flux'
+                       else ('flux_fit', 'flux_err'))
+    fluxes, errs = np.array([1000.0, 2000.0]), np.array([5.0, 6.0])
+    jy, ejy = _jy(fluxes), _jy(errs)
+    cat = Table({'skycoord': SkyCoord([RA0, RA0] * u.deg,
+                                      [DEC0, DEC0 + 3.0 / 3600.0] * u.deg),
+                 fluxcol: fluxes, errcol: errs,
+                 'flux_jy': jy * u.Jy, 'eflux_jy': ejy * u.Jy,
+                 'mag_ab': (-2.5 * np.log10(jy) + MC.ABMAG_OFFSET) * u.mag,
+                 'mag_vega': (-2.5 * np.log10(jy / ZEROPOINT_JY)) * u.mag,
+                 'emag_ab': (2.5 / np.log(10) * ejy / jy) * u.mag})
+    cat.meta['pixelscale_deg2'] = AREA_DEG2 * u.deg ** 2
+    return cat
+
+
+@pytest.mark.parametrize('flavour', ['flux', 'flux_fit'])
+def test_two_matched_rows_each_get_the_photometry_of_their_own_satstar(
+        tmp_path, monkeypatch, flavour):
+    """Two catalog rows both replaced, the satstars listed in the opposite order
+    to the rows: each row must end up with the flux_jy / eflux_jy / mag_* of the
+    star it matched, not those of its neighbour (a single matched row cannot
+    tell an index mix-up from a correct write)."""
+    sat = _satstars([3.0, 0.0], [7000.0, 5000.0], [15.0, 12.0])
+    cat = _replace(tmp_path, monkeypatch, _catalog_two_rows(flavour), sat)
+    assert len(cat) == 2
+    assert all(np.asarray(cat['replaced_saturated'], bool))
+    assert float(cat[0]['flux']) == pytest.approx(5000.0)
+    assert float(cat[1]['flux']) == pytest.approx(7000.0)
+    _assert_photometry_of(cat[0], 5000.0, 12.0)
+    _assert_photometry_of(cat[1], 7000.0, 15.0)
