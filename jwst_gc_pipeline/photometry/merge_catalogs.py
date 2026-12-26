@@ -5464,6 +5464,24 @@ def _fill_satstar_added_columns(satstar_toadd, cat):
               f"ensemble instead of a NaN fill", flush=True)
 
 
+#: photometry columns ``replace_saturated`` derives from the satstar flux.  A
+#: matched row gets each one the catalog carries; appended rows carry them
+#: through ``satstar_toadd``.
+_SATSTAR_DERIVED_PHOT_COLS = ('flux_jy', 'eflux_jy', 'mag_ab', 'mag_vega',
+                              'emag_ab')
+
+
+def _write_satstar_photometry(cat, satstar_cat, idx_cat, idx_sat):
+    """Copy the satstar-derived photometry onto the matched catalog rows.
+
+    Reads the columns stored on ``satstar_cat`` (the table ``idx_sat`` indexes),
+    never a parallel array built before the satfinite cut (#1499).
+    """
+    for colname in _SATSTAR_DERIVED_PHOT_COLS:
+        if colname in cat.colnames:
+            cat[colname][idx_cat] = satstar_cat[colname][idx_sat]
+
+
 def replace_saturated(cat, filtername, radius=None, target='brick',
                       fwhm_basepath=None,
                       basepath='/blue/adamginsburg/adamginsburg/jwst/brick/',
@@ -5618,9 +5636,18 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
         abmag_err = 2.5 / np.log(10) * np.abs(eflux_jy / flux_jy) * u.mag
     else:
         print(f"Catalog metadata lacks pixelscale_deg2 for {filtername}; skipping satstar mag conversion")
+        flux_jy = np.full(len(satstar_cat), np.nan) * u.Jy
+        eflux_jy = np.full(len(satstar_cat), np.nan) * u.Jy
         abmag = np.full(len(satstar_cat), np.nan) * u.mag
         abvega = np.full(len(satstar_cat), np.nan) * u.mag
         abmag_err = np.full(len(satstar_cat), np.nan) * u.mag
+    # Stored on the table, not kept as locals (#1499): the matched rows below
+    # read them with idx_sat, which indexes the table AFTER the satfinite cut,
+    # and appended rows carry them through satstar_toadd.  flux_jy/eflux_jy
+    # used to stay local, so the cross-band merge's second call appended rows
+    # with NaN flux_jy and left overwritten rows with their daophot flux_jy.
+    satstar_cat['flux_jy'] = flux_jy
+    satstar_cat['eflux_jy'] = eflux_jy
     satstar_cat['mag_ab'] = abmag
     satstar_cat['mag_vega'] = abvega
     satstar_cat['emag_ab'] = abmag_err
@@ -5824,12 +5851,7 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
             cat['dx'][idx_cat] = satstar_cat[xerr_colname][idx_sat]
             cat['dy'][idx_cat] = satstar_cat[yerr_colname][idx_sat]
 
-        if 'mag_ab' in cat.colnames:
-            cat['mag_ab'][idx_cat] = abmag[idx_sat]
-        if 'mag_vega' in cat.colnames:
-            cat['mag_vega'][idx_cat] = abvega[idx_sat]
-        if 'emag_ab' in cat.colnames:
-            cat['emag_ab'][idx_cat] = abmag_err[idx_sat]
+        _write_satstar_photometry(cat, satstar_cat, idx_cat, idx_sat)
 
         # ID the stars that are saturated-only (not INCluded in the orig cat)
         satstar_not_inc = np.ones(len(satstar_cat), dtype='bool')
@@ -5874,12 +5896,7 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
                 cat['x_err'][idx_cat] = satstar_cat[xerr_colname][idx_sat]
                 cat['y_err'][idx_cat] = satstar_cat[yerr_colname][idx_sat]
 
-        if 'mag_ab' in cat.colnames:
-            cat['mag_ab'][idx_cat] = abmag[idx_sat]
-        if 'mag_vega' in cat.colnames:
-            cat['mag_vega'][idx_cat] = abvega[idx_sat]
-        if 'emag_ab' in cat.colnames:
-            cat['emag_ab'][idx_cat] = abmag_err[idx_sat]
+        _write_satstar_photometry(cat, satstar_cat, idx_cat, idx_sat)
 
         # ID the stars that are saturated-only (not INCluded in the orig cat)
         satstar_not_inc = np.ones(len(satstar_cat), dtype='bool')
