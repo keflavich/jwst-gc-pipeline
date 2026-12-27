@@ -79,6 +79,37 @@ def test_forced_nbrsub_and_error_scale_columns_are_described(mw):
         assert name in text
 
 
+def test_satnbr_columns_are_described(mw):
+    # written by the joint builder on m8_dedup builds
+    # (treasury_joint_catalog.forced_satnbr_columns); not in RELEASED_COLUMNS
+    # because no released catalog carries them yet.  Pre-existing gap, found
+    # during #1502.  The names come from the code, and the radius and search
+    # limit in the text must match its constants.
+    import astropy.units as u
+    from astropy.coordinates import SkyCoord
+    from astropy.table import Table
+
+    from jwst_gc_pipeline.cmz import treasury_joint_catalog as tjc
+
+    full = Table()
+    full['skycoord_ref'] = SkyCoord([266.4, 266.4001] * u.deg,
+                                    [-28.9, -28.9] * u.deg)
+    full['forced_filled_f480m'] = [True, False]
+    full['is_saturated_f480m'] = [False, True]
+    full['replaced_saturated_f480m'] = [False, False]
+    names = sorted(c.replace('_f480m', '_{filter}')
+                   for c in tjc.forced_satnbr_columns(full, ['f480m']))
+    assert names == ['forced_satnbr_{filter}', 'satnbr_sep_{filter}']
+    text = mw.CATALOG_COLUMNS_SRC.read_text()
+    flat = ' '.join(text.split())
+    for name in names:
+        assert f'\n  {name}\n' in text
+    assert f'less than {tjc.SATNBR_RADIUS_ARCSEC:g}"' in flat
+    assert f'no such source lies within {tjc.SATNBR_MAX_SEP_ARCSEC:g}"' in flat
+    assert 'per-tile m8 tables do not carry satnbr' in flat
+    assert 'CMZSATNR' in text
+
+
 def test_cmd_default_columns_are_described(mw):
     # written on m7, m8 and m8_dedup tables (#1283); the per-tile release
     # tables and the joint catalogue built from m8_dedup carry them
@@ -93,6 +124,40 @@ def test_halo_ring_column_is_described(mw):
     text = mw.CATALOG_COLUMNS_SRC.read_text()
     assert 'halo_ring_{filter}' in text
     assert 'per-tile m8 tables do not carry halo_ring' in ' '.join(text.split())
+
+
+def test_halo_ring_fwhm_table_note_matches_the_code(mw, monkeypatch):
+    # catalog_columns.txt and the deployment checklist say the flag's FWHM
+    # table comes from the production field tree whatever --input-dir is, and
+    # that the command line cannot change it (pr-reviewer's note on #1502).
+    import inspect
+
+    from jwst_gc_pipeline.cmz import treasury_joint_catalog as tjc
+    from jwst_gc_pipeline.reduction import fwhm
+
+    base = tjc.TREASURY_BASEPATH
+    sig = inspect.signature(tjc.build_joint_catalog).parameters
+    assert sig['fwhm_basepath'].default == base
+    assert inspect.signature(tjc.halo_ring_fwhm).parameters['basepath'].default == base
+    assert base != tjc.DEFAULT_INPUT_DIR
+    options = {s for a in tjc.build_parser()._actions for s in a.option_strings}
+    assert '--input-dir' in options
+    assert '--fwhm-basepath' not in options
+    # the file the lookup reads under that basepath when it exists
+    local = os.path.join(base, 'reduction', 'fwhm_table.ecsv')
+    monkeypatch.setattr(fwhm.os.path, 'exists', lambda p: p == local)
+    assert fwhm.fwhm_table_path(base) == local
+    monkeypatch.undo()
+    columns = ' '.join(mw.CATALOG_COLUMNS_SRC.read_text().split())
+    checklist = ' '.join(
+        open(os.path.join(_REL, 'RELEASE_DEPLOYMENT_CHECKLIST.md')).read()
+        .replace('`', '').split())
+    for flat in (columns, checklist):
+        assert local in flat
+        assert 'no --fwhm-basepath' in flat
+        assert 'fwhm_basepath' in flat.replace('--fwhm-basepath', '')
+    assert f'TREASURY_BASEPATH is the production field tree {base}, not the tree of --input-dir' in checklist
+    assert 'halo_ring.fwhm_table' in columns and 'halo_ring.fwhm_table.path' in checklist
 
 
 def test_file_is_plain_ascii(mw):

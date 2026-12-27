@@ -331,6 +331,26 @@ Joint catalog (gc-treasury)
 ---------------------------
   joint_tile
       Treasury observation number (tile) whose measurement was kept.
+  satnbr_sep_{filter}
+      Only in a joint catalog built from the m8_dedup tiles (see
+      also_in_tiles), for each filter with a forced_filled_{filter} column;
+      the per-tile m8 tables do not carry satnbr columns. Distance (arcsec,
+      between skycoord_ref positions) from the source to the nearest other
+      source of the same tile that is saturated in this filter
+      (is_saturated_{filter} or replaced_saturated_{filter}). NaN when no such
+      source lies within 5". Computed from the tile's full table before
+      duplicates were removed, so the kept row carries the value from its own
+      tile. Saturated stars in other tiles are not searched: within 5" of a
+      tile edge the value can be larger than the true distance, or NaN.
+  forced_satnbr_{filter}
+      True if this filter's value is forced photometry (forced_filled_{filter}
+      True) and satnbr_sep_{filter} is less than 1". Near a saturated star,
+      part of the forced flux can come from the star's wings or diffraction
+      spikes; near_saturated_{filter}_{filter} does not necessarily mark
+      these rows. The flag marks rows to check; fluxes are unchanged and no
+      rows were removed. The radius is in the header card CMZSATNR, and the
+      radius, the 5" search limit and the number of flagged rows per filter
+      are in the .prov.json file (forced_satnbr).
   also_in_tiles
       Other tiles that detected the same source (comma-separated); empty if
       the source is in one tile only. Among duplicates the row kept is the
@@ -353,7 +373,14 @@ Joint catalog (gc-treasury)
       README). No rows were removed. The joint catalog carries the flag; the
       per-tile m8 tables do not carry halo_ring. The rule and the FWHM values
       are in the .prov.json file (halo_ring) and the header cards CMZHALRL,
-      CMZHALRH and CMZHALDM.
+      CMZHALRH and CMZHALDM. The FWHM values are read from
+      /orange/adamginsburg/jwst/gc-treasury/reduction/fwhm_table.ecsv
+      when that file exists, and from the pipeline's packaged table
+      otherwise. That holds even when the input tile catalogs come from
+      another tree: it is the builder's fwhm_basepath default, and the
+      command line has no --fwhm-basepath option. The .prov.json file
+      records the path and SHA-1 of the table that was read
+      (halo_ring.fwhm_table).
 
 
 Seed source list
