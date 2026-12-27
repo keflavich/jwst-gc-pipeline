@@ -126,6 +126,40 @@ def test_halo_ring_column_is_described(mw):
     assert 'per-tile m8 tables do not carry halo_ring' in ' '.join(text.split())
 
 
+def test_halo_ring_fwhm_table_note_matches_the_code(mw, monkeypatch):
+    # catalog_columns.txt and the deployment checklist say the flag's FWHM
+    # table comes from the production field tree whatever --input-dir is, and
+    # that the command line cannot change it (pr-reviewer's note on #1502).
+    import inspect
+
+    from jwst_gc_pipeline.cmz import treasury_joint_catalog as tjc
+    from jwst_gc_pipeline.reduction import fwhm
+
+    base = tjc.TREASURY_BASEPATH
+    sig = inspect.signature(tjc.build_joint_catalog).parameters
+    assert sig['fwhm_basepath'].default == base
+    assert inspect.signature(tjc.halo_ring_fwhm).parameters['basepath'].default == base
+    assert base != tjc.DEFAULT_INPUT_DIR
+    options = {s for a in tjc.build_parser()._actions for s in a.option_strings}
+    assert '--input-dir' in options
+    assert '--fwhm-basepath' not in options
+    # the file the lookup reads under that basepath when it exists
+    local = os.path.join(base, 'reduction', 'fwhm_table.ecsv')
+    monkeypatch.setattr(fwhm.os.path, 'exists', lambda p: p == local)
+    assert fwhm.fwhm_table_path(base) == local
+    monkeypatch.undo()
+    columns = ' '.join(mw.CATALOG_COLUMNS_SRC.read_text().split())
+    checklist = ' '.join(
+        open(os.path.join(_REL, 'RELEASE_DEPLOYMENT_CHECKLIST.md')).read()
+        .replace('`', '').split())
+    for flat in (columns, checklist):
+        assert local in flat
+        assert 'no --fwhm-basepath' in flat
+        assert 'fwhm_basepath' in flat.replace('--fwhm-basepath', '')
+    assert f'TREASURY_BASEPATH is the production field tree {base}, not the tree of --input-dir' in checklist
+    assert 'halo_ring.fwhm_table' in columns and 'halo_ring.fwhm_table.path' in checklist
+
+
 def test_file_is_plain_ascii(mw):
     # served as text/plain with no charset; keep it readable everywhere
     mw.CATALOG_COLUMNS_SRC.read_bytes().decode('ascii')

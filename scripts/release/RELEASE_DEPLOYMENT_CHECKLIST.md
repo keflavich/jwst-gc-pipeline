@@ -314,6 +314,17 @@ the flag. Before you trust a release that is meant to carry the flag, check that
 `joint_catalog.halo_ring` is not `null`. The per-tile m8 tables do not carry the
 flag.
 
+The flag's FWHM table comes from `build_joint_catalog(fwhm_basepath=...)`, whose
+default `TREASURY_BASEPATH` is the production field tree
+`/orange/adamginsburg/jwst/gc-treasury`, not the tree of `--input-dir`. The
+build reads `/orange/adamginsburg/jwst/gc-treasury/reduction/fwhm_table.ecsv` if
+that file exists and the packaged `jwst_gc_pipeline/reduction/fwhm_table.ecsv`
+otherwise. There is no `--fwhm-basepath` command-line option, so a build run on
+a bench or scratch tree from the command line ignores that tree's
+`reduction/fwhm_table.ecsv`; to use it, call `build_joint_catalog` from Python
+with `fwhm_basepath` set. Check `halo_ring.fwhm_table.path` and `.sha1` in the
+build's `.prov.json` before staging.
+
 Each tile records how it carries the field roll (`roll_source` in the provenance):
 
 - `catalog` — positions rotated after fitting (`ROLLCCAT`/`ROLLCTAB`). The gate

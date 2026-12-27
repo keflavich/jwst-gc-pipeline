@@ -373,7 +373,14 @@ Joint catalog (gc-treasury)
       README). No rows were removed. The joint catalog carries the flag; the
       per-tile m8 tables do not carry halo_ring. The rule and the FWHM values
       are in the .prov.json file (halo_ring) and the header cards CMZHALRL,
-      CMZHALRH and CMZHALDM.
+      CMZHALRH and CMZHALDM. The FWHM values are read from
+      /orange/adamginsburg/jwst/gc-treasury/reduction/fwhm_table.ecsv
+      when that file exists, and from the pipeline's packaged table
+      otherwise. That holds even when the input tile catalogs come from
+      another tree: it is the builder's fwhm_basepath default, and the
+      command line has no --fwhm-basepath option. The .prov.json file
+      records the path and SHA-1 of the table that was read
+      (halo_ring.fwhm_table).
 
 
 Seed source list
