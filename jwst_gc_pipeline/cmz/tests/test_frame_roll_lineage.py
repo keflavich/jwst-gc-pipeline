@@ -98,6 +98,9 @@ def _build_chain(root, obs='040', ra0=266.30, dec0=-29.10, n_exp=2,
     for band in BANDS:
         table[f'flux_jy_{band}'] = np.ones(16)
         table[f'eflux_jy_{band}'] = np.full(16, 0.1)
+        table[f'flux_{band}'] = np.ones(16)
+        table[f'skycoord_{band}'] = table['skycoord_ref']
+        table[f'replaced_saturated_{band}'] = np.zeros(16, dtype=bool)
     table.meta.update(meta)
     name = tile_name or f'basic_merged_m7_o{obs}{TJC.qualcuts_suffix()}.fits'
     path = root / 'catalogs' / name

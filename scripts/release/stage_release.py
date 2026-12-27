@@ -3588,6 +3588,9 @@ def check_joint_catalog(build_dir):
         # dedup that produced this table.
         "dedup_radius_arcsec": prov.get("dedup_radius_arcsec"),
         "tile_kind": prov.get("tile_kind"),
+        # the joint catalog's halo_ring_<band> flag: rule, FWHM, counts and
+        # validation numbers, for the README (None for a build without it)
+        "halo_ring": prov.get("halo_ring"),
         "roll_tables": roll_tables,
         "roll_sources": roll_sources,
         "roll_value_check": "per-observation values match current table",
@@ -4310,6 +4313,55 @@ def _code_phrase(entry):
     return f"{name} `{entry.get('tag', '?')}` (`{entry.get('sha', '?')}`)"
 
 
+def _fmt_frac(value):
+    return "n/a" if value is None else f"{value:.2f}"
+
+
+def halo_ring_readme_lines(halo):
+    """README lines for the joint catalog's ``halo_ring_<band>`` flag, from the
+    build provenance's ``halo_ring`` block (``treasury_joint_catalog``).  Empty
+    for a build that has no such block or flagged no band."""
+    halo = halo or {}
+    bands = list(halo.get("bands") or [])
+    if not bands:
+        return []
+    fwhm = halo.get("fwhm_arcsec") or {}
+    n_flagged = halo.get("n_flagged") or {}
+    widths = ", ".join(f"{b.upper()} {fwhm.get(b, '?')}\"" for b in bands)
+    counts = ", ".join(f"{b.upper()} {n_flagged.get(b, '?')}" for b in bands)
+    lines = [
+        f"- `halo_ring_<band>` ({', '.join(bands)}): True where this band's "
+        f"measurement lies {halo.get('r_lo_fwhm', '?')} to "
+        f"{halo.get('r_hi_fwhm', '?')} PSF FWHM ({widths}) from a saturated "
+        f"star whose photometry was replaced (`replaced_saturated_<band>`) in "
+        f"the same tile, and is at least {halo.get('dm_min', '?')} mag fainter "
+        f"than that star in the same band.  Such detections sit on the star's "
+        f"first diffraction ring, where some are residual light rather than "
+        f"stars.  It is a flag, not a cut: no row was removed.  Forced-"
+        f"photometry values are never flagged.  Rows flagged: {counts}.  The "
+        f"joint catalog carries the flag; the per-tile m8 tables do not carry "
+        f"halo_ring.",
+    ]
+    val = halo.get("validation") or {}
+    tiles = val.get("tiles") or {}
+    parts = []
+    for name, rec in tiles.items():
+        per_band = "; ".join(
+            f"{b.upper()} {rec[b].get('unmatched')} of {rec[b].get('flagged')} "
+            f"flagged unmatched (precision {_fmt_frac(rec[b].get('precision'))}, "
+            f"recall {_fmt_frac(rec[b].get('recall'))})"
+            for b in bands if b in rec)
+        parts.append(f"{name.split('_')[0]} against {rec.get('references', '?')}: "
+                     f"{per_band}")
+    if parts:
+        lines.append(
+            "  Validation on test tiles -- " + ". ".join(parts) + ".  "
+            + str(val.get("method", "")) + "  Most flagged rows have a "
+            "counterpart, so the flag marks rows to check rather than "
+            "identifying a row as spurious.")
+    return lines
+
+
 def external_catalog_readme_lines(items):
     """README section(s) for the external-tool products among ``items``.
 
@@ -4749,6 +4801,7 @@ def write_readme(field_dir, field, version, items, mode, built_at=None,
                 "cuts.  Tiles overlap, so a star near a tile edge can appear in "
                 "two per-tile tables; the joint catalog collapses those "
                 "duplicates.")
+        joint_catalog_lines.extend(halo_ring_readme_lines(_jsum.get("halo_ring")))
         joint_catalog_lines.append(
             "- MIRI F770W is OUT OF SCOPE for this table (issue #956) -- NIRCam only.")
         joint_catalog_lines.append("")

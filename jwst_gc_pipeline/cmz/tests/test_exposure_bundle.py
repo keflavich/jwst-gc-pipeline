@@ -2440,7 +2440,7 @@ def _joint_build(root, name='2026-10-04_test', n_rows_total=100, n_tiles=2,
                  gate_override=None, pipeline_tag='tag-abc',
                  write_parquet=True, write_prov=True, dedup_radius_arcsec=0.2,
                  tiles_rollctab=None, tiles_path=None, write_tile_m8=True,
-                 tile_m8_rollctab=None, tile_kind=None):
+                 tile_m8_rollctab=None, tile_kind=None, halo_ring=None):
     build_dir = root / name
     build_dir.mkdir(parents=True)
     stem = 'gctreasury10678_joint_nircam'
@@ -2481,6 +2481,7 @@ def _joint_build(root, name='2026-10-04_test', n_rows_total=100, n_tiles=2,
             'roll_corrected': roll_corrected,
             'dedup_radius_arcsec': dedup_radius_arcsec,
             **({'tile_kind': tile_kind} if tile_kind else {}),
+            **({'halo_ring': halo_ring} if halo_ring else {}),
             'overlap_gate': {
                 'tol_mas': tol_mas, 'n_pairs_checked': 1,
                 'n_overlapping': n_overlapping, 'n_failed': n_failed,
@@ -3585,3 +3586,52 @@ def test_exposures_only_and_joint_catalog_together_refuse(sr, tmp_path,
     assert rc == 2
     assert calls == []
     assert 'two separate staging steps' in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# joint catalog README: the halo_ring_<band> flag (treasury_joint_catalog)
+# ---------------------------------------------------------------------------
+def _halo_prov():
+    from jwst_gc_pipeline.cmz import treasury_joint_catalog as TJC
+    return dict(bands=['f212n', 'f480m'], rule=TJC.HALO_RING_RULE,
+                r_lo_fwhm=1.4, r_hi_fwhm=1.8, dm_min=3.0,
+                fwhm_arcsec={'f212n': 0.072, 'f480m': 0.162},
+                n_flagged={'f212n': 3600, 'f480m': 450},
+                validation=TJC.HALO_RING_VALIDATION)
+
+
+def test_stage_joint_catalog_readme_describes_the_halo_ring_flag(sr, tmp_path,
+                                                                 monkeypatch):
+    root = _joint_field(sr, monkeypatch, tmp_path)
+    _joint_build(root, tile_kind='m8_dedup', halo_ring=_halo_prov())
+    field_dir, _ = sr.stage_joint_catalog('zz_joint', 'v9-test',
+                                          tmp_path / 'releases')
+    readme = ' '.join((field_dir / 'README.md').read_text().split())
+    assert '`halo_ring_<band>` (f212n, f480m)' in readme
+    assert '1.4 to 1.8 PSF FWHM (F212N 0.072", F480M 0.162")' in readme
+    assert 'at least 3.0 mag fainter' in readme
+    assert 'Rows flagged: F212N 3600, F480M 450' in readme
+    assert 'the per-tile m8 tables do not carry halo_ring' in readme
+    assert ('o063 against DOLPHOT + CrowdPhot: F212N 85 of 237 flagged '
+            'unmatched (precision 0.36, recall 0.69)') in readme
+    assert 'F480M 2 of 4 flagged unmatched (precision 0.50, recall n/a)' in readme
+    assert 'lower bound on the spurious fraction' in readme
+    manifest = json.loads((field_dir / 'MANIFEST.json').read_text())
+    assert manifest['joint_catalog']['halo_ring']['n_flagged'] == {
+        'f212n': 3600, 'f480m': 450}
+
+
+def test_stage_joint_catalog_readme_without_halo_ring_says_nothing(sr, tmp_path,
+                                                                   monkeypatch):
+    root = _joint_field(sr, monkeypatch, tmp_path)
+    _joint_build(root, tile_kind='m8_dedup')
+    field_dir, _ = sr.stage_joint_catalog('zz_joint', 'v9-test',
+                                          tmp_path / 'releases')
+    assert 'halo_ring' not in (field_dir / 'README.md').read_text()
+    manifest = json.loads((field_dir / 'MANIFEST.json').read_text())
+    assert manifest['joint_catalog']['halo_ring'] is None
+
+
+def test_halo_ring_readme_lines_empty_without_bands(sr):
+    assert sr.halo_ring_readme_lines(None) == []
+    assert sr.halo_ring_readme_lines({'bands': []}) == []

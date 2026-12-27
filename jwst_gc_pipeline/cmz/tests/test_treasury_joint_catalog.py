@@ -25,6 +25,12 @@ def _write_tile(path, ra, dec, f212=None, f480=None, ef212=None,
                                     dtype=float)
     t['eflux_jy_f212n'] = np.asarray(ef212 if ef212 is not None else [0.1] * n,
                                      dtype=float)
+    # the per-band columns every real m7/m8 tile carries (the halo-ring flag
+    # reads them): raw-unit flux, the band's own position, the satstar marker
+    for band in ('f212n', 'f480m'):
+        t[f'flux_{band}'] = np.asarray(t[f'flux_jy_{band}'])
+        t[f'skycoord_{band}'] = t['skycoord_ref']
+        t[f'replaced_saturated_{band}'] = np.zeros(n, dtype=bool)
     t['some_other_col'] = np.arange(n)
     t.meta['GCTAG'] = gctag
     if roll_corrected is not None:
@@ -631,3 +637,435 @@ def test_build_joint_catalog_default_kind_has_no_satnbr_columns(tmp_path):
     table, prov = TJC.build_joint_catalog(str(in_dir))
     assert not [c for c in table.colnames if 'satnbr' in c]
     assert prov['forced_satnbr']['bands'] == []
+
+
+# ---------------------------------------------------------------------------
+# halo-ring flag: rows on a replaced saturated star's first diffraction ring
+# ---------------------------------------------------------------------------
+RA0, DEC0 = 266.30, -29.10
+FW = 0.1   # arcsec; a round FWHM for the geometry tests
+DELTA = 1e-3   # FWHM units, either side of an edge
+
+
+def _north(sep_fwhm, fwhm=FW):
+    """(ra, dec) ``sep_fwhm`` FWHM due north of (RA0, DEC0): the great-circle
+    separation is exactly the declination offset."""
+    return RA0, DEC0 + sep_fwhm * fwhm * ARCSEC
+
+
+def _east(sep_fwhm, fwhm=FW):
+    return RA0 + sep_fwhm * fwhm * ARCSEC / np.cos(np.deg2rad(DEC0)), DEC0
+
+
+def _flags(positions, flux, star, candidate=None, fwhm=FW, **kw):
+    ra = np.array([p[0] for p in positions])
+    dec = np.array([p[1] for p in positions])
+    if candidate is None:
+        candidate = np.ones(len(ra), dtype=bool)
+    return TJC.halo_ring_flags(ra, dec, np.asarray(flux, dtype=float),
+                               np.asarray(star, dtype=bool),
+                               np.asarray(candidate, dtype=bool), fwhm, **kw)
+
+
+def test_halo_ring_radial_edges():
+    """r_lo is inclusive, r_hi exclusive: just inside each edge is flagged,
+    just outside is not."""
+    lo, hi = TJC.HALO_RING_R_LO_FWHM, TJC.HALO_RING_R_HI_FWHM
+    pos = [(RA0, DEC0), _north(lo - DELTA), _north(lo + DELTA),
+           _north(hi - DELTA), _north(hi + DELTA), _north(1.0), _north(2.2)]
+    flux = [1e4] + [1.0] * 6                      # dm = 10 mag
+    got = _flags(pos, flux, [True] + [False] * 6)
+    assert list(got) == [False, False, True, True, False, False, False]
+
+
+def test_halo_ring_contrast_edge_is_inclusive():
+    """m_row - m_star >= dm_min: a ratio of exactly 0.1 is dm = 2.5 exactly."""
+    pos = [(RA0, DEC0), _north(1.6), _east(1.6)]
+    flux = [10.0, 1.0, 1.0]
+    star = [True, False, False]
+    assert list(_flags(pos, flux, star, dm_min=2.5)) == [False, True, True]
+    assert not np.any(_flags(pos, flux, star, dm_min=2.5 + 1e-9))
+
+
+def test_halo_ring_contrast_threshold_at_the_default():
+    dm = TJC.HALO_RING_DM_MIN
+    pos = [(RA0, DEC0), _north(1.6), _east(1.6)]
+    flux = [1.0, 10 ** (-0.4 * (dm + DELTA)), 10 ** (-0.4 * (dm - DELTA))]
+    assert list(_flags(pos, flux, [True, False, False])) == [False, True, False]
+
+
+def test_halo_ring_defaults_are_the_preregistered_rule():
+    assert (TJC.HALO_RING_R_LO_FWHM, TJC.HALO_RING_R_HI_FWHM,
+            TJC.HALO_RING_DM_MIN) == (1.4, 1.8, 3.0)
+    assert TJC.HALO_RING_BANDS == ('f212n', 'f480m')
+
+
+def test_halo_ring_without_a_star_flags_nothing():
+    pos = [(RA0, DEC0), _north(1.6)]
+    got = _flags(pos, [1e4, 1.0], [False, False])
+    assert got.dtype == bool and not got.any()
+
+
+def test_halo_ring_nan_and_nonpositive_flux_and_nan_position():
+    pos = [(RA0, DEC0), _north(1.6), _east(1.6), _north(-1.6), (np.nan, np.nan)]
+    flux = [1e4, np.nan, 0.0, -1.0, 1.0]
+    assert not _flags(pos, flux, [True] + [False] * 4).any()
+
+
+def test_halo_ring_star_without_a_finite_flux_is_not_a_centre():
+    pos = [(RA0, DEC0), _north(1.6)]
+    assert not _flags(pos, [np.nan, 1.0], [True, False]).any()
+
+
+def test_halo_ring_a_star_is_never_flagged_and_non_candidates_are_skipped():
+    """A faint replaced star on a bright one's ring stays unflagged (stars are
+    centres only), and a row outside ``candidate`` (forced) is never flagged."""
+    pos = [(RA0, DEC0), _north(1.6), _east(1.6)]
+    got = _flags(pos, [1e4, 1.0, 1.0], [True, True, False],
+                 candidate=[True, True, False])
+    assert not got.any()
+
+
+def test_halo_ring_any_of_several_stars():
+    """Row 2 is 8.4 FWHM from star 0 but on star 1's ring (1.6 FWHM, dm 5)."""
+    pos = [(RA0, DEC0), _east(10.0), _east(10.0 - 1.6)]
+    got = _flags(pos, [10.0, 100.0, 1.0], [True, True, False])
+    assert list(got) == [False, False, True]
+
+
+def _halo_table(rows, bands=('f212n', 'f480m'), flat_coords=False, float_flags=False):
+    """``rows``: list of dicts {band: (sep_east_fwhm, flux, replaced, forced)};
+    a band missing from a row's dict is a NaN value for it."""
+    t = Table()
+    n = len(rows)
+    ra = np.full(n, RA0)
+    dec = np.full(n, DEC0)
+    t['skycoord_ref'] = SkyCoord(ra=ra * u.deg, dec=dec * u.deg)
+    for band in bands:
+        fwhm = {'f212n': 0.072, 'f480m': 0.162}[band]
+        bra = np.full(n, np.nan)
+        bdec = np.full(n, np.nan)
+        flux = np.full(n, np.nan)
+        rep = np.zeros(n, dtype=bool)
+        forced = np.zeros(n, dtype=bool)
+        for i, r in enumerate(rows):
+            if band in r:
+                sep, f, rp, fo = r[band]
+                bra[i], bdec[i] = _east(sep, fwhm)
+                flux[i], rep[i], forced[i] = f, rp, fo
+        if flat_coords:
+            t[f'skycoord_{band}.ra'] = bra
+            t[f'skycoord_{band}.dec'] = bdec
+        else:
+            t[f'skycoord_{band}'] = SkyCoord(ra=bra * u.deg, dec=bdec * u.deg)
+        t[f'flux_{band}'] = flux
+        t[f'flux_jy_{band}'] = flux
+        if float_flags:
+            t[f'replaced_saturated_{band}'] = np.where(rep, 1.0, np.nan)
+        else:
+            t[f'replaced_saturated_{band}'] = rep
+        t[f'forced_filled_{band}'] = forced
+    return t
+
+
+HALO_FWHM = {'f212n': 0.072, 'f480m': 0.162}
+
+
+def test_halo_ring_columns_same_band_only():
+    """Row 1 is on the F480M star's ring in F480M and has no F212N value: it is
+    flagged in F480M only.  Row 2 is on the ring in F212N terms, but the star
+    is replaced in F480M only, so nothing flags it in F212N."""
+    rows = [
+        {'f212n': (0.0, 1e4, False, False), 'f480m': (0.0, 1e4, True, False)},
+        {'f480m': (1.6, 1.0, False, False)},
+        {'f212n': (1.6, 1.0, False, False), 'f480m': (5.0, 1.0, False, False)},
+    ]
+    cols, counts = TJC.halo_ring_columns(_halo_table(rows), ['f212n', 'f480m'], HALO_FWHM)
+    assert list(cols['halo_ring_f480m']) == [False, True, False]
+    assert list(cols['halo_ring_f212n']) == [False, False, False]
+    assert counts == {'f212n': 0, 'f480m': 1}
+
+
+def test_halo_ring_columns_skip_forced_values():
+    rows = [{'f480m': (0.0, 1e4, True, False)},
+            {'f480m': (1.6, 1.0, False, True)},     # forced: never flagged
+            {'f480m': (-1.6, 1.0, False, False)}]   # independent: flagged
+    cols, _ = TJC.halo_ring_columns(_halo_table(rows, bands=('f480m',)),
+                                    ['f480m'], HALO_FWHM)
+    assert list(cols['halo_ring_f480m']) == [False, False, True]
+
+
+def test_halo_ring_columns_read_flat_coordinates_and_float_flags():
+    rows = [{'f212n': (0.0, 1e4, True, False)}, {'f212n': (1.6, 1.0, False, False)},
+            {'f212n': (-1.6, 1.0, False, False)}]
+    t = _halo_table(rows, bands=('f212n',), flat_coords=True, float_flags=True)
+    cols, _ = TJC.halo_ring_columns(t, ['f212n'], HALO_FWHM)
+    # NaN in a float-typed replaced_saturated is "not a star", not True
+    assert list(cols['halo_ring_f212n']) == [False, True, True]
+
+
+def test_halo_ring_columns_band_absent_from_tile_is_all_false():
+    rows = [{'f212n': (0.0, 1e4, True, False)}, {'f212n': (1.6, 1.0, False, False)}]
+    cols, counts = TJC.halo_ring_columns(_halo_table(rows, bands=('f212n',)),
+                                         ['f212n', 'f480m'], HALO_FWHM)
+    assert list(cols['halo_ring_f480m']) == [False, False]
+    assert counts['f480m'] is None and counts['f212n'] == 1
+
+
+def test_halo_ring_columns_only_for_validated_bands():
+    rows = [{'f212n': (0.0, 1e4, True, False)}]
+    cols, counts = TJC.halo_ring_columns(_halo_table(rows, bands=('f212n',)),
+                                         ['f212n', 'f405n'], HALO_FWHM)
+    assert set(cols) == {'halo_ring_f212n'} and set(counts) == {'f212n'}
+
+
+@pytest.mark.parametrize('drop', ['replaced_saturated_f480m', 'flux_f480m',
+                                  'skycoord_f480m'])
+def test_halo_ring_columns_refuse_an_incomplete_band(drop):
+    rows = [{'f480m': (0.0, 1e4, True, False)}, {'f480m': (1.6, 1.0, False, False)}]
+    t = _halo_table(rows, bands=('f480m',))
+    t.remove_column(drop)
+    with pytest.raises(KeyError, match=drop):
+        TJC.halo_ring_columns(t, ['f480m'], HALO_FWHM)
+
+
+def test_halo_ring_fwhm_comes_from_the_table(tmp_path):
+    fwhm, path = TJC.halo_ring_fwhm(['f212n', 'f480m'], basepath=str(tmp_path))
+    assert fwhm == {'f212n': 0.072, 'f480m': 0.162}
+    assert path.endswith('fwhm_table.ecsv')
+
+
+def test_halo_ring_fwhm_field_table_overrides_the_packaged_one(tmp_path):
+    from jwst_gc_pipeline.reduction.fwhm import PACKAGED
+    tbl = Table.read(str(PACKAGED))
+    tbl['PSF FWHM (arcsec)'][np.asarray(tbl['Filter']) == 'F480M'] = 0.2
+    (tmp_path / 'reduction').mkdir()
+    tbl.write(str(tmp_path / 'reduction' / 'fwhm_table.ecsv'))
+    fwhm, path = TJC.halo_ring_fwhm(['f480m'], basepath=str(tmp_path))
+    assert fwhm == {'f480m': 0.2}
+    assert path == str(tmp_path / 'reduction' / 'fwhm_table.ecsv')
+
+
+def test_halo_ring_fwhm_missing_band_raises(monkeypatch, tmp_path):
+    from jwst_gc_pipeline.photometry import merge_catalogs as MC
+    monkeypatch.setattr(MC, '_band_fwhm_arcsec', lambda band, basepath=None: None)
+    with pytest.raises(KeyError, match='f212n'):
+        TJC.halo_ring_fwhm(['f212n'], basepath=str(tmp_path))
+
+
+@pytest.mark.parametrize('bad', ['forced', 'nan', 'star', 'noflux'])
+def test_check_halo_ring_rows_refuses_a_flag_on_an_undescribable_value(bad):
+    t = Table()
+    t['halo_ring_f480m'] = [True, False]
+    t['flux_f480m'] = [1.0, 1.0]
+    t['forced_filled_f480m'] = [False, False]
+    t['replaced_saturated_f480m'] = [False, False]
+    TJC.check_halo_ring_rows(t, ['f480m'])          # consistent: no raise
+    if bad == 'forced':
+        t['forced_filled_f480m'][0] = True
+    elif bad == 'nan':
+        t['flux_f480m'][0] = np.nan
+    elif bad == 'star':
+        t['replaced_saturated_f480m'][0] = True
+    else:
+        t.remove_column('flux_f480m')
+    with pytest.raises(TJC.HaloRingConsistencyError, match='f480m'):
+        TJC.check_halo_ring_rows(t, ['f480m'])
+
+
+def _write_halo_m8_tile(path, ra, dec, flux480, rep480, forced480, cmd_default):
+    n = len(ra)
+    _write_m8_tile(path, ra, dec, cmd_default, [2] * n,
+                   f480=np.where(np.isfinite(flux480), flux480, np.nan))
+    t = Table.read(path)
+    t['flux_f480m'] = np.asarray(flux480, dtype=float)
+    t['replaced_saturated_f480m'] = np.asarray(rep480, dtype=bool)
+    t['is_saturated_f480m'] = np.asarray(rep480, dtype=bool)
+    t['forced_filled_f480m'] = np.asarray(forced480, dtype=bool)
+    t.write(path, overwrite=True)
+
+
+def _ring_offsets(sep_fwhm, fwhm=0.162):
+    """(dra, ddec) in deg for sep_fwhm FWHM north, south and east."""
+    s = sep_fwhm * fwhm * ARCSEC
+    c = np.cos(np.deg2rad(DEC0))
+    return [(0.0, s), (0.0, -s), (s / c, 0.0)]
+
+
+def test_build_joint_catalog_halo_ring_columns_provenance_and_cards(tmp_path):
+    in_dir = tmp_path / 'tiles'
+    in_dir.mkdir()
+    ra, dec = _grid_tile_coords(RA0, DEC0, nx=4, ny=4, step_arcsec=3.0)
+    sx, sy = RA0 + 4.5 * ARCSEC / np.cos(np.deg2rad(DEC0)), DEC0 + 4.5 * ARCSEC
+    ring = _ring_offsets(1.6)
+    ra = np.concatenate([ra, [sx], [sx + d[0] for d in ring]])
+    dec = np.concatenate([dec, [sy], [sy + d[1] for d in ring]])
+    n = len(ra)
+    flux = np.ones(n)
+    flux[16] = 1e4
+    rep = np.zeros(n, dtype=bool)
+    rep[16] = True
+    _write_halo_m8_tile(in_dir / f'{M8_STEM}_o040.fits', ra, dec, flux, rep,
+                        np.zeros(n, dtype=bool), [True] * n)
+    table, prov = TJC.build_joint_catalog(str(in_dir), tile_kind='m8_dedup')
+    assert int(np.sum(table['halo_ring_f480m'])) == 3
+    assert not np.any(table['halo_ring_f212n'])
+    hp = prov['halo_ring']
+    assert hp['bands'] == ['f212n', 'f480m']
+    assert hp['n_flagged'] == {'f212n': 0, 'f480m': 3}
+    assert (hp['r_lo_fwhm'], hp['r_hi_fwhm'], hp['dm_min']) == (1.4, 1.8, 3.0)
+    assert hp['fwhm_arcsec'] == {'f212n': 0.072, 'f480m': 0.162}
+    assert len(hp['fwhm_table']['sha1']) == 40
+    assert hp['star_definition'].startswith('replaced_saturated_<band> only')
+    assert 'forced_filled_<band>' in hp['candidate_definition']
+    assert 'per-tile m8 tables do not carry halo_ring' in hp['scope_note']
+    assert hp['pipeline_commit']
+    assert prov['tiles']['040']['halo_ring_tile'] == {'f212n': 0, 'f480m': 3}
+    assert prov['tiles']['040']['halo_ring_kept'] == {'f212n': 0, 'f480m': 3}
+    assert (table.meta['CMZHALRL'], table.meta['CMZHALRH'],
+            table.meta['CMZHALDM']) == (1.4, 1.8, 3.0)
+    # a flag, not a demotion
+    assert len(table) == n
+    assert np.all(np.asarray(table['flux_f480m'])[17:] == 1.0)
+
+
+def test_build_joint_catalog_default_kind_carries_halo_ring_columns(tmp_path):
+    in_dir = tmp_path / 'tiles'
+    in_dir.mkdir()
+    ra0, dec0 = _grid_tile_coords(266.30, -29.10, nx=8, ny=8, step_arcsec=3.0)
+    _write_tile(in_dir / f'basic_merged_m7_o040{SUFFIX}.fits', ra0, dec0)
+    table, prov = TJC.build_joint_catalog(str(in_dir))
+    assert {'halo_ring_f212n', 'halo_ring_f480m'} <= set(table.colnames)
+    assert prov['halo_ring']['n_flagged'] == {'f212n': 0, 'f480m': 0}
+
+
+def test_build_joint_catalog_halo_ring_follows_the_surviving_row(tmp_path, monkeypatch):
+    """Two overlapping tiles see the same star S and ring rows P, R, Q.  In tile
+    040 all three are independent F480M detections on S's ring (flagged
+    there).  In tile 041 P is forced in F480M and R has no F480M value, and
+    041's copies win the dedup (cmd_default); Q is in 040 only.  The joint
+    row for P and R must carry 041's False, Q keeps 040's True."""
+    monkeypatch.setattr(TJC, 'run_overlap_gate', lambda *a, **k: [])
+    in_dir = tmp_path / 'tiles'
+    in_dir.mkdir()
+    cosd = np.cos(np.deg2rad(DEC0))
+    # 1.4" from the nearest 040 filler, 0.7" from the nearest 041 filler
+    sx, sy = RA0 + 4.0 * ARCSEC / cosd, DEC0 + 4.0 * ARCSEC
+    (pdx, pdy), (rdx, rdy), (qdx, qdy) = _ring_offsets(1.6)
+    spr = ([sx, sx + pdx, sx + rdx], [sy, sy + pdy, sy + rdy])
+    # tile 040: 16 fillers, S, P, R, Q
+    ra_a, dec_a = _grid_tile_coords(RA0, DEC0, nx=4, ny=4, step_arcsec=3.0)
+    ra_a = np.concatenate([ra_a, spr[0], [sx + qdx]])
+    dec_a = np.concatenate([dec_a, spr[1], [sy + qdy]])
+    na = len(ra_a)
+    flux_a = np.ones(na)
+    flux_a[16] = 1e4
+    rep_a = np.arange(na) == 16
+    cmd_a = np.ones(na, dtype=bool)
+    cmd_a[[17, 18]] = False            # 040's P and R lose the dedup
+    _write_halo_m8_tile(in_dir / f'{M8_STEM}_o040.fits', ra_a, dec_a, flux_a,
+                        rep_a, np.zeros(na, dtype=bool), cmd_a)
+    # tile 041: 16 fillers offset 1.5" from 040's, S, P (forced), R (no F480M)
+    ra_b, dec_b = _grid_tile_coords(RA0 + 1.5 * ARCSEC / cosd, DEC0 + 1.5 * ARCSEC,
+                                    nx=4, ny=4, step_arcsec=3.0)
+    ra_b = np.concatenate([ra_b, spr[0]])
+    dec_b = np.concatenate([dec_b, spr[1]])
+    nb = len(ra_b)
+    flux_b = np.ones(nb)
+    flux_b[16] = 1e4
+    flux_b[18] = np.nan
+    forced_b = np.arange(nb) == 17
+    _write_halo_m8_tile(in_dir / f'{M8_STEM}_o041.fits', ra_b, dec_b, flux_b,
+                        np.arange(nb) == 16, forced_b, [True] * nb)
+
+    table, prov = TJC.build_joint_catalog(str(in_dir), tile_kind='m8_dedup')
+    assert prov['tiles']['040']['halo_ring_tile']['f480m'] == 3
+    jc = SkyCoord(table['skycoord_ref'])
+
+    def row_at(x, y):
+        i = int(np.argmin(jc.separation(SkyCoord(x * u.deg, y * u.deg)).arcsec))
+        return table[i]
+
+    p = row_at(sx + pdx, sy + pdy)
+    r = row_at(sx + rdx, sy + rdy)
+    q = row_at(sx + qdx, sy + qdy)
+    assert str(p['joint_tile']) == '041' and bool(p['forced_filled_f480m'])
+    assert not bool(p['halo_ring_f480m'])
+    assert str(r['joint_tile']) == '041' and not np.isfinite(r['flux_f480m'])
+    assert not bool(r['halo_ring_f480m'])
+    assert str(q['joint_tile']) == '040' and bool(q['halo_ring_f480m'])
+    assert int(np.sum(table['halo_ring_f480m'])) == 1
+    # the joint-level invariant over every row
+    for band in ('f212n', 'f480m'):
+        flag = np.asarray(table[f'halo_ring_{band}'], dtype=bool)
+        assert np.all(np.isfinite(np.asarray(table[f'flux_{band}'], dtype=float))[flag])
+        if f'forced_filled_{band}' in table.colnames:
+            assert not np.any(np.asarray(table[f'forced_filled_{band}'], dtype=bool)[flag])
+
+
+def test_build_joint_catalog_halo_ring_check_runs_on_the_joint_table(tmp_path, monkeypatch):
+    """The builder itself refuses a mispaired flag (the gather is patched to
+    put a True on a forced value)."""
+    in_dir = tmp_path / 'tiles'
+    in_dir.mkdir()
+    ra, dec = _grid_tile_coords(RA0, DEC0, nx=4, ny=4, step_arcsec=3.0)
+    n = len(ra)
+    forced = np.zeros(n, dtype=bool)
+    forced[3] = True
+    _write_halo_m8_tile(in_dir / f'{M8_STEM}_o040.fits', ra, dec, np.ones(n),
+                        np.zeros(n, dtype=bool), forced, [True] * n)
+    real = TJC.halo_ring_columns
+
+    def mispaired(full, bands, fwhm):
+        cols, counts = real(full, bands, fwhm)
+        cols['halo_ring_f480m'] = np.asarray(full['forced_filled_f480m'], dtype=bool)
+        return cols, counts
+
+    monkeypatch.setattr(TJC, 'halo_ring_columns', mispaired)
+    with pytest.raises(TJC.HaloRingConsistencyError):
+        TJC.build_joint_catalog(str(in_dir), tile_kind='m8_dedup')
+
+
+# ---------------------------------------------------------------------------
+# halo-ring regression on the o063 bench arm (skipped where the data is absent)
+# ---------------------------------------------------------------------------
+PINRES = '/orange/adamginsburg/jwst-bench1063/devwcpinres/gc-treasury'
+PINRES_XBAND = (f'{PINRES}/catalogs/basic_merged_indivexp_photometry_tables_'
+                f'merged_resbgsub_hybpsf_m7_o063.fits')
+
+
+def _infield(band, ra, dec):
+    from astropy import wcs
+    from astropy.io import fits
+    p = (f'{PINRES}/{band.upper()}/pipeline/'
+         f'jw10678-o063_t001_nircam_clear-{band}-merged_data_i2d.fits')
+    with fits.open(p) as hdul:
+        hdu = hdul['SCI'] if 'SCI' in [h.name for h in hdul] else hdul[0]
+        ww = wcs.WCS(hdu.header)
+        ny, nx = hdu.data.shape
+    ok = np.isfinite(ra) & np.isfinite(dec)
+    x = np.full(len(ra), -1e9)
+    y = np.full(len(ra), -1e9)
+    x[ok], y[ok] = ww.world_to_pixel(SkyCoord(ra[ok] * u.deg, dec[ok] * u.deg))
+    return ok & (x >= 0) & (x <= nx - 1) & (y >= 0) & (y <= ny - 1)
+
+
+@pytest.mark.skipif(not os.path.exists(PINRES_XBAND),
+                    reason='o063 devwcpinres bench catalog not on this machine')
+@pytest.mark.parametrize('fwhm, expected', [
+    # the scan the rule was picked on (IMPROVE_satstar.md, 2026-12-27): F480M 0.160"
+    ({'f212n': 0.072, 'f480m': 0.160}, {'f212n': 237, 'f480m': 68}),
+    # the FWHM table the builder uses (F480M 0.162"; re-measured 2026-12-27)
+    (None, {'f212n': 237, 'f480m': 71}),
+])
+def test_halo_ring_reproduces_the_o063_scan_counts(fwhm, expected):
+    full = Table.read(PINRES_XBAND)
+    if fwhm is None:
+        fwhm, _ = TJC.halo_ring_fwhm(list(TJC.HALO_RING_BANDS))
+    cols, _ = TJC.halo_ring_columns(full, list(TJC.HALO_RING_BANDS), fwhm)
+    for band, n_exp in expected.items():
+        if n_exp is None:
+            continue
+        ra, dec = TJC._band_radec(full, band)
+        n = int(np.sum(cols[f'halo_ring_{band}'] & _infield(band, ra, dec)))
+        assert n == n_exp, (band, n)

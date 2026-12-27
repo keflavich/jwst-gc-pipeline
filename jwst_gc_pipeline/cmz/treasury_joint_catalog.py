@@ -108,6 +108,14 @@ saturated star is raised rather than lowered (wing/spike residual that
 ``near_saturated_*`` does not mark).  It is a flag, not a demotion: fluxes are
 untouched.
 
+First-Airy-ring flag (every build): ``halo_ring_<band>`` for F212N and F480M
+marks an independent detection 1.4-1.8 PSF FWHM from a replaced saturated star
+of the same tile and at least 3.0 mag fainter in the same band
+(``halo_ring_columns``).  Computed from each tile's full table, like the
+saturated-neighbour flag; the ``.prov.json`` ``halo_ring`` block records the
+rule, the FWHM table (path + sha1) and the validation numbers.  The per-tile
+m8 tables do not carry it.
+
 Output: ``<out-dir>/<version-tag>/gctreasury10678_joint_nircam.{fits,parquet}``
 plus a ``.prov.json`` sidecar recording input sha1s, the pipeline tag, the
 per-tile ``roll_corrected`` flag, the overlap-gate results, the dedup
@@ -298,6 +306,234 @@ def forced_satnbr_columns(full, bands, radius_arcsec=SATNBR_RADIUS_ARCSEC,
         cols[f'satnbr_sep_{band}'] = sep.astype(np.float32)
         cols[f'forced_satnbr_{band}'] = near
     return cols
+
+
+#: First-Airy-ring flag (``halo_ring_<band>``).  On o063, 147 F212N and 55 F480M
+#: per-band detections within 2 FWHM of a replaced saturated star have no
+#: counterpart in two independent catalogs, against 9 and 4 expected from the
+#: field rate at the same magnitude; they bunch at 1.5-2.0 FWHM and 3-5 mag
+#: fainter than the star, i.e. on its first diffraction ring.  The rule was
+#: fixed on o063 before it was applied to a second tile (o129) and counted on
+#: the fleet; see ``HALO_RING_VALIDATION``.  A flag, not a demotion: no row is removed.
+HALO_RING_BANDS = ('f212n', 'f480m')
+HALO_RING_R_LO_FWHM = 1.4   # inclusive
+HALO_RING_R_HI_FWHM = 1.8   # exclusive
+HALO_RING_DM_MIN = 3.0      # inclusive: m_row - m_star >= 3.0, same band
+HALO_RING_RULE = (f'{HALO_RING_R_LO_FWHM} <= sep/FWHM_b < {HALO_RING_R_HI_FWHM} '
+                  f'and m_b(row) - m_b(star) >= {HALO_RING_DM_MIN}')
+#: Field tree whose ``reduction/fwhm_table.ecsv`` (if any) overrides the
+#: packaged FWHM table -- the same lookup ``replace_saturated`` uses.
+TREASURY_BASEPATH = os.path.dirname(DEFAULT_INPUT_DIR)
+#: Precision / recall of the rule on the two test tiles, at the FWHM-table
+#: values (0.072" / 0.162"), quoted in the release README.  Measured offline
+#: (o063: bench arm at pin 1694d3ce + SATSTAR_INFIELD_DEDUP=cofit_residual, the
+#: v1.10 fleet recipe; o129: main 47419b35), rows inside the band's i2d
+#: footprint only.
+HALO_RING_VALIDATION = dict(
+    method=(
+        'A flagged row with no counterpart within 0.05" in either of two '
+        'independent catalogs is "unmatched".  precision = unmatched / flagged; '
+        'the comparison catalogs may share ring artifacts, so it is a lower '
+        'bound on the spurious fraction.  recall = (unmatched flagged - the '
+        'number expected from the field rate at the same magnitude) / (the '
+        'excess of unmatched detections within 2 FWHM of a replaced saturated '
+        'star).'),
+    tiles={
+        'o063': dict(
+            references='DOLPHOT + CrowdPhot',
+            f212n=dict(flagged=237, unmatched=85, precision=0.36, recall=0.69),
+            f480m=dict(flagged=71, unmatched=32, precision=0.45, recall=0.68)),
+        'o063_alt': dict(
+            references='CrowdPhot + peppar',
+            f212n=dict(flagged=237, unmatched=57, precision=0.24, recall=0.64),
+            f480m=dict(flagged=71, unmatched=42, precision=0.59, recall=0.73)),
+        'o129': dict(
+            references='CrowdPhot + peppar',
+            f212n=dict(flagged=44, unmatched=13, precision=0.30, recall=0.77),
+            # 2 of 4 flagged, against an excess of 1.8 rows: too few for a recall
+            f480m=dict(flagged=4, unmatched=2, precision=0.50, recall=None)),
+    },
+    note=('rule fixed on o063 before the o129 and fleet tests '
+          '(IMPROVE_satstar.md, 2026-12-27)'),
+)
+
+
+class HaloRingConsistencyError(RuntimeError):
+    """A joint row carries ``halo_ring_<band>`` True for a band value the flag
+    cannot describe (non-finite, forced-filled or itself a saturated star)."""
+
+
+def halo_ring_fwhm(bands, basepath=TREASURY_BASEPATH):
+    """``({band: FWHM arcsec}, table_path)`` from the PSF-FWHM table
+    (``merge_catalogs._band_fwhm_arcsec``).  No fallback: a band the table
+    lacks raises, so the radii are never a silent hardcoded guess."""
+    from jwst_gc_pipeline.photometry.merge_catalogs import _band_fwhm_arcsec
+    from jwst_gc_pipeline.photometry.naming import _instrument_override
+    from jwst_gc_pipeline.reduction.fwhm import fwhm_table_path
+    fwhm = {}
+    for band in bands:
+        val = _band_fwhm_arcsec(band, basepath)
+        if val is None or not np.isfinite(val) or val <= 0:
+            raise KeyError(f'no PSF FWHM for {band!r} in the FWHM table; the '
+                           f'halo-ring radii cannot be set')
+        fwhm[band] = float(val)
+    return fwhm, fwhm_table_path(basepath, _instrument_override())
+
+
+def _float_array(col):
+    """Column -> float ndarray with masked entries as NaN (numpy masked or
+    astropy ``Masked`` input)."""
+    mask = None
+    if hasattr(col, "unmasked") and hasattr(col, "mask"):
+        mask = np.asarray(col.mask, dtype=bool)
+        col = col.unmasked
+    arr = np.asarray(np.ma.filled(np.ma.asarray(col, dtype=float), np.nan))
+    if mask is not None:
+        arr = np.where(mask, np.nan, arr)
+    return arr
+
+
+def _bool_array(col):
+    """Column -> bool ndarray; masked entries are False, and a float-typed flag
+    is True only where it is finite and > 0 (a NaN must not read as True)."""
+    arr = np.ma.asarray(col)
+    if arr.dtype.kind == 'f':
+        vals = np.ma.filled(arr, np.nan)
+        with np.errstate(invalid='ignore'):
+            return np.isfinite(vals) & (vals > 0)
+    return np.asarray(np.ma.filled(arr.astype(bool), False), dtype=bool)
+
+
+def _band_radec(full, band):
+    """Per-band position (deg) -- ``skycoord_<band>`` as a SkyCoord column or as
+    the flat ``skycoord_<band>.ra``/``.dec`` pair."""
+    name = f'skycoord_{band}'
+    if name in full.colnames:
+        sc = full[name]
+        return _float_array(sc.ra.deg), _float_array(sc.dec.deg)
+    if f'{name}.ra' in full.colnames and f'{name}.dec' in full.colnames:
+        return _float_array(full[f'{name}.ra']), _float_array(full[f'{name}.dec'])
+    raise KeyError(name)
+
+
+def _band_present(full, band):
+    return any(c in full.colnames for c in (f'flux_{band}', f'flux_jy_{band}'))
+
+
+def halo_ring_flags(ra_deg, dec_deg, flux, star, candidate, fwhm_arcsec,
+                    r_lo_fwhm=HALO_RING_R_LO_FWHM, r_hi_fwhm=HALO_RING_R_HI_FWHM,
+                    dm_min=HALO_RING_DM_MIN):
+    """Boolean array: True where a candidate row lies at
+    ``r_lo_fwhm <= sep/FWHM < r_hi_fwhm`` from some ``star`` row and is at
+    least ``dm_min`` mag fainter than it (``-2.5 log10(flux/flux_star)``).
+
+    All inputs are one band of one tile.  A star needs a finite position and
+    a finite flux > 0, and so does a candidate; a row that is both is treated
+    as a star only.  Separations are great-circle (``search_around_sky``).
+    """
+    ra = np.asarray(ra_deg, dtype=float)
+    dec = np.asarray(dec_deg, dtype=float)
+    flux = np.asarray(flux, dtype=float)
+    with np.errstate(invalid='ignore'):
+        ok = np.isfinite(ra) & np.isfinite(dec) & np.isfinite(flux) & (flux > 0)
+    s_idx = np.flatnonzero(ok & np.asarray(star, dtype=bool))
+    c_idx = np.flatnonzero(ok & ~np.asarray(star, dtype=bool)
+                           & np.asarray(candidate, dtype=bool))
+    out = np.zeros(len(ra), dtype=bool)
+    if s_idx.size == 0 or c_idx.size == 0:
+        return out
+    c_star = SkyCoord(ra[s_idx] * u.deg, dec[s_idx] * u.deg)
+    c_cand = SkyCoord(ra[c_idx] * u.deg, dec[c_idx] * u.deg)
+    # search a little past r_hi, then cut exactly: the KD-tree's chord radius
+    # must not decide a boundary case
+    i_star, i_cand, d2, _ = c_cand.search_around_sky(
+        c_star, 1.01 * r_hi_fwhm * fwhm_arcsec * u.arcsec)
+    if i_cand.size == 0:
+        return out
+    sep_fwhm = d2.arcsec / fwhm_arcsec
+    dm = -2.5 * np.log10(flux[c_idx][i_cand] / flux[s_idx][i_star])
+    hit = (sep_fwhm >= r_lo_fwhm) & (sep_fwhm < r_hi_fwhm) & (dm >= dm_min)
+    out[c_idx[np.unique(i_cand[hit])]] = True
+    return out
+
+
+def halo_ring_columns(full, bands, fwhm):
+    """``({column name: array}, {band: n flagged | None})`` for one tile's FULL
+    table (every row of the tile), one ``halo_ring_<band>`` per band of
+    ``bands`` that is in ``HALO_RING_BANDS``.
+
+    * star: ``replaced_saturated_<band>`` only.  ``is_saturated_<band>``
+      without a replacement is NOT a star here: its flux is the standard fit
+      of a core-clipped profile (too faint), which would understate the
+      contrast to its ring.
+    * candidate: not a star, and not ``forced_filled_<band>`` (forced values
+      are measured at a position fixed by another band; the rule was measured
+      on independent detections only).
+    * contrast: ``flux_<band>`` of the row and of the star, same band -- a row
+      without a finite ``flux_<band>`` is never flagged in that band, and no
+      other band is used.
+    * separation: ``skycoord_<band>`` (the band's own fitted position).
+
+    A tile without the band at all gets an all-False column (count ``None``);
+    a tile that has the band but lacks ``flux_<band>``, ``skycoord_<band>`` or
+    ``replaced_saturated_<band>`` is incomplete, so it raises.
+    """
+    cols, counts = {}, {}
+    n = len(full)
+    for band in bands:
+        if band not in HALO_RING_BANDS:
+            continue
+        name = f'halo_ring_{band}'
+        if not _band_present(full, band):
+            cols[name] = np.zeros(n, dtype=bool)
+            counts[band] = None
+            continue
+        missing = [c for c in (f'flux_{band}', f'replaced_saturated_{band}')
+                   if c not in full.colnames]
+        try:
+            ra, dec = _band_radec(full, band)
+        except KeyError:
+            missing.append(f'skycoord_{band}')
+        if missing:
+            raise KeyError(f'{band} is present but {missing} is not; the '
+                           f'halo-ring flag cannot be computed from this table')
+        star = _bool_array(full[f'replaced_saturated_{band}'])
+        cand = np.ones(n, dtype=bool)
+        if f'forced_filled_{band}' in full.colnames:
+            cand &= ~_bool_array(full[f'forced_filled_{band}'])
+        flag = halo_ring_flags(ra, dec, _float_array(full[f'flux_{band}']),
+                               star, cand, fwhm[band])
+        cols[name] = flag
+        counts[band] = int(flag.sum())
+    return cols, counts
+
+
+def check_halo_ring_rows(table, bands):
+    """Raise ``HaloRingConsistencyError`` if any ``halo_ring_<band>`` True sits
+    on a row whose band value the flag cannot describe: non-finite
+    ``flux_<band>``, ``forced_filled_<band>`` or ``replaced_saturated_<band>``.
+    Guards the per-tile compute + survivor gather pairing (a flag from one
+    tile's row must never land on another tile's band values)."""
+    bad = {}
+    for band in bands:
+        name = f'halo_ring_{band}'
+        if name not in table.colnames:
+            continue
+        flag = _bool_array(table[name])
+        if f'flux_{band}' in table.colnames:
+            wrong = ~np.isfinite(_float_array(table[f'flux_{band}']))
+        else:
+            wrong = np.ones(len(table), dtype=bool)
+        for c in (f'forced_filled_{band}', f'replaced_saturated_{band}'):
+            if c in table.colnames:
+                wrong |= _bool_array(table[c])
+        nbad = int(np.sum(flag & wrong))
+        if nbad:
+            bad[band] = nbad
+    if bad:
+        raise HaloRingConsistencyError(
+            f'halo_ring set on rows whose band value is non-finite, forced or '
+            f'a saturated star: {bad}')
 
 
 def _check_tile_kind(tile_kind):
@@ -697,7 +933,7 @@ def dedup_match_table(match_table, dedup_radius_arcsec=DEFAULT_DEDUP_RADIUS_ARCS
 # Gather phase: pull the FULL rows of the survivors, tile by tile
 # ---------------------------------------------------------------------------
 def gather_survivor_rows(tile_paths, match_table, keep, also_in_tiles,
-                         satnbr_bands=None):
+                         satnbr_bands=None, halo_bands=None, halo_fwhm=None):
     """Re-read each tile's FULL table once, select only its surviving rows
     (by the ``tile_row`` indices recorded in ``match_table``), stamp
     ``also_in_tiles`` / ``joint_tile``, and vstack. Each tile's full table is
@@ -708,6 +944,11 @@ def gather_survivor_rows(tile_paths, match_table, keep, also_in_tiles,
     ``forced_satnbr_<band>`` (see ``forced_satnbr_columns``), computed from each
     tile's FULL table so a saturated source whose own row lost the cross-tile
     dedup still counts as a neighbour.
+
+    ``halo_bands`` (with ``halo_fwhm``, ``{band: FWHM arcsec}``) adds
+    ``halo_ring_<band>`` (see ``halo_ring_columns``), likewise from each tile's
+    FULL table, and records per tile how many rows the rule flagged in the
+    tile (``halo_ring_tile``) and among the rows kept (``halo_ring_kept``).
     """
     obsid_arr = np.asarray(match_table['obsid'])
     tile_row_arr = np.asarray(match_table['tile_row'])
@@ -728,6 +969,15 @@ def gather_survivor_rows(tile_paths, match_table, keep, also_in_tiles,
         if satnbr_bands:
             for name, arr in forced_satnbr_columns(full, satnbr_bands).items():
                 sel[name] = arr[rows[order]]
+        if halo_bands:
+            hcols, hcounts = halo_ring_columns(full, halo_bands, halo_fwhm)
+            rows_in_out[obsid]['halo_ring_tile'] = hcounts
+            rows_in_out[obsid]['halo_ring_kept'] = {}
+            for name, arr in hcols.items():
+                sel[name] = arr[rows[order]]
+                band = name[len('halo_ring_'):]
+                rows_in_out[obsid]['halo_ring_kept'][band] = (
+                    None if hcounts[band] is None else int(np.sum(sel[name])))
         sel['joint_tile'] = obsid
         sel['also_in_tiles'] = np.asarray(also_in_tiles)[m_keep][order].astype(str)
         out_chunks.append(sel)
@@ -745,7 +995,8 @@ def build_joint_catalog(input_dir, obsids=None,
                         dedup_radius_arcsec=DEFAULT_DEDUP_RADIUS_ARCSEC,
                         tol_mas=DEFAULT_OVERLAP_TOL_MAS,
                         allow_overlap_fail_reason=None,
-                        tile_kind=TILE_KIND_M7_OKSEP):
+                        tile_kind=TILE_KIND_M7_OKSEP,
+                        fwhm_basepath=TREASURY_BASEPATH):
     """End to end: discover tiles -> roll-correction consistency check ->
     pre-merge overlap gate -> lightweight match/dedup -> gather survivor rows.
 
@@ -753,6 +1004,10 @@ def build_joint_catalog(input_dir, obsids=None,
     every row of each tile is a candidate and the winner rule starts with
     ``cmd_default``; the survivors keep their ``forced_*``, ``is_upper_limit_*``,
     ``independently_detected_*`` and ``cmd_default`` columns.
+
+    Every build adds ``halo_ring_<band>`` for the bands in ``HALO_RING_BANDS``
+    (see ``halo_ring_columns``), with radii from the PSF-FWHM table under
+    ``fwhm_basepath`` (``halo_ring_fwhm``).
 
     Returns ``(table, provenance)``.
     """
@@ -776,6 +1031,9 @@ def build_joint_catalog(input_dir, obsids=None,
     sample = Table.read(next(iter(tile_paths.values())), memmap=True)
     bands = discover_bands(sample.colnames)
     del sample
+    halo_bands = [b for b in bands if b in HALO_RING_BANDS]
+    # before the match phase: a band missing from the FWHM table fails fast
+    halo_fwhm, fwhm_table = halo_ring_fwhm(halo_bands, fwhm_basepath)
 
     match_table = build_match_table(tile_paths, bands, tile_kind)
     gate_results = run_overlap_gate(
@@ -788,7 +1046,9 @@ def build_joint_catalog(input_dir, obsids=None,
 
     satnbr_bands = bands if tile_kind == TILE_KIND_M8_DEDUP else None
     combined, rows_in_out = gather_survivor_rows(
-        tile_paths, match_table, keep, also_in_tiles, satnbr_bands=satnbr_bands)
+        tile_paths, match_table, keep, also_in_tiles, satnbr_bands=satnbr_bands,
+        halo_bands=halo_bands, halo_fwhm=halo_fwhm)
+    check_halo_ring_rows(combined, halo_bands)
 
     prov = dict(
         pipeline_tag=get_pipeline_tag(),
@@ -830,6 +1090,8 @@ def build_joint_catalog(input_dir, obsids=None,
         },
         miri_crossmatch='OUT OF SCOPE -- see issue #956 and _miri_crossmatch_todo()',
         forced_satnbr=_satnbr_provenance(combined, satnbr_bands),
+        halo_ring=_halo_ring_provenance(combined, halo_bands, halo_fwhm,
+                                        fwhm_table),
     )
     combined.meta['CMZNFLD'] = len(tile_paths)
     combined.meta['CMZDEDR'] = float(dedup_radius_arcsec)
@@ -841,6 +1103,10 @@ def build_joint_catalog(input_dir, obsids=None,
         # reader cannot mistake "not computed" for a zero radius
         if prov['forced_satnbr']['bands']:
             combined.meta['CMZSATNR'] = SATNBR_RADIUS_ARCSEC
+    if halo_bands:
+        combined.meta['CMZHALRL'] = HALO_RING_R_LO_FWHM
+        combined.meta['CMZHALRH'] = HALO_RING_R_HI_FWHM
+        combined.meta['CMZHALDM'] = HALO_RING_DM_MIN
     return combined, prov
 
 
@@ -860,6 +1126,42 @@ def _satnbr_provenance(combined, satnbr_bands):
                     'within max_sep_arcsec of a tile edge'),
         n_flagged=bands,
         bands=sorted(bands),
+    )
+
+
+def _halo_ring_provenance(combined, halo_bands, halo_fwhm, fwhm_table):
+    """Provenance block for ``halo_ring_<band>``: the rule and its parameters,
+    the FWHM values and the table they came from (path + sha1), the star and
+    candidate definitions, the validation numbers, the joint-table counts and
+    the code commit.  Per-tile counts are under ``tiles.<obs>.halo_ring_*``."""
+    from jwst_gc_pipeline.provenance import get_pipeline_commit
+    n_flagged = {b: int(np.sum(combined[f'halo_ring_{b}'])) for b in halo_bands
+                 if f'halo_ring_{b}' in combined.colnames}
+    return dict(
+        bands=sorted(n_flagged),
+        rule=HALO_RING_RULE,
+        r_lo_fwhm=HALO_RING_R_LO_FWHM,
+        r_hi_fwhm=HALO_RING_R_HI_FWHM,
+        dm_min=HALO_RING_DM_MIN,
+        fwhm_arcsec={b: halo_fwhm[b] for b in sorted(halo_fwhm)},
+        fwhm_table=dict(path=str(fwhm_table), sha1=_sha1_file(fwhm_table)),
+        star_definition=(
+            'replaced_saturated_<band> only, same tile and band; '
+            'is_saturated_<band> without a replacement is not a star: its '
+            'flux is the standard fit of a core-clipped profile, which would '
+            'understate the contrast'),
+        candidate_definition=(
+            'finite skycoord_<band> and flux_<band> > 0, not '
+            'replaced_saturated_<band>, not forced_filled_<band>'),
+        separation='great-circle, between skycoord_<band> positions',
+        contrast='-2.5 log10(flux_<band>(row) / flux_<band>(star)), same band only',
+        scope_note=(
+            'saturated stars of the row\'s own tile only, so the flag is a lower '
+            'bound within r_hi_fwhm x FWHM of a tile edge; joint catalog only: '
+            'the per-tile m8 tables do not carry halo_ring'),
+        validation=HALO_RING_VALIDATION,
+        n_flagged=n_flagged,
+        pipeline_commit=get_pipeline_commit(),
     )
 
 
