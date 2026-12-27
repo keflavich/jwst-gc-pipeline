@@ -79,6 +79,37 @@ def test_forced_nbrsub_and_error_scale_columns_are_described(mw):
         assert name in text
 
 
+def test_satnbr_columns_are_described(mw):
+    # written by the joint builder on m8_dedup builds
+    # (treasury_joint_catalog.forced_satnbr_columns); not in RELEASED_COLUMNS
+    # because no released catalog carries them yet.  Pre-existing gap, found
+    # during #1502.  The names come from the code, and the radius and search
+    # limit in the text must match its constants.
+    import astropy.units as u
+    from astropy.coordinates import SkyCoord
+    from astropy.table import Table
+
+    from jwst_gc_pipeline.cmz import treasury_joint_catalog as tjc
+
+    full = Table()
+    full['skycoord_ref'] = SkyCoord([266.4, 266.4001] * u.deg,
+                                    [-28.9, -28.9] * u.deg)
+    full['forced_filled_f480m'] = [True, False]
+    full['is_saturated_f480m'] = [False, True]
+    full['replaced_saturated_f480m'] = [False, False]
+    names = sorted(c.replace('_f480m', '_{filter}')
+                   for c in tjc.forced_satnbr_columns(full, ['f480m']))
+    assert names == ['forced_satnbr_{filter}', 'satnbr_sep_{filter}']
+    text = mw.CATALOG_COLUMNS_SRC.read_text()
+    flat = ' '.join(text.split())
+    for name in names:
+        assert f'\n  {name}\n' in text
+    assert f'less than {tjc.SATNBR_RADIUS_ARCSEC:g}"' in flat
+    assert f'no such source lies within {tjc.SATNBR_MAX_SEP_ARCSEC:g}"' in flat
+    assert 'per-tile m8 tables do not carry satnbr' in flat
+    assert 'CMZSATNR' in text
+
+
 def test_cmd_default_columns_are_described(mw):
     # written on m7, m8 and m8_dedup tables (#1283); the per-tile release
     # tables and the joint catalogue built from m8_dedup carry them
