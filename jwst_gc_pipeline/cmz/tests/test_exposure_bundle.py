@@ -3616,6 +3616,7 @@ def test_stage_joint_catalog_readme_describes_the_halo_ring_flag(sr, tmp_path,
             'unmatched (precision 0.36, recall 0.69)') in readme
     assert 'F480M 2 of 4 flagged unmatched (precision 0.50, recall n/a)' in readme
     assert 'lower bound on the spurious fraction' in readme
+    assert 'Validation on test tiles (measured at FWHM F212N 0.072", F480M 0.162")' in readme
     manifest = json.loads((field_dir / 'MANIFEST.json').read_text())
     assert manifest['joint_catalog']['halo_ring']['n_flagged'] == {
         'f212n': 3600, 'f480m': 450}
@@ -3635,3 +3636,13 @@ def test_stage_joint_catalog_readme_without_halo_ring_says_nothing(sr, tmp_path,
 def test_halo_ring_readme_lines_empty_without_bands(sr):
     assert sr.halo_ring_readme_lines(None) == []
     assert sr.halo_ring_readme_lines({'bands': []}) == []
+
+
+def test_halo_ring_readme_validation_names_its_own_fwhm(sr):
+    """The README prints the build's FWHM for the rule and, separately, the
+    FWHM the validation numbers were measured at; they can differ."""
+    halo = _halo_prov()
+    halo['fwhm_arcsec'] = {'f212n': 0.072, 'f480m': 0.2}
+    text = ' '.join(' '.join(sr.halo_ring_readme_lines(halo)).split())
+    assert '1.4 to 1.8 PSF FWHM (F212N 0.072", F480M 0.2")' in text
+    assert 'Validation on test tiles (measured at FWHM F212N 0.072", F480M 0.162")' in text

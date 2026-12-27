@@ -353,6 +353,9 @@ HALO_RING_VALIDATION = dict(
             # 2 of 4 flagged, against an excess of 1.8 rows: too few for a recall
             f480m=dict(flagged=4, unmatched=2, precision=0.50, recall=None)),
     },
+    # the FWHM the numbers above were measured with (the build's own FWHM can
+    # differ if the table changes; the README prints both)
+    fwhm_arcsec={'f212n': 0.072, 'f480m': 0.162},
     note=('rule fixed on o063 before the o129 and fleet tests '
           '(IMPROVE_satstar.md, 2026-12-27)'),
 )

@@ -955,8 +955,10 @@ def test_build_joint_catalog_halo_ring_follows_the_surviving_row(tmp_path, monke
     spr = ([sx, sx + pdx, sx + rdx], [sy, sy + pdy, sy + rdy])
     # tile 040: 16 fillers, S, P, R, Q
     ra_a, dec_a = _grid_tile_coords(RA0, DEC0, nx=4, ny=4, step_arcsec=3.0)
-    ra_a = np.concatenate([ra_a, spr[0], [sx + qdx]])
-    dec_a = np.concatenate([dec_a, spr[1], [sy + qdy]])
+    # Z: a row of tile 040 far from every star, kept, after the rows that lose the dedup
+    zx, zy = RA0 + 20.0 * ARCSEC / cosd, DEC0 + 20.0 * ARCSEC
+    ra_a = np.concatenate([ra_a, spr[0], [sx + qdx], [zx]])
+    dec_a = np.concatenate([dec_a, spr[1], [sy + qdy], [zy]])
     na = len(ra_a)
     flux_a = np.ones(na)
     flux_a[16] = 1e4
@@ -994,7 +996,13 @@ def test_build_joint_catalog_halo_ring_follows_the_surviving_row(tmp_path, monke
     assert str(r['joint_tile']) == '041' and not np.isfinite(r['flux_f480m'])
     assert not bool(r['halo_ring_f480m'])
     assert str(q['joint_tile']) == '040' and bool(q['halo_ring_f480m'])
+    z = row_at(zx, zy)
+    assert str(z['joint_tile']) == '040' and not bool(z['halo_ring_f480m'])
     assert int(np.sum(table['halo_ring_f480m'])) == 1
+    # per-tile counts: flagged in the tile, and among the rows that survived
+    assert prov['tiles']['040']['halo_ring_kept']['f480m'] == 1
+    assert prov['tiles']['041']['halo_ring_tile']['f480m'] == 0
+    assert prov['tiles']['041']['halo_ring_kept']['f480m'] == 0
     # the joint-level invariant over every row
     for band in ('f212n', 'f480m'):
         flag = np.asarray(table[f'halo_ring_{band}'], dtype=bool)
@@ -1069,3 +1077,19 @@ def test_halo_ring_reproduces_the_o063_scan_counts(fwhm, expected):
         ra, dec = TJC._band_radec(full, band)
         n = int(np.sum(cols[f'halo_ring_{band}'] & _infield(band, ra, dec)))
         assert n == n_exp, (band, n)
+
+
+def test_halo_ring_is_saturated_without_replacement_is_not_a_star():
+    """A saturated star whose photometry was not replaced is not a centre: its
+    flux is a core-clipped fit (too faint), which would understate the contrast."""
+    rows = [{'f480m': (0.0, 1e4, False, False)}, {'f480m': (1.6, 1.0, False, False)}]
+    t = _halo_table(rows, bands=('f480m',))
+    t['is_saturated_f480m'] = [True, False]
+    cols, counts = TJC.halo_ring_columns(t, ['f480m'], HALO_FWHM)
+    assert not cols['halo_ring_f480m'].any() and counts['f480m'] == 0
+
+
+def test_halo_ring_star_without_a_finite_position_is_not_a_centre():
+    pos = [(RA0, DEC0), (np.nan, np.nan), _north(1.6)]
+    got = _flags(pos, [1e4, 1e4, 1.0], [True, True, False])
+    assert list(got) == [False, False, True]

@@ -4355,7 +4355,10 @@ def halo_ring_readme_lines(halo):
                      f"{per_band}")
     if parts:
         lines.append(
-            "  Validation on test tiles -- " + ". ".join(parts) + ".  "
+            "  Validation on test tiles (measured at FWHM "
+            + ", ".join(f"{b.upper()} {(val.get('fwhm_arcsec') or {}).get(b, '?')}\""
+                        for b in bands)
+            + ") -- " + ". ".join(parts) + ".  "
             + str(val.get("method", "")) + "  Most flagged rows have a "
             "counterpart, so the flag marks rows to check rather than "
             "identifying a row as spurious.")
