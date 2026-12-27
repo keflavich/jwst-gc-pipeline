@@ -341,6 +341,19 @@ Joint catalog (gc-treasury)
       and has the same columns as that table. There the row kept is the one
       with cmd_default True, then the larger n_filt_independent, then the
       three criteria above.
+  halo_ring_{filter}
+      True if this filter's measurement lies 1.4 to 1.8 PSF FWHM from a
+      saturated star whose photometry was replaced (replaced_saturated_{filter})
+      in the same tile, and is at least 3.0 mag fainter than that star in this
+      filter. Such detections sit on the star's first diffraction ring, where
+      some are residual light rather than stars. Computed for f212n and f480m
+      only, from each tile's full table; forced-photometry values are never
+      flagged. The flag marks rows to check: on the test tiles most flagged
+      rows have a counterpart in independent catalogs (see the release
+      README). No rows were removed. The joint catalog carries the flag; the
+      per-tile m8 tables do not carry halo_ring. The rule and the FWHM values
+      are in the .prov.json file (halo_ring) and the header cards CMZHALRL,
+      CMZHALRH and CMZHALDM.
 
 
 Seed source list

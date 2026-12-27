@@ -87,6 +87,14 @@ def test_cmd_default_columns_are_described(mw):
         assert name in text
 
 
+def test_halo_ring_column_is_described(mw):
+    # written by the joint builder (treasury_joint_catalog.halo_ring_columns);
+    # not in RELEASED_COLUMNS because no released catalog carries it yet
+    text = mw.CATALOG_COLUMNS_SRC.read_text()
+    assert 'halo_ring_{filter}' in text
+    assert 'per-tile m8 tables do not carry halo_ring' in ' '.join(text.split())
+
+
 def test_file_is_plain_ascii(mw):
     # served as text/plain with no charset; keep it readable everywhere
     mw.CATALOG_COLUMNS_SRC.read_bytes().decode('ascii')

@@ -304,6 +304,16 @@ exit, exactly as the full path does. The override is the same two-factor
 recorded as `joint_catalog.checkpoint_gate.result = "overridden"` in `MANIFEST.json`
 and stated in the README.
 
+The joint build also writes the `halo_ring_<band>` flag (F212N, F480M; first
+diffraction ring of a replaced saturated star, a flag and not a cut), computed
+from each tile's full table. Its rule, FWHM table sha1, counts and validation
+numbers are in the build's `.prov.json` (`halo_ring`). Staging copies that block
+into `MANIFEST.json` (`joint_catalog.halo_ring`) and the README. A build made
+before the flag existed has no such block, and its README says nothing about
+the flag. Before you trust a release that is meant to carry the flag, check that
+`joint_catalog.halo_ring` is not `null`. The per-tile m8 tables do not carry the
+flag.
+
 Each tile records how it carries the field roll (`roll_source` in the provenance):
 
 - `catalog` — positions rotated after fitting (`ROLLCCAT`/`ROLLCTAB`). The gate
