@@ -29,5 +29,5 @@ def test_pipeline_end_to_end(tmp_path):
     for p, row in rep["overlap"]["range_30_450"].items():
         if row["bias"] is not None:
             assert abs(row["bias"]) < 0.05, (p, row)
-    saved = json.load(open(tmp_path / f"{cfg.get('name', 'qpm')}_qpm_report.json"))
+    saved = json.loads((tmp_path / f"{cfg.get('name', 'qpm')}_qpm_report.json").read_text())
     assert saved["recipe"]["id"] == "R1"

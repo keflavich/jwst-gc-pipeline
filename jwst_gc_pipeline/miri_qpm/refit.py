@@ -111,8 +111,7 @@ def block_samples(samples, flat, ref):
     yy, xx = np.unravel_index(pix, ref.region.shape)
     g = ref.region.ravel()[pix]
     key = (((exp.astype(np.int64)*4 + g) * 130 + (yy+ref.y0)//8)*130 + (xx+ref.x0)//8)
-    _, inv, cnt = np.unique(key, return_inverse=True, return_counts=True)
-    first = np.unique(inv, return_index=True)[1]
+    _, first, inv, cnt = np.unique(key, return_index=True, return_inverse=True, return_counts=True)
     Y = samples["Y"] / flat.ravel()[pix]
     M = samples["M"]
     good = cnt >= 32
@@ -317,7 +316,7 @@ def _collect(fields, ref, cfg, directory, do_stamps=False, do_samples=False):
                     control.update(exp=np.full(len(control["pix"]), ei, np.int32),
                                    field=np.full(len(control["pix"]), fi, np.int32))
                     np.savez(directory / f"{row['stem']}_control.npz", **control)
-                else:
+                elif not do_stamps:
                     Q, _, _, dq = calib.calibrate(exp.R, exp.rdq, exp.err, exp.vrn, exp.k,
                                                  exp.meta["ngroups"], exp.meta["tgroup"], ref)
                     Q[(dq & calib.EST_DROP) != 0] = np.nan
@@ -416,10 +415,14 @@ def refit(prepared):
     heldout = [f for f in prepared["fields"] if not f.get("train", True)]
     if len(train) < 2 or not heldout:
         raise InsufficientCalibrationData("Refit requires at least two training fields and one field with train=false")
-    train_stems = {r["stem"] for f in train for r in f["exposures"]}
-    if train_stems & {r["stem"] for f in heldout for r in f["exposures"]}:
-        raise ValueError("Training and validation fields share exposures")
+    # Samples and bootstrap field labels must be unique per exposure.
+    owners = {}
     for f in train + heldout:
+        for row in f["exposures"]:
+            stem = row["stem"]
+            if stem in owners:
+                raise ValueError(f"Calibration fields {owners[stem]} and {f['name']} share exposure {stem}")
+            owners[stem] = f["name"]
         if not f.get("starless"):
             raise ValueError(f"{f['name']}: supply a starless reference for diffuse calibration")
     n_iter, nboot = int(options.get("iterations", 2)), int(options.get("bootstrap", 400))
@@ -514,6 +517,9 @@ def refit(prepared):
         h["FLAT_ERR"].data = ref.flat_err.astype(np.float32)
         h[0].header["RECIPE"] = "R1-refit"
         h[0].header["CALSTAT"] = "candidate"
+        # A candidate can itself be the seed. Keep exactly one current support map.
+        while "NSAMP" in h:
+            del h["NSAMP"]
         h.append(fits.ImageHDU(nsamp.astype(np.int32), name="NSAMP"))
         h.writeto(bundle / "qpm_R1_F770W.fits")
     doc = deepcopy(ref.law)

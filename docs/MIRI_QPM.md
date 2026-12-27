@@ -28,7 +28,7 @@ The installed command is `gc-miri-qpm`. Configuration paths resolve relative to 
 
 Discovery selects MIRI `MIR_IMAGE`, `F770W`, `FULL` products. A rate file is required for the panes; an uncal file can supply it through Detector1. Image2 supplies a missing cal file. Conflicting copies of an exposure require narrower input roots; byte-identical copies are deduplicated. Background-subtracted cal files are excluded. Every requested observation must have usable inputs.
 
-Each field can supply `reference`, a rectified celestial TAN imager mosaic. Otherwise Image3 builds it from the field's calibrated exposures. Standard JWST steps can be configured under `detector1.steps`, `image2.steps`, and `image3.steps`; CRDS must be configured for the JWST stages. Image3 works on separate copies, preserving the cal pixel values required by `median(cal/rate)`.
+Each field can supply `reference`, a rectified celestial TAN imager mosaic. This skips Image3 and its input copies. Otherwise Image3 builds a reference from separate copies of the field's calibrated exposures, preserving the cal pixel values required by `median(cal/rate)`. Configure CRDS for JWST stages and set step options under `detector1.steps`, `image2.steps`, and `image3.steps`.
 
 The pane workflow registers the detector images to the reference by default. Set `register=false` only when their GWCS already matches that reference. A newly built imager reference uses the configured Image3 astrometric frame; an absolute tie needs a suitable catalog or a reference produced by the main GC reduction.
 
@@ -40,9 +40,11 @@ Each field writes `<field>/qpm/<field>_f770w_qpm_i2d.fits`, an exposure table, a
 | --- | --- |
 | `SCI` | MJy/sr. Finite imager reference values take priority; panes fill uncovered pixels. |
 | `ERR` | Propagated pixel errors. Calibration systematics and correlated noise are excluded. |
-| `WHT` | Pane drizzle weight. |
+| `WHT` | Pane drizzle weight. This can be positive where the imager takes priority. Use `SOURCE=2` or `3` to select pane values in `SCI`. |
 | `SOURCE` | 0 empty; 1 imager; 2 pane coverage; 3 pane-filled imager hole; 4 bright hole left empty. |
 | `FLAGS` | Bright/faint validity, RL edges, local corrections, exposure warnings, absent sky tie, saturation and fluence flags. |
+
+The primary header records the pipeline commit (`GCPIPEV`), tag (`GCTAG`), module version (`QPMVER`) and calibration manifest checksum (`QPMCSUM`). The bundled F770W calibration files total about 1.7 MB and are verified locally, so field jobs can use the same calibration without downloading it.
 
 Imaging uses the supplied R1 calibration unless `qpm.calibration_dir` names a bundle. Anchoring and dataset gain are off. Bright-core filling and flagged RL edge pixels are enabled. Point-source fluxes are not corrected for the measured deficit.
 
@@ -65,7 +67,11 @@ Bright-core filling remains enabled with flags. A saturated imager core filled b
 
 `grid="footprint"` makes a field-sized image, including pane coverage. Several fields are processed independently. This workflow does not stitch separate field mosaics into a survey image. The pane engine can combine many exposures against one already combined reference mosaic.
 
-A completed run checks that every selected exposure was processed, pane pixels reached the image, and reference science pixels were preserved. Reports retain exposure skips and scientific warnings. Unchanged runs can resume. Changed inputs/settings require a new `output_dir`, preventing a run from silently omitting newly arrived data.
+A completed run checks that every selected exposure was processed, pane pixels reached the image, and reference science pixels were preserved. Reports retain exposure skips and scientific warnings. The overlap bias measures the median pane-to-reference residual in 8×8 pixel blocks. It is separate from the point-source flux ratio.
+
+When inspecting a horizontal seam, compare row medians over the same columns with `SOURCE=2` in every row. If a bright region drops out of the coverage, the median over all available pixels can fall even when the shared columns have consistent brightness. On pane pixels, `FLAGS & 2` marks proximity to a pane edge or large masked region during deconvolution. Low drizzle weight alone does not set this flag.
+
+Rerun the same command to resume. During interrupted preparation, the workflow reuses completed Detector1 and Image2 products after checking the run fingerprint and file checksums. A stage without a completion record runs again. Completed fields are reused. Changes to the input list, settings, reference or science mask require a new `output_dir`. Use a new directory when changing JWST software or CRDS context, which the run fingerprint does not track.
 
 ## Recalibration
 
@@ -73,7 +79,7 @@ A completed run checks that every selected exposure was processed, pane pixels r
 python -m jwst_gc_pipeline.miri_qpm calibrate --config examples/miri_qpm/refit.toml
 ```
 
-Calibration uses the same local-file preparation path. Provide at least two training fields, at least four training visits, and a distinct field with `train=false` for validation. Each field requires an imager `reference` and a `starless` image on precisely the same grid. The star-subtracted images are inputs from photometry; this module does not fit a crowded-field star catalog. Choose independent sky fields and reference images for meaningful validation.
+Calibration uses the same local-file preparation path. Provide at least two training fields, at least four training visits, and a distinct field with `train=false` for validation. Assign each exposure to only one calibration field to keep the bootstrap samples and validation sets independent. Imaging may reuse an exposure in multiple fields. Each calibration field requires an imager `reference` and a `starless` image on precisely the same grid. Supply star-subtracted images from photometry. Choose independent sky fields and reference images for meaningful validation.
 
 The fitter performs:
 

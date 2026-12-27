@@ -4,7 +4,7 @@ import pytest
 from astropy.io import fits
 from astropy.wcs import WCS
 
-from jwst_gc_pipeline.miri_qpm import calib, pipeline, psf
+from jwst_gc_pipeline.miri_qpm import calib, pipeline, psf, register
 
 REF = calib.refdata()
 
@@ -81,6 +81,45 @@ def test_skip_reason():
     assert "S_BKDSUB" in pipeline.skip_reason(meta, 0.26, cfg)
     assert pipeline.skip_reason(meta, 0.26, dict(cfg, allow_bkdsub=True)) is None
     assert "imager pixels" in pipeline.skip_reason(dict(s_bkdsub="", k_npix=10), 0.26, cfg)
+
+
+@pytest.mark.parametrize("scale,accepted", [(1.0005, True), (1.002, False)])
+def test_registration_scale_gate(scale, accepted):
+    # Clean, unambiguous matches with a small shift and a known change in plate scale.
+    img = np.zeros((256, 256))
+    y, x = np.mgrid[20:240:24, 20:240:24]
+    img[y, x] = 100
+    w = WCS(naxis=2)
+    center = (128, 128)
+    ref_x = (x.ravel() - 128) * scale + 128 + 3
+    ref_y = (y.ravel() - 128) * scale + 128 - 2
+
+    def sky(x, y, with_bounding_box=False):
+        return w.pixel_to_world_values(x, y)
+
+    result = register.register_frame(img, sky, w, ref_x, ref_y, center, search_px=[25])
+    assert result["nmatch"] == x.size and result["rms"] < 1e-6
+    assert result["ok"] == accepted
+
+
+def test_worker_error_reports_traceback(caplog):
+    def fail(job):
+        raise RuntimeError("invalid frame")
+
+    result = pipeline._guard(fail, None, 0, "exposure", "pass A")
+    assert "invalid frame" in result["skip"]
+    assert any(r.exc_info and "exposure" in r.message for r in caplog.records)
+
+
+def test_unexpected_reader_errors_propagate(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path)
+
+    def fail(hdul):
+        raise RuntimeError("unexpected reader error")
+
+    monkeypatch.setattr(pipeline.mosaic, "ref_hdu", fail)
+    with pytest.raises(RuntimeError, match="unexpected reader error"):
+        pipeline.resolve_settings(cfg, "external")
 
 
 def test_find_inputs_dedupes_and_filters(tmp_path):

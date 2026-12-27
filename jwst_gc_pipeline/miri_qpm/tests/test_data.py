@@ -47,5 +47,5 @@ def test_full_region():
 
 
 def test_geometry_json_formula():
-    geo = json.load(open(D / "geometry_F770W.json"))
+    geo = json.loads((D / "geometry_F770W.json").read_text())
     assert set(geo["panes"]) == {"1", "2", "3"} and all(len(geo["panes"][g]["cx"]) == 3 for g in "123")

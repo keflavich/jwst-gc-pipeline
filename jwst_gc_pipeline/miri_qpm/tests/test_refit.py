@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from astropy.io import fits
 from scipy.signal import fftconvolve
 
 from jwst_gc_pipeline.miri_qpm import calib, pipeline, refit, psf
@@ -85,7 +86,6 @@ def test_candidate_bundle_metadata_and_variance_follow_selected_bundle(tmp_path)
     (bundle/'SHA256SUMS').write_text(sums)
     ref=calib.refdata(calibration_dir=str(bundle))
     assert ref.a[1] == .8
-    from astropy.io import fits
     hdr=pipeline._common_header(fits.Header(),pipeline.DEFAULTS,ref)
     assert hdr['QPMRECIP'] == 'R1-refit' and hdr['QPMCALST'] == 'candidate'
     assert hdr['QPMCSUM'] == ref.checksum
@@ -107,3 +107,73 @@ def test_refit_refuses_in_sample_only_validation(tmp_path):
 def test_missing_stars_is_explicit_failure():
     with pytest.raises(refit.InsufficientCalibrationData,match='star stamps'):
         refit.fit_psfs({g:[] for g in range(4)})
+
+
+def _training_set(tmp_path):
+    fields = [dict(name=name, train=name != "validation", starless="starsub.fits",
+                   exposures=[{"stem": f"jw10678{obs:03d}001_02201_00001_mirimage"} for obs in visits])
+              for name, visits in [("a", range(1, 5)), ("b", range(5, 9)), ("validation", [9])]]
+    options = dict(output_dir=str(tmp_path/"fit"), bootstrap=20, iterations=1)
+    return dict(config=dict(calibration=options), fields=fields)
+
+
+@pytest.mark.parametrize("duplicate", [1, 2])
+def test_refit_rejects_repeated_exposures(tmp_path, duplicate):
+    prepared = _training_set(tmp_path)
+    fields = prepared["fields"]
+    fields[duplicate]["exposures"].append(fields[0]["exposures"][0])
+    with pytest.raises(ValueError, match="share exposure jw10678001"):
+        refit.refit(prepared)
+    assert not (tmp_path/"fit.partial").exists()
+
+
+def test_refit_candidate_roundtrip(tmp_path, monkeypatch):
+    """Fit and reload a candidate twice from synthetic stellar and diffuse measurements."""
+    prepared = _training_set(tmp_path)
+    yy, xx = np.mgrid[-12:13, -12:13]
+    star = np.exp(-(xx**2 + yy**2) / 2)
+    star /= star.sum()
+    rng = np.random.default_rng(42)
+
+    def collect(fields, ref, cfg, directory, do_stamps=False, do_samples=False):
+        directory.mkdir(parents=True)
+        rows = [r for field in fields for r in field["exposures"]]
+        if do_stamps:
+            return {g: [star]*30 for g in range(4)}, None, None, None
+        if not do_samples:
+            candidates = []
+            for g in (1, 2, 3):
+                for i in range(60):
+                    x, y = rng.uniform(25, 190), rng.uniform(30, 180) + 220*(g-1)
+                    candidates.append((i % len(rows), g, x, y, -3 + x/500, y/500))
+            return None, np.asarray(candidates), None, None
+        y, x = np.mgrid[:32, :40]
+        pix = np.concatenate([np.ravel_multi_index((y+60+220*i, x+70), ref.region.shape).ravel()
+                              for i in range(3)])
+        truth = np.tile((40 + x*8 + y).ravel(), 3).astype(float)
+        files, metadata = [], []
+        for i, row in enumerate(rows):
+            info = dict(pix=pix, M=truth, exp=np.full(len(pix), i), field=np.full(len(pix), i//4))
+            files.append(directory / (row["stem"] + ".npz"))
+            np.savez(files[-1], Y=truth * 0.5, **info)
+            np.savez(directory / (row["stem"] + "_control.npz"), Y=truth, **info)
+            metadata.append(dict(stem=row["stem"], visit=row["stem"][:13], mjd=61000+i))
+        return None, None, files, metadata
+
+    monkeypatch.setattr(refit, "_collect", collect)
+    first = refit.refit(prepared)
+    # A larger training set must update the support counts even when the seed has NSAMP.
+    prepared["fields"][1]["exposures"].append({"stem": "jw10678010001_02201_00001_mirimage"})
+    prepared["config"]["calibration"].update(seed_dir=str(first), output_dir=str(tmp_path/"refit"))
+    second = refit.refit(prepared)
+    result = calib.refdata(calibration_dir=str(second))
+    assert result.law["training"]["seed_checksum"] == calib.refdata(calibration_dir=str(first)).checksum
+    np.testing.assert_allclose(result.a[1:], 0.5)
+    np.testing.assert_allclose(result.models[1][0], [-2, 1, 0], atol=1e-10)
+    assert result.kernels[1][2, 10] == pytest.approx(1)
+    with fits.open(second / "qpm_R1_F770W.fits") as hd:
+        assert [h.name for h in hd].count("NSAMP") == 1
+        assert hd["NSAMP"].data.max() == 9
+    report = json.loads((second.parent/"calibration_report.json").read_text())
+    assert report["validation_fields"] == ["validation"]
+    assert report["validation_diffuse"]["0"]["1"][1]["bias"] == pytest.approx(0)

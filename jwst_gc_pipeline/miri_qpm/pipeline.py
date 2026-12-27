@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import glob
 import json
+import logging
 import os
 import re
 import time
@@ -23,8 +24,11 @@ from astropy.table import Table
 from astropy.wcs import WCS
 from scipy import ndimage
 
+from jwst_gc_pipeline.provenance import stamp_header
+
 from . import __version__, calib, geometry, mosaic, offsets, psf, qa, register
 
+logger = logging.getLogger(__name__)
 THREAD_VARS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")
 DEFAULTS = dict(
     sci=None, rate_dir=None, ref=None, out_dir=None, name="qpm", calibration_dir=None,
@@ -107,6 +111,7 @@ def _quiet():
 
 def _init(cfg):
     _quiet()                       # worker processes only
+    _W.clear()
     try:
         _W["cfg"] = cfg
         _W["ref"] = calib.refdata("F770W", cfg["kernels"], cfg.get("calibration_dir"))
@@ -114,29 +119,33 @@ def _init(cfg):
         _W["img"], _W["rw"] = img, WCS(hdr)
         _W["XY"] = geometry.pane_positions(_W["ref"])
     except Exception as e:         # raising here would make the Pool respawn workers forever
+        logger.exception("4QPM worker initialization failed")
         _W["init_error"] = repr(e)
 
 
 def open_reference(cfg):
     """(image, ERR or None, header) of the reference, memory-mapped, read through the optional science mask."""
-    rf = fits.open(cfg["ref"], memmap=True)
-    rh = mosaic.ref_hdu(rf)
-    img = rh.data
-    err = rf["ERR"].data if "ERR" in rf and rf["ERR"].data is not None and rf["ERR"].data.shape == img.shape else None
+    # The returned arrays keep their memory maps alive after the HDU lists close.
+    with fits.open(cfg["ref"], memmap=True) as rf:
+        rh = mosaic.ref_hdu(rf)
+        img, hdr = rh.data, rh.header
+        err = rf["ERR"].data if "ERR" in rf and rf["ERR"].shape == img.shape else None
     if cfg.get("science_mask"):
-        m = mosaic.ref_hdu(fits.open(cfg["science_mask"], memmap=True)).data
+        with fits.open(cfg["science_mask"], memmap=True) as mask:
+            m = mosaic.ref_hdu(mask).data
         img = mosaic.MaskedRef(img, m)
         err = None if err is None else mosaic.MaskedRef(err, m)
-    return img, err, rh.header
+    return img, err, hdr
 
 
 def _guard(fn, job, i, stem, stage):
     """Run fn(job); an exception becomes a skip of this exposure instead of aborting the run."""
+    if "init_error" in _W:
+        return dict(i=i, stem=stem, skip="worker start-up failed: " + _W["init_error"])
     try:
-        if "init_error" in _W:
-            raise RuntimeError("worker start-up failed: " + _W["init_error"])
         return fn(job)
     except Exception as e:
+        logger.exception("4QPM %s failed for %s", stage, stem)
         return dict(i=i, stem=stem, skip=f"error in {stage}: {e!r}")
 
 
@@ -279,7 +288,7 @@ def _common_header(h, cfg, ref):
     """Recipe, point-source bias, validity range and de-smearing keywords of both the exposure and mosaic headers."""
     h["QPMVER"] = (__version__, "miri_qpm version")
     h["QPMRECIP"] = (ref.law["recipe"], "4QPM calibration recipe")
-    h["QPMCSUM"] = (ref.checksum, "SHA256 of calibration manifest")
+    h["QPMCSUM"] = ref.checksum
     h["QPMCALST"] = (ref.law.get("status", "supplied"), "calibration validation status")
     PSB = ref.law["point_source_bias"]
     for g in (1, 2, 3):
@@ -484,7 +493,7 @@ def resolve_settings(cfg, mode):
             hd = mosaic.ref_hdu(h)
             rw = WCS(hd.header)
             shape = hd.shape
-    except Exception as e:
+    except (OSError, ValueError, KeyError) as e:
         raise SystemExit(f"cannot read the reference mosaic {cfg['ref']}: {e!r}")
     if len(shape) != 2 or not rw.has_celestial:
         raise SystemExit(f"the reference mosaic {cfg['ref']} has no 2-D celestial image")
@@ -494,7 +503,7 @@ def resolve_settings(cfg, mode):
         try:
             with fits.open(cfg["science_mask"], memmap=True) as h:
                 mshape = mosaic.ref_hdu(h).shape
-        except Exception as e:
+        except (OSError, ValueError, KeyError) as e:
             raise SystemExit(f"cannot read the science mask {cfg['science_mask']}: {e!r}")
         if tuple(mshape) != tuple(shape):
             raise SystemExit(f"the science mask {cfg['science_mask']} is {mshape}, the reference {shape}: "
@@ -606,6 +615,8 @@ def _run(cfg, mode):
         out = out_dir / f"{name}_qpm_i2d.fits"
         part = out.with_name(out.name + ".partial")       # renamed to `out` only once finalized
         phdr = _mosaic_header(cfg, mode, res, corr, gain, grep)
+        # The memory-mapped mosaic writer bypasses the HDUList.writeto hook.
+        stamp_header(phdr)
         mm = mosaic.create(part, phdr, whdr, shape, comments=_ext_comments())
         expflags = []
         for r, c in zip(res, corr):
@@ -629,6 +640,10 @@ def _run(cfg, mode):
                 mosaic.accumulate(mm, cut, expflags[byi[i]])
             if n % 25 == 0 or n == len(jobs) - 1:
                 log(f"pass B {n + 1}/{len(jobs)}")
+        # Let workers release their resources on success. Pool.__exit__ terminates
+        # active processes, which can interrupt semaphore cleanup on macOS.
+        pool.close()
+        pool.join()
     if failed:
         for r in res:
             if r["i"] in failed:
@@ -730,7 +745,8 @@ def _run(cfg, mode):
                    exposure_files="exposures/<stem>_qpm.fits" if cfg["write_exposures"] else None,
                    quicklook=f"{name}_qpm_quicklook.png" if cfg["quicklook"] else None),
     )
-    json.dump(_jsonable(rep), open(out_dir / f"{name}_qpm_report.json", "w"), indent=1)
+    with (out_dir / f"{name}_qpm_report.json").open("w") as handle:
+        json.dump(_jsonable(rep), handle, indent=1)
     ov, po = rep["overlap"]["range_30_450"], rep["overlap"].get("post_rl_30_450", {})
     log("overlap bias 30-450 MJy/sr (pre-RL pane / control / final pane): " +
         "; ".join(f"p{p} {_pct(ov[p]['bias'])} / {_pct(ov[p]['control'])} / "
@@ -764,8 +780,8 @@ def _ext_comments():
         "ERR": ["SOURCE 1: the reference ERR if it has one, else NaN.  SOURCE 2-3: drizzled pane variance",
                 "(rate ERR, flat error, RL noise factor), combined with the drizzle weights; it ignores the",
                 "correlated noise of RL (anti-correlated along x) and drizzle, and the calibration systematics."],
-        "WHT": ["Pane drizzle weight: sum of (1 / read-noise variance) x overlap area; 0 = no pane value in SCI.",
-                "Science pixels keep their weight in the reference product."],
+        "WHT": ["Pane drizzle weight, including overlap with the imager. Use SOURCE 2 or 3 to select pane SCI.",
+                "For SOURCE 1 use the reference product's weight."],
         "SOURCE": ["0 none, 1 science (reference), 2 pane only, 3 pane inside the science footprint (a hole",
                    "of the reference), 4 hole with pane data > 450 MJy/sr: left NaN as in the reference"],
         "FLAGS": ["pane pixels (SOURCE 2-4) only: 1 > 450 MJy/sr (unvalidated); 2 RL edge margin (2-8 % deficits",
@@ -781,7 +797,7 @@ def _mosaic_header(cfg, mode, res, corr, gain, grep):
     h = fits.Header([("FILTER", "F770W"), ("BUNIT", "MJy/sr")])
     _common_header(h, cfg, ref)
     h["QPMMODE"] = (mode, "miri-qpm pipeline")
-    h["QPMREFIM"] = (Path(cfg["ref"]).name[:68], "reference mosaic (science layer)")
+    h["QPMREFIM"] = Path(cfg["ref"]).name[:68]
     h["QPMNEXP"] = (len(res), "exposures contributing panes")
     h["QPMANCM"] = ("L3g" if cfg["anchor"] == "on" else "none", "per exposure-pane anchoring")
     for g in (1, 2, 3):

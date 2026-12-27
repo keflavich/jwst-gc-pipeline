@@ -147,11 +147,13 @@ def _fingerprint(manifest):
                     p = Path(row[key])
                     sources[str(p)] = [p.stat().st_size, p.stat().st_mtime_ns]
     for field in manifest["config"]["fields"]:
-        for key in ("reference", "starless"):
-            if field.get(key):
-                p = Path(field[key])
-                sources[str(p)] = [p.stat().st_size, p.stat().st_mtime_ns]
-    encoded = json.dumps([manifest, sources], sort_keys=True).encode()
+        settings = {**manifest["config"].get("qpm", {}), **field.get("qpm", {})}
+        for path in (field.get("reference"), field.get("starless"), settings.get("science_mask")):
+            if path:
+                stat = Path(path).stat()
+                sources[str(path)] = [stat.st_size, stat.st_mtime_ns]
+    content = {k: v for k, v in manifest.items() if k != "fingerprint"}
+    encoded = json.dumps([content, sources], sort_keys=True).encode()
     return hashlib.sha256(encoded).hexdigest()
 
 
@@ -188,6 +190,25 @@ def _stage(kind, source, directory, settings):
     if not path.is_file():
         raise RuntimeError(f"JWST stage did not produce {path}")
     return path
+
+
+def _prepare_stage(kind, row, source, directory, settings, fingerprint):
+    """Resume a completed JWST step only when its input and output still match."""
+    path = directory / f"{row['stem']}_{kind}.fits"
+    receipt = path.with_suffix(".json")
+    if receipt.exists():
+        saved = json.loads(receipt.read_text())
+        if saved["fingerprint"] != fingerprint or saved["input_sha256"] != sha256(source):
+            raise ValueError(f"Stage input changed for {path}. Choose a new output_dir.")
+        if not path.is_file() or saved["output_sha256"] != sha256(path):
+            raise ValueError(f"Missing or modified stage output: {path}. Choose a new output_dir.")
+        return path
+    # A failed pipeline call may have left a FITS file without a receipt.
+    source_hash = sha256(source)
+    result = _stage(kind, source, directory, settings)
+    write_json(receipt, {"fingerprint": fingerprint, "input_sha256": source_hash,
+                         "output_sha256": sha256(result)})
+    return result
 
 
 def _copy(source, target):
@@ -231,10 +252,15 @@ def _reference(field, cals, directory, settings):
 
 def prepare(manifest):
     cfg = manifest["config"]
+    fingerprint = manifest["fingerprint"]
+    if fingerprint != _fingerprint(manifest):
+        raise ValueError("Inputs or settings changed after gathering. Choose a new output_dir.")
     out = Path(cfg["output_dir"])
     receipt = out / "prepared.json"
     if receipt.exists():
         prepared = json.loads(receipt.read_text())
+        if prepared["fingerprint"] != fingerprint:
+            raise ValueError("Prepared inputs belong to a different run. Choose a new output_dir.")
         for field in prepared["fields"]:
             for p in [field["reference"]] + [r[k] for r in field["exposures"] for k in ("cal", "rate")]:
                 if not Path(p).is_file():
@@ -249,14 +275,16 @@ def prepare(manifest):
             rate_dir, cal_dir = folder / "rate", folder / "cal"
             rate_dir.mkdir(parents=True, exist_ok=True)
             cal_dir.mkdir(parents=True, exist_ok=True)
-            rate = _copy(row["rate"], rate_dir / f"{row['stem']}_rate.fits") if row["rate"] else _stage(
-                "rate", row["uncal"], rate_dir, cfg.get("detector1", {}))
-            cal = _copy(row["cal"], cal_dir / f"{row['stem']}_cal.fits") if row["cal"] else _stage(
-                "cal", rate, cal_dir, cfg.get("image2", {}))
+            rate = _copy(row["rate"], rate_dir / f"{row['stem']}_rate.fits") if row["rate"] else _prepare_stage(
+                "rate", row, row["uncal"], rate_dir, cfg.get("detector1", {}), fingerprint)
+            cal = _copy(row["cal"], cal_dir / f"{row['stem']}_cal.fits") if row["cal"] else _prepare_stage(
+                "cal", row, rate, cal_dir, cfg.get("image2", {}), fingerprint)
             staged.update(rate=str(rate), cal=str(cal))
             rows.append(staged)
         # Image3 receives separate copies; pane photometry always reads pre-skymatch cal values.
-        imager_inputs = [_copy(r["cal"], folder / "imager_inputs" / Path(r["cal"]).name) for r in rows]
+        imager_inputs = []
+        if not spec.get("reference"):
+            imager_inputs = [_copy(r["cal"], folder / "imager_inputs" / Path(r["cal"]).name) for r in rows]
         reference = _reference(spec, imager_inputs, folder / "imager", cfg.get("image3", {}))
         fields.append({**spec, "reference": str(reference), "exposures": rows})
     prepared = {"fingerprint": manifest["fingerprint"], "config": cfg, "fields": fields}

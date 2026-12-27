@@ -108,12 +108,65 @@ def test_config_resolves_relative_paths_and_rejects_unsafe_names(tmp_path):
         w.load_config(path)
 
 
-def test_image_failure_never_writes_completion(tmp_path, monkeypatch):
+@pytest.mark.parametrize("skipped,count", [({STEM: "failed"}, 1), ({}, 0)])
+def test_image_failure_never_writes_completion(tmp_path, monkeypatch, skipped, count):
     from jwst_gc_pipeline.miri_qpm import pipeline
     cfg = config(tmp_path)
     field = {**cfg['fields'][0], **w.plan(cfg)['fields'][0], 'reference':'reference.fits'}
     prepared = {'config':cfg, 'fields':[field]}
-    monkeypatch.setattr(pipeline, 'run', lambda *a: dict(skipped={STEM:'failed'}, n_exposures=0))
+    report = dict(skipped=skipped, n_exposures=count, science_identity={"bit_identical": True},
+                  pixels={"counts": {"pane_only": 20, "pane_in_science": 0}}, files={"mosaic": "image.fits"})
+    monkeypatch.setattr(pipeline, 'run', lambda *a: report)
     with pytest.raises(RuntimeError, match='incomplete pane coverage'):
         w.image_fields(prepared)
     assert not (tmp_path/'out/test/qpm/complete.json').exists()
+
+
+def test_prepare_resumes_only_finished_steps(tmp_path, monkeypatch):
+    cfg = config(tmp_path)
+    (tmp_path/'a'/f'{STEM}_cal.fits').unlink()
+    (tmp_path/'b'/f'{STEM}_rate.fits').unlink()
+    exposure(tmp_path/'a'/f'{STEM}_uncal.fits')
+    cfg['fields'][0]['reference'] = exposure(tmp_path/'ref.fits')
+    calls = []
+
+    def stage(kind, source, directory, settings):
+        calls.append(kind)
+        path = directory/f'{STEM}_{kind}.fits'
+        if calls == ['rate', 'cal']:
+            path.write_bytes(b'truncated')
+            raise OSError('interrupted')
+        path.unlink(missing_ok=True)
+        return Path(exposure(path))
+
+    monkeypatch.setattr(w, '_stage', stage)
+    with pytest.raises(OSError, match='interrupted'):
+        w.prepare(w.gather(cfg))
+    w.prepare(w.gather(cfg))
+    assert calls == ['rate', 'cal', 'cal']
+    assert not (tmp_path/'out/test/imager_inputs').exists()
+    # An interruption after both JWST steps should reuse both products.
+    (tmp_path/'out/prepared.json').unlink()
+    w.prepare(w.gather(cfg))
+    assert calls == ['rate', 'cal', 'cal']
+    (tmp_path/'out/prepared.json').unlink()
+    (tmp_path/'out/test/rate'/f'{STEM}_rate.fits').write_bytes(b'truncated')
+    with pytest.raises(ValueError, match='modified stage output'):
+        w.prepare(w.gather(cfg))
+
+
+def test_prepare_validates_input_and_receipt_fingerprints(tmp_path):
+    cfg = config(tmp_path)
+    cfg['fields'][0]['reference'] = exposure(tmp_path/'ref.fits')
+    cfg['qpm'] = {'science_mask': exposure(tmp_path/'mask.fits')}
+    manifest = w.gather(cfg)
+    prepared = w.prepare(manifest)
+    prepared['fingerprint'] = 'different'
+    w.write_json(tmp_path/'out/prepared.json', prepared)
+    with pytest.raises(ValueError, match='different run'):
+        w.prepare(manifest)
+    fits.setval(tmp_path/'mask.fits', 'CHANGED', value=True)
+    with pytest.raises(ValueError, match='changed after gathering'):
+        w.prepare(manifest)
+    with pytest.raises(ValueError, match='new output_dir'):
+        w.gather(cfg)

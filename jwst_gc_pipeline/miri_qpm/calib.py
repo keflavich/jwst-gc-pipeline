@@ -62,14 +62,15 @@ def refdata(filt: str = "F770W", kernels: str = "production", calibration_dir=No
         badpix = h["BADPIX"].data.copy()
         region = h["REGION"].data.copy()
     ny, nx = region.shape
-    law = json.load(open(d / "law_R1_F770W.json"))
+    law = json.loads((d / "law_R1_F770W.json").read_text())
     a = np.array([np.nan] + [law["panes"][g]["a"] for g in "123"])
     b = np.array([np.nan] + [law["panes"][g]["b"] for g in "123"])
-    z = np.load(d / "kernels_F770W.npz")
+    with np.load(d / "kernels_F770W.npz") as archive:
+        z = {key: archive[key] for key in archive.files}
     names = {"production": "K{}_production", "refit10678": "K{}"}
     if kernels not in names:
         raise ValueError(f"kernels must be one of {list(names)}")
-    geo = json.load(open(d / "geometry_F770W.json"))
+    geo = json.loads((d / "geometry_F770W.json").read_text())
     pane = region > 0
     if set(np.unique(region)) != {0, 1, 2, 3} or region.shape != flat.shape or flat.shape != ferr.shape:
         raise ValueError("Invalid calibration image dimensions or pane labels")
@@ -113,12 +114,11 @@ def read_exposure(sci: str, rate: str, ref: SimpleNamespace) -> SimpleNamespace:
         ph = h[0].header
         meta = dict(filter=ph.get("FILTER"), subarray=ph.get("SUBARRAY", "FULL"),
                     s_bkdsub=str(ph.get("S_BKDSUB", "") or ""))
-    m = dm.open(sci)
-    C = m.data.astype(np.float32)
-    cdq = np.asarray(m.dq)
-    C[(cdq & CAL_DROP) > 0] = np.nan
-    wcs = m.meta.wcs
-    m.close()
+    with dm.open(sci) as m:
+        C = m.data.astype(np.float32)
+        cdq = np.asarray(m.dq)
+        C[(cdq & CAL_DROP) > 0] = np.nan
+        wcs = m.meta.wcs
     with fits.open(rate) as h:
         R = h["SCI"].data.astype(np.float64)
         rdq = h["DQ"].data

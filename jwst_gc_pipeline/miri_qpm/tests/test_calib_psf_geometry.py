@@ -110,11 +110,13 @@ EXPECTED = {
 }
 
 
-def test_region_shift_bit_exact():
+def test_region_shift_matches_reference():
     x = np.array([9.0, 120.5, 231.0])
     for g, (y, ex, ey) in EXPECTED.items():
         dx, dy = geometry.region_shift(REF.models, g, x, np.array(y))
-        assert dx.tolist() == ex and dy.tolist() == ey
+        # Fused multiply-adds can change the last bits of the affine dot product.
+        np.testing.assert_allclose(dx, ex, rtol=1e-12, atol=0)
+        np.testing.assert_allclose(dy, ey, rtol=1e-12, atol=0)
 
 
 @pytest.mark.skipif(not os.environ.get("MIRI_QPM_REGION_MODELS"),
