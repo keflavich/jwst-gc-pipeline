@@ -3680,6 +3680,11 @@ def test_stage_joint_catalog_readme_describes_the_one_frame_ghost_flag(
     assert 'at least 6.0 px inside its detector' in readme
     assert 'Rows flagged: F212N 1200, F480M 1300' in readme
     assert 'the per-tile m8 tables do not carry one_frame_ghost' in readme
+    assert ('on 7 tiles (per-tile m8_dedup tables of 2026 November with their '
+            'm7 fits): F212N 932 of 3337 (5% at 14-16 mag, 9% at 16-18 mag, '
+            '15% at 18-19 mag, 26% at 19-20 mag, 44% at 20-21 mag); F480M 859 '
+            'of 3761 (12% at 13-15 mag, 6% at 15-16 mag, 15% at 16-17 mag, '
+            '29% at 17-19 mag)') in readme
     manifest = json.loads((field_dir / 'MANIFEST.json').read_text())
     assert manifest['joint_catalog']['one_frame_ghost']['n_flagged'] == {
         'f212n': 1200, 'f480m': 1300}
@@ -3699,3 +3704,13 @@ def test_stage_joint_catalog_readme_without_one_frame_ghost_says_nothing(
 def test_one_frame_ghost_readme_lines_empty_without_bands(sr):
     assert sr.one_frame_ghost_readme_lines(None) == []
     assert sr.one_frame_ghost_readme_lines({'bands': []}) == []
+
+
+def test_one_frame_ghost_validation_adds_up():
+    """Flagged rows are the listed plus the not listed ones, per band."""
+    from jwst_gc_pipeline.cmz import treasury_joint_catalog as TJC
+    val = TJC.ONE_FRAME_GHOST_VALIDATION
+    for band, by_mag in val['by_mag'].items():
+        flagged, listed = (sum(column) for column in zip(*by_mag.values()))
+        assert listed == val['listed'][band][1]
+        assert flagged - listed == val['not_listed'][band][1]

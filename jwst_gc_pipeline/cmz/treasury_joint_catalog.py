@@ -553,15 +553,24 @@ def check_halo_ring_rows(table, bands):
             f'a saturated star: {bad}')
 
 
-#: Counts and evidence for the one-frame-ghost rule, quoted in the provenance.
+#: How often other tools list a flagged row, quoted in the provenance and the
+#: release README.  ``by_mag``: Vega mag range -> [flagged, listed].
 ONE_FRAME_GHOST_VALIDATION = dict(
     method=(
-        'Rows of the merged m6 tables of seven tiles, neither saturated nor '
-        'replaced.  A row is "confirmed" when peppar, CrowdPhot or jwst1pass '
-        'lists a source within 40 mas (F212N) or 50 mas (F480M) and 0.7 mag of '
-        'it.'),
+        'A flagged row is "listed" when peppar, CrowdPhot or jwst1pass has a '
+        'source within 40 mas (F212N) or 50 mas (F480M) and 0.7 mag of it.  '
+        'These tools use the same images, so a listed row is a PSF-like source '
+        'in them, not necessarily a star.'),
+    tables='per-tile m8_dedup tables of 2026 November with their m7 fits',
     tiles=['o065', 'o066', 'o071', 'o072', 'o073', 'o086', 'o112'],
-    mag_range={'f212n': [14, 21], 'f480m': [13, 19]},
+    by_mag=dict(
+        f212n={'14-16': [37, 2], '16-18': [364, 34], '18-19': [707, 108],
+               '19-20': [1123, 297], '20-21': [1106, 491]},
+        f480m={'13-15': [137, 16], '15-16': [318, 18], '16-17': [932, 136],
+               '17-19': [2374, 689]}),
+    # rows of the same magnitudes, flagged or not: [all, flagged]
+    not_listed=dict(f212n=[60904, 2405], f480m=[41099, 2902]),
+    listed=dict(f212n=[2141567, 932], f480m=[871296, 859]),
 )
 
 #: Numbers behind ``one_frame_ghost_<band>``: column prefix -> (key of

@@ -4397,6 +4397,23 @@ def one_frame_ghost_readme_lines(ghost):
         f"`frame_ncover_<band>`.  The joint catalog carries these columns; "
         f"the per-tile m8 tables do not carry one_frame_ghost.",
     ]
+    val = ghost.get("validation") or {}
+    parts = []
+    for b in bands:
+        by_mag = (val.get("by_mag") or {}).get(b) or {}
+        if not by_mag:
+            continue
+        n_all, n_listed = (sum(v[i] for v in by_mag.values()) for i in (0, 1))
+        shares = ", ".join(f"{100 * k / n:.0f}% at {m} mag"
+                           for m, (n, k) in by_mag.items())
+        parts.append(f"{b.upper()} {n_listed} of {n_all} ({shares})")
+    if parts:
+        lines.append(
+            f"  Flagged rows that other tools also list, on "
+            f"{len(val.get('tiles') or [])} tiles ({val.get('tables', '?')}): "
+            + "; ".join(parts) + ".  " + str(val.get("method", ""))
+            + "  The flag marks rows to check rather than identifying a row "
+            "as spurious.")
     return lines
 
 
