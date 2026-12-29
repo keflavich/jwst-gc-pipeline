@@ -82,10 +82,17 @@ POLY_MIN_ROWS = 150
 #: through the polynomial, which may fold back far from the rows it was fit to.
 #: The linear map is good to 15 px on the o112 exposures.
 LINEAR_MARGIN_PX = 64.0
-#: Fewest tested rows of a band that must have a matching fit.  Tables of
-#: another run, or fluxes in other units, give a much lower share (o065 and
-#: o112: 0.9998).
-MIN_MATCHED_FRACTION = 0.95
+#: Smallest share of a band's tested rows that must have a matching fit; checked
+#: for each band.  On the 68 November tiles with their own per-exposure catalogs
+#: the lowest share is 0.9997 (F212N) and 0.9993 (F480M).  With the catalogs of
+#: the December reduction, seven of them give 0.976-0.980 and 0.941-0.953.
+#: The limit stops a build that reads the catalogs of such another run, or
+#: fluxes in other units.  It does not notice a rerun with nearly the same fits,
+#: or a few wrong files among many (the other exposures still match).  The main
+#: guard is ``frame_roll_lineage.per_exposure_inputs``: it returns the files
+#: listed in the tile's header and refuses one that is missing or newer than
+#: the product merged from it.
+MIN_MATCHED_FRACTION = 0.995
 
 FIT_COLUMNS = ('skycoord_centroid.ra', 'skycoord_centroid.dec', 'x_init',
                'y_init', 'x_fit', 'y_fit', 'flux_fit')

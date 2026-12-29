@@ -3680,11 +3680,12 @@ def test_stage_joint_catalog_readme_describes_the_one_frame_ghost_flag(
     assert 'at least 6.0 px inside its detector' in readme
     assert 'Rows flagged: F212N 1200, F480M 1300' in readme
     assert 'the per-tile m8 tables do not carry one_frame_ghost' in readme
-    assert ('on 7 tiles (per-tile m8_dedup tables of 2026 November with their '
-            'm7 fits): F212N 932 of 3337 (5% at 14-16 mag, 9% at 16-18 mag, '
-            '15% at 18-19 mag, 26% at 19-20 mag, 44% at 20-21 mag); F480M 859 '
-            'of 3761 (12% at 13-15 mag, 6% at 15-16 mag, 15% at 16-17 mag, '
-            '29% at 17-19 mag)') in readme
+    assert ('measured on 7 tiles of the 2026 November m8_dedup tables with their '
+            'm7 fits, not on later versions of those tables (magnitudes: '
+            '`mag_vega_<band>`): F212N 928 of 3329 (5% at 14-16 mag, 9% at '
+            '16-18 mag, 16% at 18-19 mag, 27% at 19-20 mag, 44% at 20-21 mag); '
+            'F480M 849 of 3702 (13% at 13-15 mag, 6% at 15-16 mag, 14% at '
+            '16-17 mag, 28% at 17-19 mag)') in readme
     manifest = json.loads((field_dir / 'MANIFEST.json').read_text())
     assert manifest['joint_catalog']['one_frame_ghost']['n_flagged'] == {
         'f212n': 1200, 'f480m': 1300}

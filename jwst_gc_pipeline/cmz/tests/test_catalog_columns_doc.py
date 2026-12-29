@@ -180,6 +180,21 @@ def test_one_frame_ghost_columns_are_described(mw):
     checklist = open(os.path.join(_REL, 'RELEASE_DEPLOYMENT_CHECKLIST.md')).read()
     assert '--one-frame-ghosts' in options and '`--one-frame-ghosts`' in checklist
     assert '`joint_catalog.one_frame_ghost`' in checklist
+    # what a reader would otherwise take from the numbers
+    assert 'can be 1 where nmatch_{filter} is 2 or more' in flat
+    assert ('found in exactly two exposures, the two fits are usually equally far '
+            'from the averaged position, and which exposure supplies these two '
+            'numbers is arbitrary') in flat
+    assert 'Many such rows are not stars' not in flat
+    # the shares in the README are of named tables; the checklist says how to
+    # measure them again
+    from jwst_gc_pipeline.cmz import one_frame_ghost_shares as ogs
+    assert '`ONE_FRAME_GHOST_VALIDATION`' in checklist
+    assert f'python -m {ogs.__name__} ' in checklist
+    command = checklist.split(f'python -m {ogs.__name__} ')[1].split('```')[0]
+    given = {w for w in command.split() if w.startswith('--')}
+    known = {s for a in ogs.build_parser()._actions for s in a.option_strings}
+    assert {'--obsids', '--peppar', '--crowdphot', '--jwst1pass'} == given <= known
 
 
 def test_file_is_plain_ascii(mw):

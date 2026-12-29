@@ -23,6 +23,11 @@ PIXSCALE = 0.063
 SHIFTS = ((0.0, 0.0), (300.0, 200.0))
 BANDS = ('f212n', 'f480m')
 T0 = 1.76e9
+#: skycoord_ref lies this far (arcsec, in Dec) from the band positions: more than
+#: the match radius, so numbers measured at the wrong position come out wrong.
+REF_OFFSET = 0.1
+#: Vega zero points (Jy) of the tile tables.
+VEGA_JY = {'f212n': 674.84, 'f480m': 153.455}
 M8_STEM = 'basic_merged_indivexp_photometry_tables_merged_resbgsub_m8_dedup'
 NUMBER_COLUMNS = ('frame_drift_px', 'frame_edge_px', 'frame_nfound',
                   'frame_ncover')
@@ -285,7 +290,7 @@ def write_tile(root, obs, rows, exposures, *, label='_lblmerged', cmd=None,
     n = len(px)
     ra, dec = sky(px, py)
     table = Table()
-    table['skycoord_ref'] = SkyCoord(ra * u.deg, dec * u.deg)
+    table['skycoord_ref'] = SkyCoord(ra * u.deg, (dec + REF_OFFSET / 3600) * u.deg)
     for band in BANDS:
         digits, banddir = band[1:4], root / band.upper()
         banddir.mkdir(exist_ok=True)
@@ -303,7 +308,8 @@ def write_tile(root, obs, rows, exposures, *, label='_lblmerged', cmd=None,
         table[f'flux_{band}'] = flux
         table[f'flux_jy_{band}'] = flux * 1e-6
         table[f'eflux_jy_{band}'] = flux * 1e-8
-        table[f'skycoord_{band}'] = table['skycoord_ref']
+        table[f'mag_vega_{band}'] = -2.5 * np.log10(flux * 1e-6 / VEGA_JY[band])
+        table[f'skycoord_{band}'] = SkyCoord(ra * u.deg, dec * u.deg)
         for c in ('is_saturated', 'replaced_saturated', 'forced_filled'):
             table[f'{c}_{band}'] = np.zeros(n, dtype=bool)
     for c, idx in (flags or {}).items():
@@ -337,7 +343,8 @@ def build(root, **kwargs):
 
 def row_of(table, source):
     ra, dec = sky(source[0], source[1])
-    sep = table['skycoord_ref'].separation(SkyCoord(ra * u.deg, dec * u.deg)).arcsec
+    ref = SkyCoord(ra * u.deg, (dec + REF_OFFSET / 3600) * u.deg)
+    sep = table['skycoord_ref'].separation(ref).arcsec
     assert sep.min() < 0.01
     return table[int(np.argmin(sep))]
 
@@ -468,6 +475,26 @@ def test_tables_that_do_not_match_the_tile_raise(tmp_path):
         build(tmp_path, one_frame_ghosts=True)
 
 
+@pytest.mark.parametrize('n_unmatched, raises', [(2, False), (3, True)])
+def test_matched_share_limit_holds_per_band(tmp_path, n_unmatched, raises):
+    """Rows without a fit in one band only, just below and above 0.5% of it."""
+    blank = [(600. + 40. * i, 700., 50.) for i in range(n_unmatched)]
+    seen = [b + (0.1,) for b in blank]
+    exposures = dict(EXPOSURES, f212n=[e + seen for e in EXPOSURES['f212n']])
+    path = write_tile(tmp_path, '040', ROWS + blank, exposures)
+    share = n_unmatched / len(Table.read(path))
+    assert (share > 0.005) == raises and 0.0035 < share < 0.0065
+    if raises:
+        with pytest.raises(OFG.OneFrameGhostError,
+                           match=f'f480m: {n_unmatched} of .* no matching fit'):
+            build(tmp_path, one_frame_ghosts=True)
+    else:
+        _, prov = build(tmp_path, one_frame_ghosts=True)
+        counts = prov['tiles']['040']['one_frame_ghost_tile']
+        assert (counts['f212n']['n_unmatched'],
+                counts['f480m']['n_unmatched']) == (0, n_unmatched)
+
+
 @pytest.mark.parametrize('drop', ['is_saturated_f480m', 'replaced_saturated_f480m',
                                   'flux_f480m', 'skycoord_f480m'])
 def test_columns_refuse_an_incomplete_band(tmp_path, drop):
@@ -534,24 +561,29 @@ def test_flag_follows_the_row_whatever_the_order_of_the_match_table(tmp_path):
                                atol=1e-4)
 
 
+@pytest.mark.parametrize('band', BANDS)
 @pytest.mark.parametrize('column, value, match', [
-    ('frame_nfound_f212n', 2, '1 row.s. disagree'),
-    ('forced_filled_f212n', True, '1 flagged row'),
-    ('is_saturated_f212n', True, '1 flagged row'),
-    ('replaced_saturated_f212n', True, '1 flagged row'),
-    ('flux_f212n', np.nan, '1 flagged row')])
-def test_the_joint_check_refuses_a_mispaired_flag(tmp_path, monkeypatch, column,
-                                                  value, match):
-    write_tile(tmp_path, '040', ROWS, EXPOSURES)
+    ('frame_nfound', 2, '1 row.s. disagree'),
+    ('forced_filled', True, '1 flagged row'),
+    ('is_saturated', True, '1 flagged row'),
+    ('replaced_saturated', True, '1 flagged row'),
+    ('flux', np.nan, '1 flagged row')])
+def test_the_joint_check_refuses_a_mispaired_flag(tmp_path, monkeypatch, band,
+                                                  column, value, match):
+    # the ghosts are in `band`, the other band is clean
+    exposures = {b: EXPOSURES['f212n' if b == band else 'f480m'] for b in BANDS}
+    write_tile(tmp_path, '040', ROWS, exposures)
     real = TJC.gather_survivor_rows
 
     def mispaired(*args, **kwargs):
         table, counts = real(*args, **kwargs)
-        table[column][np.flatnonzero(table['one_frame_ghost_f212n'])[0]] = value
+        ghost = np.flatnonzero(table[f'one_frame_ghost_{band}'])[0]
+        table[f'{column}_{band}'][ghost] = value
         return table, counts
 
     monkeypatch.setattr(TJC, 'gather_survivor_rows', mispaired)
-    with pytest.raises(OFG.OneFrameGhostError, match=match):
+    with pytest.raises(OFG.OneFrameGhostError,
+                       match=f'one_frame_ghost_{band}: .*{match}'):
         build(tmp_path, one_frame_ghosts=True)
 
 

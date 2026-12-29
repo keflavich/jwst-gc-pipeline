@@ -4409,8 +4409,9 @@ def one_frame_ghost_readme_lines(ghost):
         parts.append(f"{b.upper()} {n_listed} of {n_all} ({shares})")
     if parts:
         lines.append(
-            f"  Flagged rows that other tools also list, on "
-            f"{len(val.get('tiles') or [])} tiles ({val.get('tables', '?')}): "
+            f"  Flagged rows that other tools also list, measured on "
+            f"{len(val.get('tiles') or [])} tiles of {val.get('tables', '?')} "
+            f"(magnitudes: `mag_vega_<band>`): "
             + "; ".join(parts) + ".  " + str(val.get("method", ""))
             + "  The flag marks rows to check rather than identifying a row "
             "as spurious.")
