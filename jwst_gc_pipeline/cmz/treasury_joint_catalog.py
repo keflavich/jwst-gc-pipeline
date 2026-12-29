@@ -116,6 +116,18 @@ saturated-neighbour flag; the ``.prov.json`` ``halo_ring`` block records the
 rule, the FWHM table (path + sha1) and the validation numbers.  The per-tile
 m8 tables do not carry it.
 
+One-frame-ghost flag (opt-in, ``--one-frame-ghosts``): ``one_frame_ghost_<band>``
+for F212N and F480M marks an independent detection whose only matching fit is in
+one exposure although others cover the position, and which either drifted more
+than 2 px from its start or sits within 6 px of the detector edge
+(``cmz.one_frame_ghosts``).  The numbers behind it are ``frame_drift_px_<band>``,
+``frame_edge_px_<band>``, ``frame_nfound_<band>`` and ``frame_ncover_<band>``.
+They are measured on the per-exposure tables that each tile table lists as its
+inputs, so the phase and the spelling are the ones that were merged.  A missing
+or rewritten input stops the build, as a failed overlap gate does; without the
+option the columns are absent and the ``.prov.json`` ``one_frame_ghost`` entry
+is null.  A flag, not a cut: no row, flux or position changes.
+
 Output: ``<out-dir>/<version-tag>/gctreasury10678_joint_nircam.{fits,parquet}``
 plus a ``.prov.json`` sidecar recording input sha1s, the pipeline tag, the
 per-tile ``roll_corrected`` flag, the overlap-gate results, the dedup
@@ -157,7 +169,9 @@ from astropy.table import Table, vstack
 from scipy.spatial import cKDTree
 
 from jwst_gc_pipeline.cmz import catalog_assembly as CA
-from jwst_gc_pipeline.cmz.frame_roll_lineage import tile_frame_roll_state
+from jwst_gc_pipeline.cmz import one_frame_ghosts as OFG
+from jwst_gc_pipeline.cmz.frame_roll_lineage import (
+    per_exposure_inputs, tile_frame_roll_state)
 from jwst_gc_pipeline.photometry.interframe_overlap import (
     DEFAULT_OVERLAP_TOL_MAS, pairwise_overlap_offsets)
 from jwst_gc_pipeline.versioning.tags import get_pipeline_tag
@@ -537,6 +551,158 @@ def check_halo_ring_rows(table, bands):
         raise HaloRingConsistencyError(
             f'halo_ring set on rows whose band value is non-finite, forced or '
             f'a saturated star: {bad}')
+
+
+#: How often other tools list a flagged row, quoted in the provenance and the
+#: release README.  ``by_mag``: range of ``mag_vega_<band>`` -> [flagged, listed].
+#: Measured by ``cmz.one_frame_ghost_shares`` on the tables named in ``tables``,
+#: not on those of a later rebuild: for a release made from other tables, run it
+#: again on them (see RELEASE_DEPLOYMENT_CHECKLIST.md).
+ONE_FRAME_GHOST_VALIDATION = dict(
+    method=(
+        'A flagged row is "listed" when peppar, CrowdPhot or jwst1pass has a '
+        'source within 40 mas (F212N) or 50 mas (F480M) and 0.7 mag of it.  '
+        'These tools use the same images, so a listed row is a PSF-like source '
+        'in them, not necessarily a star.'),
+    tables=('the 2026 November m8_dedup tables with their m7 fits, not on later '
+            'versions of those tables'),
+    tiles=['o065', 'o066', 'o071', 'o072', 'o073', 'o086', 'o112'],
+    by_mag=dict(
+        f212n={'14-16': [37, 2], '16-18': [359, 31], '18-19': [711, 111],
+               '19-20': [1120, 298], '20-21': [1102, 486]},
+        f480m={'13-15': [127, 17], '15-16': [276, 16], '16-17': [867, 125],
+               '17-19': [2432, 691]}),
+    # rows of the same magnitudes, flagged or not: [all, flagged]
+    not_listed=dict(f212n=[60873, 2401], f480m=[41698, 2853]),
+    listed=dict(f212n=[2135937, 928], f480m=[865203, 849]),
+)
+
+#: Numbers behind ``one_frame_ghost_<band>``: column prefix -> (key of
+#: ``one_frame_ghosts.measure_one_frame_fits``, dtype, value of an untested row).
+ONE_FRAME_GHOST_NUMBERS = {
+    'frame_drift_px': ('drift', np.float32, np.nan),
+    'frame_edge_px': ('edge', np.float32, np.nan),
+    'frame_nfound': ('nfound', np.int16, -1),
+    'frame_ncover': ('ncover', np.int16, -1),
+}
+
+
+def one_frame_ghost_inputs(tile_path, bands):
+    """``{band: [per-exposure catalog paths]}`` behind ``tile_path`` for the
+    bands of ``bands`` that the table carries
+    (``frame_roll_lineage.per_exposure_inputs``, which raises when an input is
+    missing or was rewritten).
+
+    Raises ``OneFrameGhostError`` when two inputs of a band are spellings of
+    one exposure: it would count twice in ``nfound`` and ``ncover``.
+    """
+    from jwst_gc_pipeline.photometry.naming import strip_perframe_label
+    inputs = per_exposure_inputs(tile_path)
+    out = {}
+    for band in bands:
+        paths = inputs.get(band[1:4])
+        if paths is None:
+            continue
+        frames = [strip_perframe_label(p) for p in paths]
+        if len(set(frames)) != len(frames):
+            twice = sorted({f for f in frames if frames.count(f) > 1})
+            raise OFG.OneFrameGhostError(
+                f'{tile_path}: {len(twice)} exposure(s) of {band} are listed '
+                f'under two spellings, e.g. {twice[0]}')
+        out[band] = paths
+    return out
+
+
+def one_frame_ghost_columns(full, bands, inputs):
+    """``({column name: array}, {band: counts | None})`` for one tile's FULL
+    table: ``one_frame_ghost_<band>`` and the numbers behind it
+    (``ONE_FRAME_GHOST_NUMBERS``) for every band of ``bands``.
+
+    Tested rows have a finite ``skycoord_<band>`` and ``flux_<band>`` > 0 and
+    are not ``is_saturated_<band>``, ``replaced_saturated_<band>`` (their
+    photometry is not a fit of the per-exposure tables) or
+    ``forced_filled_<band>`` (no fit of their own).  Untested rows are not
+    flagged, with NaN drift and edge and -1 counts.
+
+    A tile without the band gets untested rows only (counts ``None``).  A tile
+    that has the band but lacks a column the selection needs raises, and so
+    does a band where fewer than ``one_frame_ghosts.MIN_MATCHED_FRACTION`` of
+    the tested rows have a matching fit in any exposure.
+    """
+    cols, counts = {}, {}
+    n = len(full)
+    for band in bands:
+        for prefix, (_, dtype, untested) in ONE_FRAME_GHOST_NUMBERS.items():
+            cols[f'{prefix}_{band}'] = np.full(n, untested, dtype=dtype)
+        cols[f'one_frame_ghost_{band}'] = np.zeros(n, dtype=bool)
+        counts[band] = None
+        if not _band_present(full, band):
+            continue
+        flags = (f'is_saturated_{band}', f'replaced_saturated_{band}')
+        missing = [c for c in (f'flux_{band}',) + flags if c not in full.colnames]
+        try:
+            ra, dec = _band_radec(full, band)
+        except KeyError:
+            missing.append(f'skycoord_{band}')
+        if missing:
+            raise KeyError(f'{band} is present but {missing} is not; the '
+                           f'one-frame-ghost flag cannot be computed from this '
+                           f'table')
+        flux = _float_array(full[f'flux_{band}'])
+        with np.errstate(invalid='ignore'):
+            test = (np.isfinite(ra) & np.isfinite(dec) & np.isfinite(flux)
+                    & (flux > 0))
+        for c in flags + (f'forced_filled_{band}',):
+            if c in full.colnames:
+                test &= ~_bool_array(full[c])
+        rows = np.flatnonzero(test)
+        numbers, info = OFG.measure_one_frame_fits(
+            ra[rows], dec[rows], flux[rows], inputs[band])
+        n_unmatched = int(np.sum(numbers['nfound'] == 0))
+        if n_unmatched > (1 - OFG.MIN_MATCHED_FRACTION) * len(rows):
+            raise OFG.OneFrameGhostError(
+                f'{band}: {n_unmatched} of {len(rows)} rows have no matching fit '
+                f'in any of the {info["n_frames"]} exposures; the per-exposure '
+                f'tables do not describe this table')
+        for prefix, (key, dtype, _) in ONE_FRAME_GHOST_NUMBERS.items():
+            cols[f'{prefix}_{band}'][rows] = numbers[key].astype(dtype)
+        rule_a, rule_b = _one_frame_ghost_rule_of(cols, band)
+        cols[f'one_frame_ghost_{band}'] = rule_a | rule_b
+        counts[band] = dict(
+            n_tested=len(rows), n_unmatched=n_unmatched,
+            n_flagged=int(np.sum(rule_a | rule_b)),
+            n_rule_a=int(rule_a.sum()), n_rule_b=int(rule_b.sum()), **info)
+    return cols, counts
+
+
+def _one_frame_ghost_rule_of(table, band):
+    """The rule applied to the number columns of ``table`` (what a reader of
+    the catalog can redo)."""
+    return OFG.one_frame_ghost_rule(
+        *(table[f'{prefix}_{band}'] for prefix in ONE_FRAME_GHOST_NUMBERS))
+
+
+def check_one_frame_ghost_rows(table, bands):
+    """Raise ``OneFrameGhostError`` if a joint row's ``one_frame_ghost_<band>``
+    does not follow from its own number columns, or is True where the band value
+    is non-finite, forced or saturated (see ``check_halo_ring_rows``)."""
+    for band in bands:
+        flag = _bool_array(table[f'one_frame_ghost_{band}'])
+        rule_a, rule_b = _one_frame_ghost_rule_of(table, band)
+        if f'flux_{band}' in table.colnames:
+            wrong = ~np.isfinite(_float_array(table[f'flux_{band}']))
+        else:
+            wrong = np.ones(len(table), dtype=bool)
+        for c in ('forced_filled', 'is_saturated', 'replaced_saturated'):
+            if f'{c}_{band}' in table.colnames:
+                wrong |= _bool_array(table[f'{c}_{band}'])
+        n_rule = int(np.sum(flag != (rule_a | rule_b)))
+        n_wrong = int(np.sum(flag & wrong))
+        if n_rule or n_wrong:
+            raise OFG.OneFrameGhostError(
+                f'one_frame_ghost_{band}: {n_rule} row(s) disagree with their '
+                f'own numbers, {n_wrong} flagged row(s) have a non-finite, '
+                f'forced or saturated value')
 
 
 def _check_tile_kind(tile_kind):
@@ -936,7 +1102,8 @@ def dedup_match_table(match_table, dedup_radius_arcsec=DEFAULT_DEDUP_RADIUS_ARCS
 # Gather phase: pull the FULL rows of the survivors, tile by tile
 # ---------------------------------------------------------------------------
 def gather_survivor_rows(tile_paths, match_table, keep, also_in_tiles,
-                         satnbr_bands=None, halo_bands=None, halo_fwhm=None):
+                         satnbr_bands=None, halo_bands=None, halo_fwhm=None,
+                         ghost_bands=None, ghost_inputs=None):
     """Re-read each tile's FULL table once, select only its surviving rows
     (by the ``tile_row`` indices recorded in ``match_table``), stamp
     ``also_in_tiles`` / ``joint_tile``, and vstack. Each tile's full table is
@@ -952,6 +1119,12 @@ def gather_survivor_rows(tile_paths, match_table, keep, also_in_tiles,
     ``halo_ring_<band>`` (see ``halo_ring_columns``), likewise from each tile's
     FULL table, and records per tile how many rows the rule flagged in the
     tile (``halo_ring_tile``) and among the rows kept (``halo_ring_kept``).
+
+    ``ghost_bands`` (with ``ghost_inputs``, ``{obsid: {band: [per-exposure
+    catalog paths]}}``) adds ``one_frame_ghost_<band>`` and its numbers (see
+    ``one_frame_ghost_columns``) the same way, with the counts of the tile
+    (``one_frame_ghost_tile``) and the number of flagged rows kept
+    (``one_frame_ghost_kept``).
     """
     obsid_arr = np.asarray(match_table['obsid'])
     tile_row_arr = np.asarray(match_table['tile_row'])
@@ -981,6 +1154,16 @@ def gather_survivor_rows(tile_paths, match_table, keep, also_in_tiles,
                 band = name[len('halo_ring_'):]
                 rows_in_out[obsid]['halo_ring_kept'][band] = (
                     None if hcounts[band] is None else int(np.sum(sel[name])))
+        if ghost_bands:
+            gcols, gcounts = one_frame_ghost_columns(full, ghost_bands,
+                                                     ghost_inputs[obsid])
+            for name, arr in gcols.items():
+                sel[name] = arr[rows[order]]
+            rows_in_out[obsid]['one_frame_ghost_tile'] = gcounts
+            rows_in_out[obsid]['one_frame_ghost_kept'] = {
+                b: (None if gcounts[b] is None
+                    else int(np.sum(sel[f'one_frame_ghost_{b}'])))
+                for b in ghost_bands}
         sel['joint_tile'] = obsid
         sel['also_in_tiles'] = np.asarray(also_in_tiles)[m_keep][order].astype(str)
         out_chunks.append(sel)
@@ -999,7 +1182,8 @@ def build_joint_catalog(input_dir, obsids=None,
                         tol_mas=DEFAULT_OVERLAP_TOL_MAS,
                         allow_overlap_fail_reason=None,
                         tile_kind=TILE_KIND_M7_OKSEP,
-                        fwhm_basepath=TREASURY_BASEPATH):
+                        fwhm_basepath=TREASURY_BASEPATH,
+                        one_frame_ghosts=False):
     """End to end: discover tiles -> roll-correction consistency check ->
     pre-merge overlap gate -> lightweight match/dedup -> gather survivor rows.
 
@@ -1011,6 +1195,12 @@ def build_joint_catalog(input_dir, obsids=None,
     Every build adds ``halo_ring_<band>`` for the bands in ``HALO_RING_BANDS``
     (see ``halo_ring_columns``), with radii from the PSF-FWHM table under
     ``fwhm_basepath`` (``halo_ring_fwhm``).
+
+    ``one_frame_ghosts`` adds ``one_frame_ghost_<band>`` and the numbers behind
+    it for the bands in ``one_frame_ghosts.ONE_FRAME_GHOST_BANDS`` (see
+    ``one_frame_ghost_columns``).  It reads the per-exposure catalogs each tile
+    was merged from, and raises ``frame_roll_lineage.UnverifiedInputsError``
+    before the match phase when a tile's are missing or were rewritten.
 
     Returns ``(table, provenance)``.
     """
@@ -1038,6 +1228,12 @@ def build_joint_catalog(input_dir, obsids=None,
     # before the match phase: a band missing from the FWHM table fails fast
     halo_fwhm, fwhm_table = halo_ring_fwhm(halo_bands, fwhm_basepath)
 
+    # likewise: a tile whose per-exposure catalogs are gone fails here
+    ghost_bands = ([b for b in bands if b in OFG.ONE_FRAME_GHOST_BANDS]
+                   if one_frame_ghosts else [])
+    ghost_inputs = ({o: one_frame_ghost_inputs(p, ghost_bands)
+                     for o, p in tile_paths.items()} if ghost_bands else None)
+
     match_table = build_match_table(tile_paths, bands, tile_kind)
     gate_results = run_overlap_gate(
         match_table, tol_mas=tol_mas,
@@ -1050,8 +1246,10 @@ def build_joint_catalog(input_dir, obsids=None,
     satnbr_bands = bands if tile_kind == TILE_KIND_M8_DEDUP else None
     combined, rows_in_out = gather_survivor_rows(
         tile_paths, match_table, keep, also_in_tiles, satnbr_bands=satnbr_bands,
-        halo_bands=halo_bands, halo_fwhm=halo_fwhm)
+        halo_bands=halo_bands, halo_fwhm=halo_fwhm,
+        ghost_bands=ghost_bands, ghost_inputs=ghost_inputs)
     check_halo_ring_rows(combined, halo_bands)
+    check_one_frame_ghost_rows(combined, ghost_bands)
 
     prov = dict(
         pipeline_tag=get_pipeline_tag(),
@@ -1095,6 +1293,7 @@ def build_joint_catalog(input_dir, obsids=None,
         forced_satnbr=_satnbr_provenance(combined, satnbr_bands),
         halo_ring=_halo_ring_provenance(combined, halo_bands, halo_fwhm,
                                         fwhm_table),
+        one_frame_ghost=_one_frame_ghost_provenance(combined, ghost_bands),
     )
     combined.meta['CMZNFLD'] = len(tile_paths)
     combined.meta['CMZDEDR'] = float(dedup_radius_arcsec)
@@ -1110,6 +1309,9 @@ def build_joint_catalog(input_dir, obsids=None,
         combined.meta['CMZHALRL'] = HALO_RING_R_LO_FWHM
         combined.meta['CMZHALRH'] = HALO_RING_R_HI_FWHM
         combined.meta['CMZHALDM'] = HALO_RING_DM_MIN
+    if ghost_bands:
+        combined.meta['CMZOFGDR'] = OFG.DRIFT_MIN_PX
+        combined.meta['CMZOFGED'] = OFG.EDGE_MAX_PX
     return combined, prov
 
 
@@ -1164,6 +1366,40 @@ def _halo_ring_provenance(combined, halo_bands, halo_fwhm, fwhm_table):
             'the per-tile m8 tables do not carry halo_ring'),
         validation=HALO_RING_VALIDATION,
         n_flagged=n_flagged,
+        pipeline_commit=get_pipeline_commit(),
+    )
+
+
+def _one_frame_ghost_provenance(combined, ghost_bands):
+    """Provenance block for ``one_frame_ghost_<band>``: the rule and its
+    parameters, the row selection, the joint-table counts and the code commit;
+    ``None`` when the flag was not computed.  Per-tile counts are under
+    ``tiles.<obs>.one_frame_ghost_*``."""
+    if not ghost_bands:
+        return None
+    from jwst_gc_pipeline.provenance import get_pipeline_commit
+    return dict(
+        bands=sorted(ghost_bands),
+        rule=OFG.ONE_FRAME_GHOST_RULE,
+        drift_min_px=OFG.DRIFT_MIN_PX,
+        drift_min_cover=OFG.DRIFT_MIN_COVER,
+        edge_max_px=OFG.EDGE_MAX_PX,
+        edge_min_cover=OFG.EDGE_MIN_COVER,
+        max_found=OFG.MAX_FOUND,
+        match_arcsec=OFG.MATCH_ARCSEC,
+        match_dmag=OFG.MATCH_DMAG,
+        cover_margin_px=OFG.COVER_MARGIN_PIX,
+        tested_definition=(
+            'finite skycoord_<band> and flux_<band> > 0, not is_saturated_<band>, '
+            'not replaced_saturated_<band>, not forced_filled_<band>'),
+        inputs=('per-exposure catalogs listed in the header of each tile table '
+                '(<band>FN<i>), each older than the product merged from it'),
+        scope_note=(
+            'a large masked region of a detector counts as covered; joint '
+            'catalog only: the per-tile m8 tables do not carry one_frame_ghost'),
+        validation=ONE_FRAME_GHOST_VALIDATION,
+        n_flagged={b: int(np.sum(combined[f'one_frame_ghost_{b}']))
+                   for b in ghost_bands},
         pipeline_commit=get_pipeline_commit(),
     )
 
@@ -1256,6 +1492,11 @@ def build_parser():
                         '(default) or every row of the m8_dedup table, which '
                         'needs the cmd_default column '
                         '(scripts/reduction/add_cmd_default_flag.py)')
+    p.add_argument('--one-frame-ghosts', action='store_true',
+                   help='add one_frame_ghost_<band> and the numbers behind it, '
+                        'measured on the per-exposure catalogs each tile was '
+                        'merged from; the build stops if a tile\'s are missing '
+                        'or were rewritten since the merge')
     p.add_argument('--formats', default='fits,parquet')
     return p
 
@@ -1268,7 +1509,8 @@ def main(argv=None):
         dedup_radius_arcsec=args.dedup_radius_arcsec,
         tol_mas=args.overlap_tol_mas,
         allow_overlap_fail_reason=args.allow_overlap_fail_reason,
-        tile_kind=args.tile_kind)
+        tile_kind=args.tile_kind,
+        one_frame_ghosts=args.one_frame_ghosts)
     written = write_joint_catalog(
         table, prov, args.out_dir, args.version_tag,
         formats=tuple(args.formats.split(',')))

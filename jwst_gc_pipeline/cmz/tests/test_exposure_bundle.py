@@ -2440,7 +2440,8 @@ def _joint_build(root, name='2026-10-04_test', n_rows_total=100, n_tiles=2,
                  gate_override=None, pipeline_tag='tag-abc',
                  write_parquet=True, write_prov=True, dedup_radius_arcsec=0.2,
                  tiles_rollctab=None, tiles_path=None, write_tile_m8=True,
-                 tile_m8_rollctab=None, tile_kind=None, halo_ring=None):
+                 tile_m8_rollctab=None, tile_kind=None, halo_ring=None,
+                 one_frame_ghost=None):
     build_dir = root / name
     build_dir.mkdir(parents=True)
     stem = 'gctreasury10678_joint_nircam'
@@ -2482,6 +2483,7 @@ def _joint_build(root, name='2026-10-04_test', n_rows_total=100, n_tiles=2,
             'dedup_radius_arcsec': dedup_radius_arcsec,
             **({'tile_kind': tile_kind} if tile_kind else {}),
             **({'halo_ring': halo_ring} if halo_ring else {}),
+            **({'one_frame_ghost': one_frame_ghost} if one_frame_ghost else {}),
             'overlap_gate': {
                 'tol_mas': tol_mas, 'n_pairs_checked': 1,
                 'n_overlapping': n_overlapping, 'n_failed': n_failed,
@@ -3646,3 +3648,70 @@ def test_halo_ring_readme_validation_names_its_own_fwhm(sr):
     text = ' '.join(' '.join(sr.halo_ring_readme_lines(halo)).split())
     assert '1.4 to 1.8 PSF FWHM (F212N 0.072", F480M 0.2")' in text
     assert 'Validation on test tiles (measured at FWHM F212N 0.072", F480M 0.162")' in text
+
+
+# ---------------------------------------------------------------------------
+# joint catalog README: the one_frame_ghost_<band> flag (opt-in)
+# ---------------------------------------------------------------------------
+def _ghost_prov():
+    from jwst_gc_pipeline.cmz import one_frame_ghosts as OFG
+    from jwst_gc_pipeline.cmz import treasury_joint_catalog as TJC
+    return dict(bands=['f212n', 'f480m'], rule=OFG.ONE_FRAME_GHOST_RULE,
+                drift_min_px=2.0, drift_min_cover=2, edge_max_px=6.0,
+                edge_min_cover=1, max_found=1, match_arcsec=0.06,
+                match_dmag=0.7, cover_margin_px=6.0,
+                n_flagged={'f212n': 1200, 'f480m': 1300},
+                validation=TJC.ONE_FRAME_GHOST_VALIDATION)
+
+
+def test_stage_joint_catalog_readme_describes_the_one_frame_ghost_flag(
+        sr, tmp_path, monkeypatch):
+    root = _joint_field(sr, monkeypatch, tmp_path)
+    _joint_build(root, tile_kind='m8_dedup', one_frame_ghost=_ghost_prov())
+    field_dir, _ = sr.stage_joint_catalog('zz_joint', 'v9-test',
+                                          tmp_path / 'releases')
+    readme = ' '.join((field_dir / 'README.md').read_text().split())
+    assert '`one_frame_ghost_<band>` (f212n, f480m): True where at most 1 exposure' in readme
+    assert '(within 0.06" and 0.7 mag)' in readme
+    assert ('moved more than 2.0 px from its start position while at least 2 '
+            'exposures cover the source') in readme
+    assert ('less than 6.0 px from the detector edge while at least 1 exposure '
+            'covers the source') in readme
+    assert 'at least 6.0 px inside its detector' in readme
+    assert 'Rows flagged: F212N 1200, F480M 1300' in readme
+    assert 'the per-tile m8 tables do not carry one_frame_ghost' in readme
+    assert ('measured on 7 tiles of the 2026 November m8_dedup tables with their '
+            'm7 fits, not on later versions of those tables (magnitudes: '
+            '`mag_vega_<band>`): F212N 928 of 3329 (5% at 14-16 mag, 9% at '
+            '16-18 mag, 16% at 18-19 mag, 27% at 19-20 mag, 44% at 20-21 mag); '
+            'F480M 849 of 3702 (13% at 13-15 mag, 6% at 15-16 mag, 14% at '
+            '16-17 mag, 28% at 17-19 mag)') in readme
+    manifest = json.loads((field_dir / 'MANIFEST.json').read_text())
+    assert manifest['joint_catalog']['one_frame_ghost']['n_flagged'] == {
+        'f212n': 1200, 'f480m': 1300}
+
+
+def test_stage_joint_catalog_readme_without_one_frame_ghost_says_nothing(
+        sr, tmp_path, monkeypatch):
+    root = _joint_field(sr, monkeypatch, tmp_path)
+    _joint_build(root, tile_kind='m8_dedup')
+    field_dir, _ = sr.stage_joint_catalog('zz_joint', 'v9-test',
+                                          tmp_path / 'releases')
+    assert 'one_frame_ghost' not in (field_dir / 'README.md').read_text()
+    manifest = json.loads((field_dir / 'MANIFEST.json').read_text())
+    assert manifest['joint_catalog']['one_frame_ghost'] is None
+
+
+def test_one_frame_ghost_readme_lines_empty_without_bands(sr):
+    assert sr.one_frame_ghost_readme_lines(None) == []
+    assert sr.one_frame_ghost_readme_lines({'bands': []}) == []
+
+
+def test_one_frame_ghost_validation_adds_up():
+    """Flagged rows are the listed plus the not listed ones, per band."""
+    from jwst_gc_pipeline.cmz import treasury_joint_catalog as TJC
+    val = TJC.ONE_FRAME_GHOST_VALIDATION
+    for band, by_mag in val['by_mag'].items():
+        flagged, listed = (sum(column) for column in zip(*by_mag.values()))
+        assert listed == val['listed'][band][1]
+        assert flagged - listed == val['not_listed'][band][1]

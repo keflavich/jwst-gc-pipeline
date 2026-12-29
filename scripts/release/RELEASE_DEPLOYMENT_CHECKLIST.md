@@ -325,6 +325,42 @@ a bench or scratch tree from the command line ignores that tree's
 with `fwhm_basepath` set. Check `halo_ring.fwhm_table.path` and `.sha1` in the
 build's `.prov.json` before staging.
 
+The `one_frame_ghost_<band>` flag (F212N, F480M; a source fitted in one exposure
+only, by a fit that drifted or sits at the detector edge) and the four columns
+behind it are written only when the build is run with `--one-frame-ghosts`. The
+build then reads the per-exposure catalogs that each tile table lists in its
+header, so keep them until the joint build is done: it stops if one is missing or
+was rewritten after the merge. The rule, the counts and the test numbers are in
+the build's `.prov.json` (`one_frame_ghost`); staging copies that block into
+`MANIFEST.json` (`joint_catalog.one_frame_ghost`) and the README. It is `null`
+for a build without the option, and the README then says nothing about the flag.
+Before you trust a release that is meant to carry the flag, check that it is not
+`null`.
+
+The shares of flagged rows that other tools list, quoted in the README, are the
+constant `ONE_FRAME_GHOST_VALIDATION` in
+`jwst_gc_pipeline/cmz/treasury_joint_catalog.py`; no build measures them. They
+belong to the tables named in its `tables` entry (now: the 2026 November
+`m8_dedup` tables). Before the joint build of a release made from other tables,
+measure them again on the release's tile tables, with the peppar, CrowdPhot and
+jwst1pass joint catalogs of the release, and update the constant (`tables`,
+`by_mag`, `not_listed`, `listed`):
+
+```
+python -m jwst_gc_pipeline.cmz.one_frame_ghost_shares \
+    --obsids 065,066,071,072,073,086,112 \
+    --peppar <peppar joint>.parquet --crowdphot <crowdphot joint>.parquet \
+    --jwst1pass <jwst1pass joint>.fits
+```
+
+It only reads, and took 9 GB and 4 to 12 minutes for these seven tiles (run it
+as a batch job). It also prints, per tile and band, the share of tested rows that
+have a fit in the per-exposure catalogs (`matched_share`). The script and the
+build stop where it is below `one_frame_ghosts.MIN_MATCHED_FRACTION`. The limit
+catches per-exposure catalogs of a different reduction, but not those of a rerun
+with nearly the same fits. Against a rerun, the script and the build refuse a
+listed catalog that is newer than the table merged from it.
+
 Each tile records how it carries the field roll (`roll_source` in the provenance):
 
 - `catalog` — positions rotated after fitting (`ROLLCCAT`/`ROLLCTAB`). The gate

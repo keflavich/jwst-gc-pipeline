@@ -36,7 +36,9 @@ from astropy.io import fits
 
 from jwst_gc_pipeline.reduction.image_roll_wcs import _prog_obs_from_name
 
-__all__ = ['FrameRollState', 'InconsistentFrameRollError', 'tile_frame_roll_state']
+__all__ = ['FrameRollState', 'InconsistentFrameRollError',
+           'UnverifiedInputsError', 'per_exposure_inputs',
+           'tile_frame_roll_state']
 
 #: Largest difference between two recordings of one roll angle.
 ARC_TOL_ARCSEC = 1e-6
@@ -73,6 +75,12 @@ class FrameRollState:
 
 class _Unverified(Exception):
     """One link of the chain does not hold; the message says which."""
+
+
+class UnverifiedInputsError(RuntimeError):
+    """The per-exposure catalogs a tile table was merged from cannot be
+    established: one is missing or was rewritten since, or the table does not
+    list them."""
 
 
 def _header(path, ext):
@@ -152,6 +160,22 @@ def _tile_inputs(tile_path):
         raise _Unverified(f'{len(problems)} per-exposure input(s) cannot be tied '
                           f'to this table: {_summary(problems)}')
     return header, inputs
+
+
+def per_exposure_inputs(tile_path):
+    """``{band digits: [per-exposure catalog paths]}`` that the cross-band
+    table ``tile_path`` was merged from, as its header lists them.
+
+    The list has one entry per exposure whatever other spellings of the
+    exposure's catalog lie in the same directory (``_lblnrca``, ``_lblmerged``,
+    none).  Raises :class:`UnverifiedInputsError` when a file is missing, or is
+    newer than the product merged from it.
+    """
+    try:
+        _, inputs = _tile_inputs(tile_path)
+    except _Unverified as why:
+        raise UnverifiedInputsError(f'{tile_path}: {why}') from why
+    return inputs
 
 
 def _catalog_stamps(tile_path, inputs):
