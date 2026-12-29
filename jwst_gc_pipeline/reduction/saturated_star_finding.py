@@ -7608,8 +7608,15 @@ def remove_saturated_stars(filename, save_suffix='_unsatstar', overwrite=True,
             print(f"Saved {len(_rejected)} gate-REJECTED satstar candidate(s) "
                   f"to {satstar_rejected_filename}", flush=True)
 
+        # The catalog's SATECSUB on the two images it is about, so that a model
+        # or residual image says which model was subtracted.  Written only with
+        # the switch on: without it the image headers are as before.
+        _subtracted = ({'SATECSUB': (True, 'STPSF x flux_fit_posfit subtracted')}
+                       if satstar_table.meta.get('SATECSUB') else {})
+
         if hasattr(builtins, 'satstar_model'):
             _hdu = fits.PrimaryHDU(data=builtins.satstar_model, header=header)
+            _hdu.header.update(_subtracted)
             _publish_satstar_product(
                 satstar_model_filename,
                 lambda p: _hdu.writeto(p, overwrite=True), overwrite)
@@ -7617,6 +7624,7 @@ def remove_saturated_stars(filename, save_suffix='_unsatstar', overwrite=True,
 
         if hasattr(builtins, 'satstar_resid'):
             _hdu = fits.PrimaryHDU(data=builtins.satstar_resid, header=header)
+            _hdu.header.update(_subtracted)
             _publish_satstar_product(
                 satstar_residual_filename,
                 lambda p: _hdu.writeto(p, overwrite=True), overwrite)

@@ -171,9 +171,10 @@ def test_expected_signature_is_the_core_sha(env, monkeypatch):
 
 # -- cache check ---------------------------------------------------------------
 
-def _frame(tmp_path, detector='NRCBLONG', filt='F480M'):
+def _frame(tmp_path, detector='NRCBLONG', filt='F480M', module='B'):
     fn = tmp_path / 'frame.fits'
-    fits.PrimaryHDU(header=_header(detector=detector, filt=filt)).writeto(fn, overwrite=True)
+    fits.PrimaryHDU(header=_header(detector=detector, filt=filt, module=module)).writeto(
+        fn, overwrite=True)
     return str(fn)
 
 
@@ -833,20 +834,66 @@ def test_content_key_psf_core_term_marks_the_stpsf_subtraction(env):
     assert sig(on, module='merged') == sha
 
 
+def test_cache_check_expects_the_stpsf_subtraction_only_for_a_split_frame(
+        tmp_path, env, monkeypatch):
+    """``_satstar_subtract_stpsf`` follows ``_satstar_psf_split``: a merged-module
+    frame is never split, so its catalog never carries SATECSUB."""
+    import jwst_gc_pipeline.photometry.crowdsource_catalogs_long as CL
+    on = _substpsf_env(env)
+    assert CL._satstar_subtract_stpsf(_frame(tmp_path), environ=on) is True
+    assert CL._satstar_subtract_stpsf(
+        _frame(tmp_path), environ={**on, eh.SATSTAR_EPSF_CORE_SUBTRACT_STPSF_ENV: ''}) is False
+    merged = _frame(tmp_path, module='merged')
+    assert CL._satstar_psf_split(merged, environ=on) is False
+    assert CL._satstar_subtract_stpsf(merged, environ=on) is False
+
+
+@pytest.mark.parametrize('switch', ['', 'F480M'])
+def test_model_and_residual_images_say_which_model_was_subtracted(
+        tmp_path, env, monkeypatch, switch):
+    """SATECSUB on the catalog and on both images with the switch on; on none
+    of them, as before, without it."""
+    import builtins
+    fn = _frame(tmp_path)
+    with fits.open(fn, mode='update') as hl:
+        hl.append(fits.ImageHDU(np.zeros((8, 8), 'float32'), name='SCI'))
+        hl.append(fits.ImageHDU(np.zeros((8, 8), 'int32'), name='DQ'))
+    for attr in ('satstar_wingcal_measurements', 'satstar_rejected', 'satstar_flagimg'):
+        monkeypatch.delattr(builtins, attr, raising=False)
+
+    def fit(fh, **kw):
+        eh.maybe_apply_epsf_core(env['st'], 'NRCB5', 'F480M', program='10678')
+        for attr in ('satstar_model', 'satstar_resid'):
+            monkeypatch.setattr(builtins, attr, np.zeros((8, 8), 'float32'), raising=False)
+        return Table({'flux_fit': [1.0]})
+    monkeypatch.setattr(ssf, 'get_saturated_stars', fit)
+    _set(monkeypatch, {**_substpsf_env(env), eh.SATSTAR_EPSF_CORE_SUBTRACT_STPSF_ENV: switch})
+    ssf.remove_saturated_stars(fn, recovery_signature='off')
+    out = lambda kind: fn.replace('.fits', f'_satstar_{kind}.fits')
+    assert Table.read(out('catalog')).meta.get('SATECSUB', False) is bool(switch)
+    for kind in ('model', 'residual'):
+        header = fits.getheader(out(kind))
+        assert ('SATECSUB' in header) is bool(switch), kind
+        assert header.get('SATECSUB', False) is bool(switch), kind
+
+
 STAR = (101.3, 98.6)     # detector px
 STAR_FLUX = 2.0e6
+STAR2 = (150.7, 130.2)   # 59 px from STAR: clear of its wings, with STAR in its fit cutout
+STAR2_FLUX = 8.0e5
 
 
-def _saturated_star_frame(tmp_path, st):
-    """A 200x200 NRCBLONG F480M frame with one star drawn from the STPSF grid
-    ``st`` on a background of 1, saturated (NaN) within 4 px."""
+def _saturated_star_frame(tmp_path, st, stars=((STAR, STAR_FLUX, 4),)):
+    """A 200x200 NRCBLONG F480M frame with ``stars`` ``((x, y), flux, radius)``
+    drawn from the STPSF grid ``st`` on a background of 1, saturated (NaN)
+    within ``radius`` px."""
     n = 200
     yy, xx = np.mgrid[0:n, 0:n].astype(float)
-    star = st.evaluate(xx, yy, STAR_FLUX, *STAR)
+    star = sum(st.evaluate(xx, yy, flux, *pos) for pos, flux, _r in stars)
     rng = np.random.default_rng(4)
     err = np.sqrt(0.05 ** 2 + np.clip(star, 0, None) * 0.01)
     sci = 1.0 + star + rng.normal(size=star.shape) * err
-    satur = np.hypot(xx - STAR[0], yy - STAR[1]) < 4
+    satur = np.any([np.hypot(xx - pos[0], yy - pos[1]) < rad for pos, _f, rad in stars], axis=0)
     sci[satur] = np.nan
     dq = np.zeros((n, n), dtype=np.uint32)
     dq[satur] = 2                                   # SATURATED
@@ -862,7 +909,7 @@ def _saturated_star_frame(tmp_path, st):
         fits.ImageHDU(np.where(satur, np.nan, err ** 2), name='VAR_POISSON')])
 
 
-def _fit_frame(tmp_path, env, monkeypatch, switch):
+def _fit_frame(tmp_path, env, monkeypatch, switch, **frame):
     """``get_saturated_stars`` on the frame; the catalog and the model image."""
     import builtins
     e = _substpsf_env(env)
@@ -871,7 +918,7 @@ def _fit_frame(tmp_path, env, monkeypatch, switch):
     for attr in ('satstar_model', 'satstar_resid', 'satstar_table', 'satstar_flagimg',
                  'satstar_rejected', 'satstar_wingcal_measurements'):
         monkeypatch.delattr(builtins, attr, raising=False)
-    tab = ssf.get_saturated_stars(_saturated_star_frame(tmp_path, env['st']),
+    tab = ssf.get_saturated_stars(_saturated_star_frame(tmp_path, env['st'], **frame),
                                   path_prefix=env['psfs'], plot=False)
     return tab, np.array(builtins.satstar_model), np.array(builtins.satstar_resid)
 
@@ -901,3 +948,39 @@ def test_get_saturated_stars_subtracts_stpsf_only_when_asked(tmp_path, env, monk
     # the star is STPSF: only that model subtracts it to the noise
     ring = (np.hypot(xx - STAR[0], yy - STAR[1]) > 5) & (np.hypot(xx - STAR[0], yy - STAR[1]) < 10)
     assert np.std(resid_on[ring]) < 0.5 * np.std(resid_off[ring])
+
+
+@pytest.mark.parametrize('switch', ['', 'F480M'])
+def test_a_later_star_is_fitted_on_the_data_minus_the_model_that_is_written(
+        tmp_path, env, monkeypatch, switch):
+    """The image handed to the second star's fit has the first star taken out
+    with the same model as the written one: hybrid x its flux without the
+    switch, STPSF x ``flux_fit_posfit`` with it."""
+    stars = ((STAR, STAR_FLUX, 4), (STAR2, STAR2_FLUX, 3))
+    seen = []
+    fit = ssf._fit_infov_satstar
+
+    def spy(psfphot, data, init_params, mask, error, **kw):
+        result = fit(psfphot, data, init_params, mask, error, **kw)
+        seen.append((np.array(data, float), np.array(mask, bool), kw['x0'], kw['y0'], result))
+        return result
+    monkeypatch.setattr(ssf, '_fit_infov_satstar', spy)
+    tab, model, _ = _fit_frame(tmp_path, env, monkeypatch, switch, stars=stars)
+    assert len(tab) == 2 and len(seen) == 2
+    (_, _, xa, ya, first), (data, mask, xb, yb, _second) = seen
+    x, y = float(first['x_fit'][0]) + xa, float(first['y_fit'][0]) + ya
+    assert np.hypot(x - STAR[0], y - STAR[1]) < 0.05    # the brighter star went first
+    if switch:
+        grid, flux = env['st'], float(first['flux_fit_posfit'][0])
+    else:
+        grid = ssf.get_psf(_header(), path_prefix=env['psfs'], fov_pixels=1024)
+        flux = float(first['flux_fit'][0])
+    yy, xx = np.mgrid[yb:yb + data.shape[0], xb:xb + data.shape[1]].astype(float)
+    taken = np.maximum(grid.evaluate(xx, yy, flux, x, y), 0)
+    sci = _saturated_star_frame(tmp_path, env['st'], stars=stars)['SCI'].data
+    before = sci[yb:yb + data.shape[0], xb:xb + data.shape[1]]
+    good = ~mask & np.isfinite(before)
+    core = good & (np.hypot(xx - STAR[0], yy - STAR[1]) < 10)
+    assert core.sum() > 50                               # where the two models differ
+    np.testing.assert_allclose((before - data)[good], taken[good],
+                               rtol=1e-6, atol=1e-6 * float(np.nanmax(before)))

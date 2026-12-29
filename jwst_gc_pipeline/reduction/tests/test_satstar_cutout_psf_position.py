@@ -555,10 +555,6 @@ def test_implied_peak_reads_the_grid_once_at_the_detector_position(grid):
     assert abs(twice / truth - 1) > 0.1 and abs(never / truth - 1) > 0.1
 
 
-if __name__ == '__main__':
-    pytest.main([__file__])
-
-
 # ---- the image a split fit subtracts (SATSTAR_EPSF_CORE_SUBTRACT_STPSF_FILTERS) --
 
 def _split_row(**cols):
@@ -595,3 +591,20 @@ def test_split_subtraction_image_keeps_the_hybrid_without_an_stpsf_flux(grid, po
     row = _split_row(flux_fit_posfit=posfit)
     assert ssf._split_subtraction_image(
         hybrid, row, ssf.psf_in_cutout_coords(grid, X0, Y0)) is hybrid
+
+
+def test_split_subtraction_image_is_clipped_at_zero():
+    """A grid may dip below zero in its wings; the subtracted image, like the
+    hybrid one, never adds light."""
+    class Dipping:
+        def evaluate(self, xx, yy, flux, x, y):
+            return np.where(xx > x, -flux, flux)
+    image = ssf._split_subtraction_image(
+        np.ones((2 * PAD, 2 * PAD)), _split_row(), Dipping())
+    right = _cutout_pixels()[1] > X - X0
+    assert right.any() and not right.all()
+    np.testing.assert_array_equal(image, np.where(right, 0.0, 100.0))
+
+
+if __name__ == '__main__':
+    pytest.main([__file__])

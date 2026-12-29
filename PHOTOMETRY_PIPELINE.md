@@ -234,14 +234,24 @@ filter the plain STPSF grid for both position and flux: its catalog reads
 split list.
 
 `SATSTAR_EPSF_CORE_SUBTRACT_STPSF_FILTERS` (comma list, default empty: off)
-changes the *image* a split fit subtracts, not its catalog row: STPSF at the
+changes the *image* a split fit subtracts, not the fit itself: STPSF at the
 STPSF fit's own flux (`flux_fit_posfit`) in place of the hybrid at the catalog
 flux.  On 10678 F480M the hybrid model leaves a ring of positive residual
 0.50-0.69" from 7-11 mag stars, where the residual finders pick up peaks; the
 STPSF model leaves fewer peaks there and more at 0.19-0.50" on nrca.  The accept
-gates still judge the hybrid model.  The catalog adds `SATECSUB=True`, the satstar
-cache check compares it, and the content key's `psf_core` term gains
+gates still judge the hybrid model.  The catalog and the satstar model and
+residual images add `SATECSUB=True`, the satstar
+cache check compares the catalog's, and the content key's `psf_core` term gains
 `;substpsf`, so switching it on refits that filter's satstar caches once.
+
+The switch still moves the frame's catalog a little, because later satstar fits
+and the wing calibration see the changed image; `SATURATED_PIXEL_HANDLING.md`
+gives the sizes.  Two rules when using it:
+
+- **One setting per tree.**  The pooled wing calibration combines the calibrator
+  files of all observations and does not separate them by `SATECSUB`.
+- **Export it for m8 as well as m7.**  An m8 run adopts the m7 satstar products,
+  but a frame it has to refit is fitted with m8's own environment.
 
 Post-fit, in order: **overshoot QC** (rendered model peak vs local data peak; if
 `model_peak > 1.2 × data_peak` the free-position fit walked off the star →
