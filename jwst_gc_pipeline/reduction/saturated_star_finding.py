@@ -33,7 +33,8 @@ from jwst_gc_pipeline.photometry.psf_fitting import annulus_scatter_sigma
 from jwst_gc_pipeline.photometry.psf_grid_io import load_stpsf_grid
 from jwst_gc_pipeline.photometry.epsf_hybrid import (
     maybe_apply_epsf_core, satstar_epsf_core_skipped,
-    satstar_psf_provenance_meta, satstar_split_applies, stpsf_detector_name)
+    satstar_psf_provenance_meta, satstar_split_applies,
+    satstar_subtract_stpsf_applies, stpsf_detector_name)
 from photutils.psf import GriddedPSFModel
 
 
@@ -1723,6 +1724,45 @@ def satstar_epsf_split_active(header, environ=None):
         return False
     return satstar_split_applies(get_filtername(header), header.get('DETECTOR', ''),
                                  environ=environ)
+
+
+def satstar_subtract_stpsf_active(header, environ=None):
+    """True when this frame's split fits (``satstar_epsf_split_active``)
+    subtract the STPSF model at the STPSF fit's own flux: the frame's filter is
+    in ``SATSTAR_EPSF_CORE_SUBTRACT_STPSF_FILTERS``
+    (``epsf_hybrid.satstar_subtract_stpsf_applies``)."""
+    return (satstar_epsf_split_active(header, environ=environ)
+            and satstar_subtract_stpsf_applies(
+                get_filtername(header), header.get('DETECTOR', ''), environ=environ))
+
+
+def _split_subtraction_image(model_image, result, pos_psf):
+    """The image to subtract for one accepted split fit under
+    ``satstar_subtract_stpsf_active``: ``pos_psf`` (the STPSF grid in cutout
+    coordinates) at the fitted position with ``flux_fit_posfit``, clipped at
+    zero like the hybrid ``model_image`` it replaces.
+
+    The recovered-core cap (``NIRCAM_SATSTAR_RECOVERED_CAP``) lowers
+    ``flux_fit`` below ``flux_fit_precap``; the STPSF flux is lowered by the
+    same factor, so a capped star stays capped in the image.  ``model_image``
+    itself is returned when the fit was not split (no finite positive
+    ``flux_fit_posfit``)."""
+    if 'flux_fit_posfit' not in result.colnames or not len(result):
+        return model_image
+    flux = np.array(result['flux_fit_posfit'], dtype=float)
+    if 'flux_fit_precap' in result.colnames:
+        precap = np.asarray(result['flux_fit_precap'], dtype=float)
+        final = np.asarray(result['flux_fit'], dtype=float)
+        capped = final < precap
+        flux[capped] *= final[capped] / precap[capped]
+    if not np.all(np.isfinite(flux) & (flux > 0)):
+        return model_image
+    yy, xx = np.mgrid[0:model_image.shape[0], 0:model_image.shape[1]]
+    image = np.zeros_like(model_image)
+    for x_fit, y_fit, _fl in zip(result['x_fit'], result['y_fit'], flux):
+        image += np.maximum(
+            pos_psf.evaluate(xx, yy, float(_fl), float(x_fit), float(y_fit)), 0)
+    return image
 
 
 def _split_position_flux_fit(psfphot, pos_phot, data, init_params, mask, error):
@@ -4579,6 +4619,14 @@ def get_saturated_stars(fitsdata, path_prefix='/orange/adamginsburg/jwst/w51/psf
         print(f"satstar split fit ({get_filtername(header)}): positions from "
               f"the STPSF grid, fluxes from the hybrid grid at those positions",
               flush=True)
+    # Opt-in: the image a split fit subtracts is STPSF x the STPSF fit's flux,
+    # not hybrid x the catalog flux (satstar_subtract_stpsf_active).
+    _split_subtract_stpsf = (_split_pos_grid is not None
+                             and satstar_subtract_stpsf_active(header))
+    if _split_subtract_stpsf:
+        print(f"satstar split fit ({get_filtername(header)}): subtracting the "
+              f"STPSF model at the STPSF fit's flux; catalog fluxes stay the "
+              f"hybrid's", flush=True)
 
     # Large PSF grid for forced (outside-FOV) sources: their diffraction spikes
     # extend ~40" into the FOV — that's 635 px (LW) to 1290 px (SW), much
@@ -6486,6 +6534,13 @@ def get_saturated_stars(fitsdata, path_prefix='/orange/adamginsburg/jwst/w51/psf
                       f"{float(np.nanmax(_mi_ft)):.0f}, frac={satstar_flattop_frac})",
                       flush=True)
                 model_image = _mi_ft
+            # STPSF model for a split fit (opt-in).  The gates above judged the
+            # hybrid model the catalog flux belongs to, so the accept decision
+            # does not depend on the switch.
+            if _split_subtract_stpsf and not forced_source:
+                model_image = _split_subtraction_image(
+                    model_image, result,
+                    psf_in_cutout_coords(_split_pos_grid, x0, y0))
             # Only accumulate the per-source model into the global
             # full_model_image AFTER passing all gates.  Previously this
             # accumulation happened before the accept check, so a rejected

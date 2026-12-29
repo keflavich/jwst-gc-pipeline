@@ -84,6 +84,12 @@ SATSTAR_EPSF_CORE_SKIP_DEFAULT = ''
 # never split.  See satstar_epsf_core_split.
 SATSTAR_EPSF_CORE_SPLIT_ENV = 'SATSTAR_EPSF_CORE_SPLIT_FILTERS'
 SATSTAR_EPSF_CORE_SPLIT_DEFAULT = 'F480M'
+# Split filters whose satstar is SUBTRACTED from the image as the STPSF model
+# with the STPSF position fit's own flux; the catalog flux stays the hybrid's
+# (comma list, case insensitive; unset or empty: none).  See
+# satstar_subtract_stpsf_applies.
+SATSTAR_EPSF_CORE_SUBTRACT_STPSF_ENV = 'SATSTAR_EPSF_CORE_SUBTRACT_STPSF_FILTERS'
+SATSTAR_EPSF_CORE_SUBTRACT_STPSF_DEFAULT = ''
 
 
 def _bilinear_weights(x, y, node_x, node_y):
@@ -501,6 +507,28 @@ def satstar_split_applies(filtername, detector, environ=None):
                 and satstar_psf_signature(filtername, detector, environ=environ))
 
 
+def satstar_subtract_stpsf_applies(filtername, detector, environ=None):
+    """True when a split satstar fit of ``filtername`` on ``detector``
+    subtracts the STPSF model at the STPSF fit's own flux, in place of the
+    hybrid model at the catalog flux.
+
+    ``SATSTAR_EPSF_CORE_SUBTRACT_STPSF_FILTERS`` (comma list; unset or empty
+    means none) names the filters.  It acts only on a split fit
+    (``satstar_split_applies``), which is where the STPSF flux exists.  The
+    catalog's positions and fluxes, and the accept/reject gates, are those of
+    the split fit; the satstar model image, the residual image and the data
+    the frame's later satstar fits see are what changes.  The writer stamps
+    ``SATECSUB`` from it and the satstar cache checks compare against it.
+
+    Why: on 10678 F480M the hybrid model leaves a ring of positive
+    residual at r ~ 8-11 px (0.50-0.69") around 7-11 mag stars, which the
+    STPSF model with its own flux reduces (see SATURATED_PIXEL_HANDLING.md)."""
+    return bool(str(filtername).strip().upper()
+                in _filter_list(environ, SATSTAR_EPSF_CORE_SUBTRACT_STPSF_ENV,
+                                SATSTAR_EPSF_CORE_SUBTRACT_STPSF_DEFAULT)
+                and satstar_split_applies(filtername, detector, environ=environ))
+
+
 def satstar_psf_provenance_meta(filtername, environ=None, detector=None):
     """``psf_provenance_meta`` for a satstar catalog.
 
@@ -509,7 +537,9 @@ def satstar_psf_provenance_meta(filtername, environ=None, detector=None):
     detector's unsaturated fits, so the record must not read the process-wide
     ``_APPLIED``: ``PSFMODEL = 'STPSF'``, no ``EPSFSHA``, and ``SATECSKP = True``.
     A split fit (``satstar_epsf_core_split``) of a hybrid run adds
-    ``SATECSPL = True`` to the hybrid record.
+    ``SATECSPL = True`` to the hybrid record, and ``SATECSUB = True`` when its
+    subtracted model is the STPSF one
+    (``satstar_subtract_stpsf_applies``).
     """
     if not satstar_epsf_core_skipped(filtername, environ):
         meta = psf_provenance_meta(filtername, environ=environ, detector=detector)
@@ -517,6 +547,8 @@ def satstar_psf_provenance_meta(filtername, environ=None, detector=None):
                 and satstar_split_applies(filtername, detector, environ)):
             # positions from STPSF, fluxes from the hybrid (satstar_epsf_core_split)
             meta['SATECSPL'] = True
+            if satstar_subtract_stpsf_applies(filtername, detector, environ):
+                meta['SATECSUB'] = True
         return meta
     env = os.environ if environ is None else environ
     meta = {'PSFMODEL': 'STPSF', 'SATECSKP': True}

@@ -258,7 +258,8 @@ from jwst_gc_pipeline.photometry.perframe_write_guard import (
 from jwst_gc_pipeline.mast_names import filtername_from_header
 from jwst_gc_pipeline.photometry.epsf_hybrid import (
     EPSF_CORE_DIR_ENV, hybrid_psf_token, maybe_apply_epsf_core,
-    psf_provenance_meta, satstar_psf_signature, satstar_split_applies)
+    psf_provenance_meta, satstar_psf_signature, satstar_split_applies,
+    satstar_subtract_stpsf_applies)
 from jwst_gc_pipeline.photometry.psf_paths import (
     resolve_merged_psf_grid_path, central_psf_dir,
 )
@@ -2093,6 +2094,19 @@ def _satstar_psf_split(filename, environ=None):
                                  environ=env)
 
 
+def _satstar_subtract_stpsf(filename, environ=None):
+    """``SATECSUB`` a satstar catalog of ``filename`` carries under the current
+    environment: True when its split fits subtract the STPSF model at the
+    STPSF fit's flux (``epsf_hybrid.satstar_subtract_stpsf_applies``); False
+    wherever ``_satstar_psf_split`` is, and for a filter not in
+    ``SATSTAR_EPSF_CORE_SUBTRACT_STPSF_FILTERS``."""
+    if not _satstar_psf_split(filename, environ=environ):
+        return False
+    header = fits.getheader(filename, 0)
+    return satstar_subtract_stpsf_applies(filtername_from_header(header),
+                                          header['DETECTOR'], environ=environ)
+
+
 @satstar_optin_scoped
 def load_or_make_satstar_catalog(filename, path_prefix, use_merged_psf_for_merged=False, overwrite=False,
                                  outside_star_pixels=None, outside_star_fit_box=512,
@@ -2158,6 +2172,9 @@ def load_or_make_satstar_catalog(filename, path_prefix, use_merged_psf_for_merge
     psf_signature = _satstar_psf_signature(filename)
     # The split fit (#1479) changes the positions and keeps the core's sha.
     psf_split = _satstar_psf_split(filename)
+    # Subtracting the STPSF model keeps both; it changes the model image, the
+    # residual image and, through them, the frame's later satstar fits.
+    psf_substpsf = _satstar_subtract_stpsf(filename)
 
     def _cache_ok(tbl):
         # The PSF check comes first: the legacy ``recovery_signature is None``
@@ -2166,7 +2183,8 @@ def load_or_make_satstar_catalog(filename, path_prefix, use_merged_psf_for_merge
         # takes them with the PSF they were fitted with.
         if (not adopt_existing
                 and (str(tbl.meta.get('EPSFSHA', '')) != psf_signature
-                     or bool(tbl.meta.get('SATECSPL', False)) != psf_split)):
+                     or bool(tbl.meta.get('SATECSPL', False)) != psf_split
+                     or bool(tbl.meta.get('SATECSUB', False)) != psf_substpsf)):
             return False
         # A cached satstar catalog is valid only if it was built with the SAME
         # saturated-core recovery config as this run.  --satstar-*-recover change
@@ -2189,7 +2207,9 @@ def load_or_make_satstar_catalog(filename, path_prefix, use_merged_psf_for_merge
                 f"{str(tbl.meta.get('SATFITSW', ''))!r} != "
                 f"{fit_switch_signature!r} or PSF core "
                 f"{str(tbl.meta.get('EPSFSHA', ''))!r} != {psf_signature!r} "
-                f"or split fit {bool(tbl.meta.get('SATECSPL', False))} != {psf_split}")
+                f"or split fit {bool(tbl.meta.get('SATECSPL', False))} != {psf_split} "
+                f"or STPSF subtraction {bool(tbl.meta.get('SATECSUB', False))} != "
+                f"{psf_substpsf}")
 
     def _on_current_frame(tbl, cache_name):
         """Re-project a cache HIT onto the frame's current GWCS.
@@ -2204,13 +2224,17 @@ def load_or_make_satstar_catalog(filename, path_prefix, use_merged_psf_for_merge
         here (idempotent; a current catalog passes through)."""
         cached_psf = str(tbl.meta.get('EPSFSHA', ''))
         cached_split = bool(tbl.meta.get('SATECSPL', False))
+        cached_substpsf = bool(tbl.meta.get('SATECSUB', False))
         if adopt_existing and (cached_psf != psf_signature
-                               or cached_split != psf_split):
+                               or cached_split != psf_split
+                               or cached_substpsf != psf_substpsf):
             print(f"Adopting satstar catalog {os.path.basename(cache_name)} as "
                   f"fitted (PSF core {cached_psf[:12]!r}, split fit "
                   f"{cached_split}; this run's core {psf_signature[:12]!r}, "
-                  f"this run splits: {psf_split}): its model is the one the "
-                  f"phase that wrote it subtracted", flush=True)
+                  f"this run splits: {psf_split}; subtracted the STPSF model: "
+                  f"{cached_substpsf}, this run would: {psf_substpsf}): its "
+                  f"model is the one the phase that wrote it subtracted",
+                  flush=True)
         tbl = finalize_satstar_columns(tbl)
         tbl, shift = refresh_satstar_skycoords(tbl, frame_path=filename,
                                                catalog_path=cache_name)

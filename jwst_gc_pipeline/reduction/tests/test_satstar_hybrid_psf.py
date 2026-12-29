@@ -59,6 +59,7 @@ def env(tmp_path, monkeypatch):
     # split unless a test says so (the default lists are tested on their own).
     monkeypatch.setenv(eh.SATSTAR_EPSF_CORE_SKIP_ENV, '')
     monkeypatch.setenv(eh.SATSTAR_EPSF_CORE_SPLIT_ENV, '')
+    monkeypatch.delenv(eh.SATSTAR_EPSF_CORE_SUBTRACT_STPSF_ENV, raising=False)
     monkeypatch.setattr(eh, '_APPLIED', {})
     monkeypatch.setattr(eh, '_HYBRID_CACHE', {})
     return dict(st=st, psfs=str(psfs), cores=str(cores))
@@ -176,13 +177,15 @@ def _frame(tmp_path, detector='NRCBLONG', filt='F480M'):
     return str(fn)
 
 
-def _cached(tmp_path, epsfsha=None, recov='off', split=False):
+def _cached(tmp_path, epsfsha=None, recov='off', split=False, substpsf=False):
     t = Table({'flux': [1.0, 2.0]})
     t.meta['SATRECOV'] = recov
     if epsfsha is not None:
         t.meta['EPSFSHA'] = epsfsha
     if split:
         t.meta['SATECSPL'] = True
+    if substpsf:
+        t.meta['SATECSUB'] = True
     t.write(tmp_path / 'frame_satstar_catalog.fits', overwrite=True)
 
 
@@ -198,7 +201,8 @@ def cache_env(tmp_path, monkeypatch, env):
         # EPSFSHA for a filter whose satstar fit skips the core.
         _cached(tmp_path, epsfsha=eh.satstar_psf_signature('F480M', 'NRCBLONG') or None,
                 recov=str(recovery_signature),
-                split=eh.satstar_split_applies('F480M', 'NRCBLONG'))
+                split=eh.satstar_split_applies('F480M', 'NRCBLONG'),
+                substpsf=eh.satstar_subtract_stpsf_applies('F480M', 'NRCBLONG'))
     monkeypatch.setattr(CL, 'remove_saturated_stars', _stub)
     return CL, calls, _frame(tmp_path)
 
@@ -726,3 +730,174 @@ def test_content_key_psf_core_term_marks_the_split(env):
     assert satstar_cache._psf_core_signature(
         _header(), {**core, eh.SATSTAR_EPSF_CORE_SPLIT_ENV: ''}) == sha
     assert satstar_cache._psf_core_signature(_header(module='merged'), core) == sha
+
+
+# -- SATSTAR_EPSF_CORE_SUBTRACT_STPSF_FILTERS (the image a split fit subtracts) --
+
+def _substpsf_env(env, **extra):
+    return {eh.EPSF_CORE_DIR_ENV: env['cores'], eh.SATSTAR_EPSF_CORE_SPLIT_ENV: 'F480M',
+            eh.SATSTAR_EPSF_CORE_SUBTRACT_STPSF_ENV: 'F480M', **extra}
+
+
+@pytest.mark.parametrize('value,on', [
+    (None, False), ('', False), (',', False), ('F212N', False),
+    ('F480M', True), (' f480m , F212N ', True)])
+def test_subtract_stpsf_list_parsing(env, value, on):
+    e = _substpsf_env(env)
+    del e[eh.SATSTAR_EPSF_CORE_SUBTRACT_STPSF_ENV]
+    if value is not None:
+        e[eh.SATSTAR_EPSF_CORE_SUBTRACT_STPSF_ENV] = value
+    assert eh.satstar_subtract_stpsf_applies('F480M', 'NRCBLONG', environ=e) is on
+    assert eh.satstar_subtract_stpsf_applies('f480m', 'nrcb5', environ=e) is on
+
+
+def test_subtract_stpsf_needs_a_split_fit(env):
+    """Without a core, without the split, with the filter skipped or on a
+    detector without a core there is no STPSF flux beside a hybrid one."""
+    assert eh.SATSTAR_EPSF_CORE_SUBTRACT_STPSF_DEFAULT == ''
+    on = _substpsf_env(env)
+    applies = lambda e, det='NRCBLONG': eh.satstar_subtract_stpsf_applies('F480M', det, environ=e)
+    assert applies(on)
+    assert not applies({k: v for k, v in on.items() if k != eh.EPSF_CORE_DIR_ENV})
+    assert not applies({**on, eh.SATSTAR_EPSF_CORE_SPLIT_ENV: ''})
+    assert not applies({**on, eh.SATSTAR_EPSF_CORE_SKIP_ENV: 'F480M'})
+    assert not applies(on, det='NRCB1')
+
+
+def test_subtract_stpsf_active_reads_the_frame_header(env):
+    on = _substpsf_env(env)
+    assert ssf.satstar_subtract_stpsf_active(_header(), environ=on)
+    assert not ssf.satstar_subtract_stpsf_active(_header(filt='F212N'), environ=on)
+    assert not ssf.satstar_subtract_stpsf_active(_header(module='merged'), environ=on)
+    assert not ssf.satstar_subtract_stpsf_active(_header(instrume='MIRI'), environ=on)
+    off = {**on, eh.SATSTAR_EPSF_CORE_SUBTRACT_STPSF_ENV: ''}
+    assert not ssf.satstar_subtract_stpsf_active(_header(), environ=off)
+
+
+def _set(monkeypatch, e):
+    for k, v in e.items():
+        monkeypatch.setenv(k, v)
+
+
+def test_subtract_stpsf_provenance(env, monkeypatch):
+    e = _substpsf_env(env)
+    _set(monkeypatch, e)
+    eh.maybe_apply_epsf_core(env['st'], 'NRCB5', 'F480M', program='10678')
+    det = ssf._psf_provenance_detector(_header())
+    meta = eh.satstar_psf_provenance_meta('F480M', detector=det)
+    # the catalog fluxes are still the hybrid's
+    assert meta['PSFMODEL'] == 'STPSF+EPSFCORE' and meta['EPSFSHA']
+    assert meta['SATECSPL'] is True and meta['SATECSUB'] is True
+    assert 'SATECSUB' not in eh.satstar_psf_provenance_meta('F480M', detector=None)
+    for name in (eh.SATSTAR_EPSF_CORE_SUBTRACT_STPSF_ENV, eh.SATSTAR_EPSF_CORE_SPLIT_ENV):
+        monkeypatch.setenv(name, '')
+        assert 'SATECSUB' not in eh.satstar_psf_provenance_meta('F480M', detector=det)
+
+
+def test_subtract_stpsf_refits_a_split_cache_and_keeps_its_own(
+        tmp_path, cache_env, monkeypatch, env, capsys):
+    CL, calls, fn = cache_env
+    e = _substpsf_env(env)
+    del e[eh.SATSTAR_EPSF_CORE_SUBTRACT_STPSF_ENV]
+    _set(monkeypatch, e)
+    load = lambda **kw: CL.load_or_make_satstar_catalog(
+        fn, path_prefix=str(tmp_path), recovery_signature='off', **kw)
+    _cached(tmp_path, epsfsha=eh.expected_psf_signature('F480M', 'NRCBLONG'), split=True)
+    # the switch unset: a split catalog written before it existed is kept
+    load()
+    assert calls['n'] == 0
+    monkeypatch.setenv(eh.SATSTAR_EPSF_CORE_SUBTRACT_STPSF_ENV, 'F480M')
+    # m8 takes the products as m7 wrote them, and says that they differ
+    capsys.readouterr()
+    load(adopt_existing=True)
+    assert calls['n'] == 0
+    assert ('subtracted the STPSF model: False, this run would: True'
+            in capsys.readouterr().out)
+    out = load()
+    assert calls['n'] == 1 and out.meta['SATECSUB'] is True
+    assert 'or STPSF subtraction False != True' in capsys.readouterr().out
+    load()
+    assert calls['n'] == 1
+    monkeypatch.setenv(eh.SATSTAR_EPSF_CORE_SUBTRACT_STPSF_ENV, '')
+    assert 'SATECSUB' not in load().meta
+    assert calls['n'] == 2
+
+
+def test_content_key_psf_core_term_marks_the_stpsf_subtraction(env):
+    on = _substpsf_env(env)
+    sha = eh.expected_psf_signature('F480M', 'NRCBLONG', environ=on)
+    sig = lambda e, **h: satstar_cache._psf_core_signature(_header(**h), e)
+    assert sig(on) == sha + ';split;substpsf'
+    assert sig({**on, eh.SATSTAR_EPSF_CORE_SUBTRACT_STPSF_ENV: ''}) == sha + ';split'
+    assert sig({**on, eh.SATSTAR_EPSF_CORE_SPLIT_ENV: ''}) == sha
+    assert sig(on, module='merged') == sha
+
+
+STAR = (101.3, 98.6)     # detector px
+STAR_FLUX = 2.0e6
+
+
+def _saturated_star_frame(tmp_path, st):
+    """A 200x200 NRCBLONG F480M frame with one star drawn from the STPSF grid
+    ``st`` on a background of 1, saturated (NaN) within 4 px."""
+    n = 200
+    yy, xx = np.mgrid[0:n, 0:n].astype(float)
+    star = st.evaluate(xx, yy, STAR_FLUX, *STAR)
+    rng = np.random.default_rng(4)
+    err = np.sqrt(0.05 ** 2 + np.clip(star, 0, None) * 0.01)
+    sci = 1.0 + star + rng.normal(size=star.shape) * err
+    satur = np.hypot(xx - STAR[0], yy - STAR[1]) < 4
+    sci[satur] = np.nan
+    dq = np.zeros((n, n), dtype=np.uint32)
+    dq[satur] = 2                                   # SATURATED
+    hdr = _header()
+    hdr['TELESCOP'], hdr['CHANNEL'] = 'JWST', 'LONG'
+    wcs = fits.Header({'CTYPE1': 'RA---TAN', 'CTYPE2': 'DEC--TAN', 'CRPIX1': 100,
+                       'CRPIX2': 100, 'CRVAL1': 266.4, 'CRVAL2': -28.9,
+                       'CDELT1': -1.75e-5, 'CDELT2': 1.75e-5, 'BUNIT': 'MJy/sr'})
+    return fits.HDUList([
+        fits.PrimaryHDU(header=hdr), fits.ImageHDU(sci, header=wcs, name='SCI'),
+        fits.ImageHDU(np.where(satur, np.nan, err), name='ERR'),
+        fits.ImageHDU(dq, name='DQ'),
+        fits.ImageHDU(np.where(satur, np.nan, err ** 2), name='VAR_POISSON')])
+
+
+def _fit_frame(tmp_path, env, monkeypatch, switch):
+    """``get_saturated_stars`` on the frame; the catalog and the model image."""
+    import builtins
+    e = _substpsf_env(env)
+    e[eh.SATSTAR_EPSF_CORE_SUBTRACT_STPSF_ENV] = switch
+    _set(monkeypatch, e)
+    for attr in ('satstar_model', 'satstar_resid', 'satstar_table', 'satstar_flagimg',
+                 'satstar_rejected', 'satstar_wingcal_measurements'):
+        monkeypatch.delattr(builtins, attr, raising=False)
+    tab = ssf.get_saturated_stars(_saturated_star_frame(tmp_path, env['st']),
+                                  path_prefix=env['psfs'], plot=False)
+    return tab, np.array(builtins.satstar_model), np.array(builtins.satstar_resid)
+
+
+def test_get_saturated_stars_subtracts_stpsf_only_when_asked(tmp_path, env, monkeypatch):
+    """The whole fit of one frame, switch off and on.  The catalog is the same
+    in every fitted number; the model image is hybrid x flux_fit without the
+    switch and STPSF x flux_fit_posfit with it."""
+    off, model_off, resid_off = _fit_frame(tmp_path, env, monkeypatch, '')
+    on, model_on, resid_on = _fit_frame(tmp_path, env, monkeypatch, 'F480M')
+    assert len(off) == len(on) == 1
+    for col in ('x_fit', 'y_fit', 'flux_fit', 'flux_fit_posfit', 'flux_err', 'qfit',
+                'sidelobe_resid_sigma', 'ssr_ratio'):
+        assert float(on[col][0]) == float(off[col][0]), col
+    x, y = float(on['x_fit'][0]), float(on['y_fit'][0])
+    assert np.hypot(x - STAR[0], y - STAR[1]) < 0.05
+    posfit = float(on['flux_fit_posfit'][0])
+    assert posfit == pytest.approx(STAR_FLUX, rel=0.02)
+    yy, xx = np.mgrid[0:200, 0:200].astype(float)
+    hybrid = ssf.get_psf(_header(), path_prefix=env['psfs'], fov_pixels=1024)
+    assert hybrid is not env['st']
+    render = lambda grid, f: np.maximum(grid.evaluate(xx, yy, f, x, y), 0)
+    raw = float(on['flux_fit_raw'][0]) if 'flux_fit_raw' in on.colnames else float(on['flux_fit'][0])
+    near = np.hypot(xx - STAR[0], yy - STAR[1]) < 25
+    np.testing.assert_allclose(model_off[near], render(hybrid, raw)[near], rtol=1e-6)
+    np.testing.assert_allclose(model_on[near], render(env['st'], posfit)[near], rtol=1e-6)
+    # the star is STPSF: only that model subtracts it to the noise
+    ring = (np.hypot(xx - STAR[0], yy - STAR[1]) > 5) & (np.hypot(xx - STAR[0], yy - STAR[1]) < 10)
+    assert np.std(resid_on[ring]) < 0.5 * np.std(resid_off[ring])

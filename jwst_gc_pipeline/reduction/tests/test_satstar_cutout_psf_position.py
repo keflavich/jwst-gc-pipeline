@@ -557,3 +557,41 @@ def test_implied_peak_reads_the_grid_once_at_the_detector_position(grid):
 
 if __name__ == '__main__':
     pytest.main([__file__])
+
+
+# ---- the image a split fit subtracts (SATSTAR_EPSF_CORE_SUBTRACT_STPSF_FILTERS) --
+
+def _split_row(**cols):
+    row = {'x_fit': X - X0, 'y_fit': Y - Y0, 'flux_fit': 90.0,
+           'flux_fit_precap': 90.0, 'flux_fit_posfit': 100.0}
+    row.update(cols)
+    return QTable({k: [v] for k, v in row.items() if v is not None})
+
+
+def _drawn(grid, flux):
+    yy, xx = _cutout_pixels()
+    return np.maximum(grid.evaluate(xx + X0, yy + Y0, flux, X, Y), 0)
+
+
+def test_split_subtraction_image_is_the_position_grid_at_its_own_flux(grid):
+    """At the star's detector position, not the cutout one (#1055)."""
+    image = ssf._split_subtraction_image(np.ones((2 * PAD, 2 * PAD)), _split_row(),
+                                         ssf.psf_in_cutout_coords(grid, X0, Y0))
+    np.testing.assert_allclose(image, _drawn(grid, 100.0), rtol=1e-12, atol=1e-15)
+
+
+def test_split_subtraction_image_keeps_the_recovered_core_cap(grid):
+    """The cap cut flux_fit from 90 to 45: the STPSF flux is halved too."""
+    image = ssf._split_subtraction_image(
+        np.ones((2 * PAD, 2 * PAD)), _split_row(flux_fit=45.0),
+        ssf.psf_in_cutout_coords(grid, X0, Y0))
+    np.testing.assert_allclose(image, _drawn(grid, 50.0), rtol=1e-12, atol=1e-15)
+
+
+@pytest.mark.parametrize('posfit', [None, np.nan, 0.0, -3.0])
+def test_split_subtraction_image_keeps_the_hybrid_without_an_stpsf_flux(grid, posfit):
+    """A fit that was not split, or whose position fit gave no positive flux."""
+    hybrid = np.ones((2 * PAD, 2 * PAD))
+    row = _split_row(flux_fit_posfit=posfit)
+    assert ssf._split_subtraction_image(
+        hybrid, row, ssf.psf_in_cutout_coords(grid, X0, Y0)) is hybrid
