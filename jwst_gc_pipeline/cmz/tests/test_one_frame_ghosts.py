@@ -193,16 +193,35 @@ def test_cover_margin(tmp_path, x, ncover):
     assert np.isnan(out['drift'][0]) and np.isnan(out['edge'][0])
 
 
-def test_no_cover_far_from_the_detector(tmp_path):
-    """The sky -> pixel polynomial folds back onto the detector far away."""
+def test_no_cover_far_from_the_detector(tmp_path, monkeypatch):
+    """Far away the sky -> pixel polynomial folds back onto the detector; the
+    linear map keeps those positions out."""
     path = write_exposure(tmp_path / 'exp0.fits', (0., 0.))
-    x = np.concatenate([np.arange(-60000., -100., 20.),
-                        np.arange(2150., 60000., 20.)])
-    ra, dec = (np.asarray(a) for a in sky(1024., 1024.))
-    ra = ra + (x - 1024.) * PIXSCALE / 3600. / np.cos(np.radians(DEC0))
-    out, _ = OFG.measure_one_frame_fits(ra, np.full(len(x), dec),
-                                        np.ones(len(x)), [path])
-    assert out['ncover'].sum() == 0
+    ra0, dec0 = (float(a) for a in sky(1024., 1024.))
+    g = np.arange(-80000., 80001., 400.)
+    dx, dy = (a.ravel() for a in np.meshgrid(g, g))
+    far = np.hypot(dx, dy) > 4000.
+    dx, dy = dx[far], dy[far]
+    ra = ra0 + dx * PIXSCALE / 3600. / np.cos(np.radians(DEC0))
+    dec = dec0 + dy * PIXSCALE / 3600.
+
+    def n_covered():
+        out, _ = OFG.measure_one_frame_fits(ra, dec, np.ones(len(ra)), [path])
+        return out['ncover'].sum()
+
+    assert n_covered() == 0
+    monkeypatch.setattr(OFG, 'LINEAR_MARGIN_PX', np.inf)
+    assert n_covered() > 0      # the positions do reach the fold
+
+
+def test_match_across_ra_zero(tmp_path):
+    """The two fits of one star lie on either side of RA = 0."""
+    out = measure(tmp_path, [(1023.9, 1000., 50.)],
+                  [(1023.7, 1000., 50., 0.1)], [(1024.4, 1000., 50., 0.1)],
+                  ra0=0.0)
+    ra, _ = sky([1023.7, 1024.4], [1000., 1000.], 0.0)
+    assert ra[0] > 359 and ra[1] < 1
+    assert (out['nfound'][0], out['ncover'][0]) == (2, 2)
 
 
 def test_a_map_that_misses_the_fits_raises(tmp_path):
@@ -495,6 +514,24 @@ def test_flag_follows_the_surviving_row(tmp_path, monkeypatch):
     assert tiles['040']['one_frame_ghost_kept']['f212n'] == 1
     assert tiles['041']['one_frame_ghost_tile']['f212n']['n_flagged'] == 0
     assert tiles['041']['one_frame_ghost_kept']['f212n'] == 0
+
+
+def test_flag_follows_the_row_whatever_the_order_of_the_match_table(tmp_path):
+    """The match table lists the tile's rows backwards and without the star."""
+    path = write_tile(tmp_path, '040', ROWS, EXPOSURES)
+    n = len(Table.read(path))
+    match = Table(dict(obsid=np.full(n - 1, '040'),
+                       tile_row=np.arange(n - 1, 0, -1)))
+    table, _ = TJC.gather_survivor_rows(
+        {'040': str(path)}, match, np.ones(n - 1, dtype=bool),
+        np.full(n - 1, '', dtype=object), ghost_bands=['f212n'],
+        ghost_inputs={'040': TJC.one_frame_ghost_inputs(str(path), ['f212n'])})
+    flagged_rows = table[table['one_frame_ghost_f212n']]
+    assert len(flagged_rows) == 2
+    for source in (DRIFTED, ON_EDGE):
+        assert row_of(table, source)['one_frame_ghost_f212n']
+    np.testing.assert_allclose(row_of(table, DRIFTED)['frame_drift_px_f212n'], 4.0,
+                               atol=1e-4)
 
 
 @pytest.mark.parametrize('column, value, match', [
