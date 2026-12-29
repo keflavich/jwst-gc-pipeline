@@ -160,6 +160,28 @@ def test_halo_ring_fwhm_table_note_matches_the_code(mw, monkeypatch):
     assert 'halo_ring.fwhm_table' in columns and 'halo_ring.fwhm_table.path' in checklist
 
 
+def test_one_frame_ghost_columns_are_described(mw):
+    # written by the joint builder with --one-frame-ghosts
+    # (treasury_joint_catalog.one_frame_ghost_columns)
+    from jwst_gc_pipeline.cmz import one_frame_ghosts as ofg
+    from jwst_gc_pipeline.cmz import treasury_joint_catalog as tjc
+    text = mw.CATALOG_COLUMNS_SRC.read_text()
+    flat = ' '.join(text.split())
+    for prefix in ('one_frame_ghost', *tjc.ONE_FRAME_GHOST_NUMBERS):
+        assert f' {prefix}_{{filter}}' in text
+    assert (f'moved more than {ofg.DRIFT_MIN_PX:g} px from its start position while '
+            f'at least {ofg.DRIFT_MIN_COVER} exposures cover') in flat
+    assert (f'less than {ofg.EDGE_MAX_PX:g} px from the detector edge while at '
+            f'least {ofg.EDGE_MIN_COVER} exposure covers') in flat
+    assert f'within {ofg.MATCH_ARCSEC:g}" and {ofg.MATCH_DMAG:g} mag' in flat
+    assert f'at least {ofg.COVER_MARGIN_PIX:g} px from the edge' in flat
+    assert 'CMZOFGDR' in text and 'CMZOFGED' in text
+    options = {s for a in tjc.build_parser()._actions for s in a.option_strings}
+    checklist = open(os.path.join(_REL, 'RELEASE_DEPLOYMENT_CHECKLIST.md')).read()
+    assert '--one-frame-ghosts' in options and '`--one-frame-ghosts`' in checklist
+    assert '`joint_catalog.one_frame_ghost`' in checklist
+
+
 def test_file_is_plain_ascii(mw):
     # served as text/plain with no charset; keep it readable everywhere
     mw.CATALOG_COLUMNS_SRC.read_bytes().decode('ascii')

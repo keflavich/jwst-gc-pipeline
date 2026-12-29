@@ -325,6 +325,18 @@ a bench or scratch tree from the command line ignores that tree's
 with `fwhm_basepath` set. Check `halo_ring.fwhm_table.path` and `.sha1` in the
 build's `.prov.json` before staging.
 
+The `one_frame_ghost_<band>` flag (F212N, F480M; a source fitted in one exposure
+only, by a fit that drifted or sits at the detector edge) and the four columns
+behind it are written only when the build is run with `--one-frame-ghosts`. The
+build then reads the per-exposure catalogs that each tile table lists in its
+header, so keep them until the joint build is done: it stops if one is missing or
+was rewritten after the merge. The rule, the counts and the test numbers are in
+the build's `.prov.json` (`one_frame_ghost`); staging copies that block into
+`MANIFEST.json` (`joint_catalog.one_frame_ghost`) and the README. It is `null`
+for a build without the option, and the README then says nothing about the flag.
+Before you trust a release that is meant to carry the flag, check that it is not
+`null`.
+
 Each tile records how it carries the field roll (`roll_source` in the provenance):
 
 - `catalog` — positions rotated after fitting (`ROLLCCAT`/`ROLLCTAB`). The gate

@@ -3591,6 +3591,9 @@ def check_joint_catalog(build_dir):
         # the joint catalog's halo_ring_<band> flag: rule, FWHM, counts and
         # validation numbers, for the README (None for a build without it)
         "halo_ring": prov.get("halo_ring"),
+        # likewise the one_frame_ghost_<band> flag (None when the build was made
+        # without --one-frame-ghosts)
+        "one_frame_ghost": prov.get("one_frame_ghost"),
         "roll_tables": roll_tables,
         "roll_sources": roll_sources,
         "roll_value_check": "per-observation values match current table",
@@ -4365,6 +4368,38 @@ def halo_ring_readme_lines(halo):
     return lines
 
 
+def one_frame_ghost_readme_lines(ghost):
+    """README lines for the joint catalog's ``one_frame_ghost_<band>`` flag,
+    from the build provenance's ``one_frame_ghost`` block
+    (``treasury_joint_catalog``).  Empty for a build without the flag."""
+    ghost = ghost or {}
+    bands = list(ghost.get("bands") or [])
+    if not bands:
+        return []
+    n_flagged = ghost.get("n_flagged") or {}
+    counts = ", ".join(f"{b.upper()} {n_flagged.get(b, '?')}" for b in bands)
+    lines = [
+        f"- `one_frame_ghost_<band>` ({', '.join(bands)}): True where at most "
+        f"{ghost.get('max_found', '?')} exposure has a fit matching this "
+        f"band's measurement (within {ghost.get('match_arcsec', '?')}\" and "
+        f"{ghost.get('match_dmag', '?')} mag), and either that fit moved more "
+        f"than {ghost.get('drift_min_px', '?')} px from its start position "
+        f"while at least {ghost.get('drift_min_cover', '?')} exposures cover "
+        f"the source, or it lies less than {ghost.get('edge_max_px', '?')} px "
+        f"from the detector edge while at least "
+        f"{ghost.get('edge_min_cover', '?')} exposure covers the source (an "
+        f"exposure covers a source that falls at least "
+        f"{ghost.get('cover_margin_px', '?')} px inside its detector).  It is "
+        f"a flag, not a cut: no row was removed.  Saturated stars and "
+        f"forced-photometry values are not tested.  Rows flagged: {counts}.  "
+        f"The numbers behind the flag are in `frame_drift_px_<band>`, "
+        f"`frame_edge_px_<band>`, `frame_nfound_<band>` and "
+        f"`frame_ncover_<band>`.  The joint catalog carries these columns; "
+        f"the per-tile m8 tables do not carry one_frame_ghost.",
+    ]
+    return lines
+
+
 def external_catalog_readme_lines(items):
     """README section(s) for the external-tool products among ``items``.
 
@@ -4805,6 +4840,8 @@ def write_readme(field_dir, field, version, items, mode, built_at=None,
                 "two per-tile tables; the joint catalog collapses those "
                 "duplicates.")
         joint_catalog_lines.extend(halo_ring_readme_lines(_jsum.get("halo_ring")))
+        joint_catalog_lines.extend(
+            one_frame_ghost_readme_lines(_jsum.get("one_frame_ghost")))
         joint_catalog_lines.append(
             "- MIRI F770W is OUT OF SCOPE for this table (issue #956) -- NIRCam only.")
         joint_catalog_lines.append("")

@@ -381,6 +381,33 @@ Joint catalog (gc-treasury)
       command line has no --fwhm-basepath option. The .prov.json file
       records the path and SHA-1 of the table that was read
       (halo_ring.fwhm_table).
+  one_frame_ghost_{filter}
+      Only in a joint catalog built with this flag (header cards CMZOFGDR and
+      CMZOFGED are present). True if at most one exposure has a fit that
+      matches this filter's measurement (frame_nfound_{filter}), and either
+      that fit moved more than 2 px from its start position while at least 2
+      exposures cover the source, or it lies less than 6 px from the detector
+      edge while at least 1 exposure covers the source. Many such rows are not
+      stars (see the release README for the measured shares). Computed for
+      f212n and f480m only, from the per-exposure catalogs of the row's own
+      tile. Saturated stars (is_saturated_{filter} or
+      replaced_saturated_{filter}) and forced-photometry values are not
+      tested and never flagged. The flag marks rows to check: no rows were
+      removed and no flux or position was changed. The per-tile m8 tables do
+      not carry one_frame_ghost or the four columns below. The rule and the
+      number of flagged rows are in the .prov.json file (one_frame_ghost).
+  frame_nfound_{filter}
+      Number of exposures with a fit within 0.06" and 0.7 mag of this filter's
+      measurement. -1 if the row was not tested.
+  frame_ncover_{filter}
+      Number of exposures whose detector contains the source at least 6 px
+      from the edge. Masked detector regions count as covered. -1 if the row
+      was not tested.
+  frame_drift_px_{filter}, frame_edge_px_{filter}
+      For the nearest of those matching fits: the distance (detector px)
+      between its start position and its fitted position, and the distance (px)
+      of the fitted position from the nearest detector edge. NaN if no
+      exposure has a matching fit or the row was not tested.
 
 
 Seed source list
