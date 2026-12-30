@@ -184,14 +184,22 @@ def _fit(monkeypatch, on, anchor=True, instrume='NIRCAM', filt='F150W',
     def _anchor(data, dq, zeroframe, **kw):
         return data, lost.copy(), ring.copy(), None
 
+    areas = []
+    real_buffer = SSF.compute_adaptive_mask_buffer
+
+    def _buffer(area, **kw):
+        areas.append(area)
+        return real_buffer(area, **kw)
+
     monkeypatch.setattr(SSF, 'zeroframe_fit_anchor', _anchor)
+    monkeypatch.setattr(SSF, 'compute_adaptive_mask_buffer', _buffer)
     monkeypatch.setattr(SSF, 'get_psf',
                         lambda header, **kw: _EvalPRF(fwhm=FWHM))
     monkeypatch.setattr(SSF.stpsf, 'NIRCam', lambda *a, **kw: object())
     monkeypatch.setattr(SSF.stpsf, 'MIRI', lambda *a, **kw: object())
     tab = SSF.get_saturated_stars(
         fh, zeroframe=np.ones((n, n)) if anchor else None, plot=False)
-    return tab
+    return tab, areas, int((lost | ring).sum()), int(lost.sum())
 
 
 def _raw(tab):
@@ -204,8 +212,9 @@ def test_switch_shrinks_the_masked_radius_on_an_anchor_frame(monkeypatch):
     component (4 px).  On: by the 2 px floor, so the masked radius shrinks
     and more pixels enter the fit.  The PSF is exact, so both read the
     injected flux."""
-    off = _fit(monkeypatch, on=False)
-    on = _fit(monkeypatch, on=True)
+    off, areas_off, n_comp, n_core = _fit(monkeypatch, on=False)
+    on, areas_on, _, _ = _fit(monkeypatch, on=True)
+    assert areas_off == [n_comp] and areas_on == [n_core]
     assert len(off) == len(on) == 1
     assert float(on['wingcal_rmask'][0]) < float(off['wingcal_rmask'][0])
     assert int(on['n_pixels_fit'][0]) > int(off['n_pixels_fit'][0])
@@ -215,18 +224,19 @@ def test_switch_shrinks_the_masked_radius_on_an_anchor_frame(monkeypatch):
 
 def test_switch_changes_nothing_without_the_anchor(monkeypatch):
     """No ZEROFRAME: the fit masks the whole component, whose area sizes the
-    buffer either way."""
-    off = _fit(monkeypatch, on=False, anchor=False)
-    on = _fit(monkeypatch, on=True, anchor=False)
-    assert float(on['wingcal_rmask'][0]) == float(off['wingcal_rmask'][0])
-    assert int(on['n_pixels_fit'][0]) == int(off['n_pixels_fit'][0])
-    assert _raw(on) == _raw(off)
+    buffer either way.  (Here the whole 9 px blob is masked, so the fit
+    rejects the star; the buffer input is what the switch could change.)"""
+    off, areas_off, n_comp, _ = _fit(monkeypatch, on=False, anchor=False)
+    on, areas_on, _, _ = _fit(monkeypatch, on=True, anchor=False)
+    assert areas_off == areas_on == [n_comp]
+    assert (off is None) == (on is None)
 
 
 def test_switch_leaves_miri_alone(monkeypatch):
-    """MIRI has its own wider buffer, sized from the component."""
+    """MIRI has its own wider buffer, sized from the component, also where
+    the anchor runs."""
     kw = dict(instrume='MIRI', filt='F770W', detector='MIRIMAGE')
-    off = _fit(monkeypatch, on=False, **kw)
-    on = _fit(monkeypatch, on=True, **kw)
-    assert float(on['wingcal_rmask'][0]) == float(off['wingcal_rmask'][0])
-    assert int(on['n_pixels_fit'][0]) == int(off['n_pixels_fit'][0])
+    off, areas_off, n_comp, _ = _fit(monkeypatch, on=False, **kw)
+    on, areas_on, _, _ = _fit(monkeypatch, on=True, **kw)
+    assert areas_off == areas_on == [n_comp]
+    assert (off is None) == (on is None)
