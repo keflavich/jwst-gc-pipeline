@@ -21,7 +21,7 @@ from jwst_gc_pipeline.reduction.saturated_star_finding import (
 
 ON = {'SATSTAR_ZF_KEEP_FINITE': '1', 'SATSTAR_OBS_PK_FROM_CRF': '1',
       'SATSTAR_QFIT_LOCAL_GATE': '1', 'SATSTAR_QFIT_LOCAL_R': '10',
-      'SATSTAR_DEBLEND_ORDER': '1'}
+      'SATSTAR_DEBLEND_ORDER': '1', 'SATSTAR_MASK_BUFFER_FROM_FIT_MASK': '1'}
 
 
 @pytest.fixture(autouse=True)

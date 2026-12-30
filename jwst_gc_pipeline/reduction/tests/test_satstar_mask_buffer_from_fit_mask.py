@@ -30,6 +30,7 @@ RAMP = 'jw02221001001_07101_00001_nrca2_ramp.fits'
 #: the module function, bound at import: a spy set by an earlier _fit call
 #: in the same test must not be wrapped again
 _REAL_BUFFER = SSF.compute_adaptive_mask_buffer
+_REAL_BKG = SSF.compute_adaptive_bkg_annulus
 
 
 @pytest.fixture(autouse=True)
@@ -78,6 +79,20 @@ def test_signature_keys_the_switch_only_where_the_anchor_runs(tmp_path,
     monkeypatch.setenv(ENV, '1')
     assert satstar_fit_switch_signature(no_ramp) == ''
     assert satstar_fit_switch_signature(ramp) == 'zfg1.3bcm'
+
+
+def test_switch_follows_satstar_optin_filters(monkeypatch):
+    """An opt-in switch: with SATSTAR_OPTIN_FILTERS=F480M (the 10678 fleet
+    setting) it acts on F480M frames only; there is no F212N evidence."""
+    assert ENV in SSF.SATSTAR_OPTIN_ENV
+    monkeypatch.setenv(ENV, '1')
+    monkeypatch.setenv('SATSTAR_OPTIN_FILTERS', 'F480M')
+    with SSF.satstar_optin_scope('F480M'):
+        assert satstar_fit_switches()['mask_buffer_from_fit_mask'] is True
+    with SSF.satstar_optin_scope('F212N'):
+        assert ENV not in os.environ
+        assert satstar_fit_switches()['mask_buffer_from_fit_mask'] is False
+    assert os.environ[ENV] == '1'
 
 
 # --------------------------------------------------------------------------
@@ -242,3 +257,85 @@ def test_switch_leaves_miri_alone(monkeypatch):
     on, areas_on, _, _ = _fit(monkeypatch, on=True, **kw)
     assert areas_off == areas_on == [n_comp]
     assert (off is None) == (on is None)
+
+
+def test_background_annulus_stays_sized_from_the_component(monkeypatch):
+    """The switch moves the mask buffer only: the background annulus keeps
+    the component area, so the sky estimate stays clear of the PSF wings of
+    the whole saturated blob."""
+    bkg_areas = []
+
+    def _bkg(area, **kw):
+        bkg_areas.append(area)
+        return _REAL_BKG(area, **kw)
+
+    monkeypatch.setattr(SSF, 'compute_adaptive_bkg_annulus', _bkg)
+    on, areas_on, n_comp, n_core = _fit(monkeypatch, on=True)
+    assert len(on) == 1
+    assert areas_on == [n_core]
+    assert bkg_areas == [n_comp]
+
+
+def _two_star_frame(n=260):
+    """Two stars with different deep cores: A at (70, 70), core r < 3.2 px
+    and SATURATED ring to 12 px; B at (190, 190), core r < 1.5 px and ring to
+    7 px.  Returns the frame, the deep core, the ring and both core sizes."""
+    yy, xx = np.mgrid[0:n, 0:n]
+    model = _EvalPRF(fwhm=FWHM)
+    stars = [(70.0, 70.0, 3.2, 12.0, 2.0e6), (190.0, 190.0, 1.5, 7.0, 1.0e6)]
+    sci = np.ones((n, n))
+    dq = np.zeros((n, n), dtype=np.uint32)
+    lost = np.zeros((n, n), bool)
+    ring = np.zeros((n, n), bool)
+    cores = []
+    for (x0, y0, r_core, r_ring, flux) in stars:
+        rr = np.hypot(xx - x0, yy - y0)
+        sci += model.evaluate(xx, yy, flux, x0, y0)
+        lost |= rr < r_core
+        ring |= (rr >= r_core) & (rr < r_ring)
+        cores.append(int((rr < r_core).sum()))
+    dq[lost] = SAT | DNU
+    dq[ring] = SAT
+    sci[lost] = np.nan
+    err = np.where(lost, np.nan, np.sqrt(0.01 + 1e-4 * np.abs(sci)))
+    var = np.where(lost, np.nan, err ** 2)
+    wcs_hdr = fits.Header({'CTYPE1': 'RA---TAN', 'CTYPE2': 'DEC--TAN',
+                           'CRPIX1': 130, 'CRPIX2': 130, 'CRVAL1': 150.0,
+                           'CRVAL2': 2.0, 'CDELT1': -1.7e-5, 'CDELT2': 1.7e-5,
+                           'BUNIT': 'MJy/sr'})
+    fh = fits.HDUList([
+        fits.PrimaryHDU(header=fits.Header({
+            'TELESCOP': 'JWST', 'INSTRUME': 'NIRCAM', 'FILTER': 'F150W',
+            'PUPIL': 'CLEAR', 'DETECTOR': 'NRCB1', 'MODULE': 'B',
+            'CHANNEL': 'SHORT'})),
+        fits.ImageHDU(sci, header=wcs_hdr, name='SCI'),
+        fits.ImageHDU(err, name='ERR'),
+        fits.ImageHDU(dq, name='DQ'),
+        fits.ImageHDU(var, name='VAR_POISSON')])
+    return fh, lost, ring, cores
+
+
+def test_each_source_gets_the_area_of_its_own_core(monkeypatch):
+    """Two saturated components in one frame: each source's buffer is sized
+    from its own deep-core pixels (its label in its slice), not from the
+    other source's."""
+    monkeypatch.setenv(ENV, '1')
+    fh, lost, ring, cores = _two_star_frame()
+    assert cores[0] != cores[1]
+    n = lost.shape[0]
+    areas = []
+
+    def _buffer(area, **kw):
+        areas.append(area)
+        return _REAL_BUFFER(area, **kw)
+
+    monkeypatch.setattr(SSF, 'zeroframe_fit_anchor',
+                        lambda data, dq, zeroframe, **kw:
+                        (data, lost.copy(), ring.copy(), None))
+    monkeypatch.setattr(SSF, 'compute_adaptive_mask_buffer', _buffer)
+    monkeypatch.setattr(SSF, 'get_psf',
+                        lambda header, **kw: _EvalPRF(fwhm=FWHM))
+    monkeypatch.setattr(SSF.stpsf, 'NIRCam', lambda *a, **kw: object())
+    monkeypatch.setattr(SSF.stpsf, 'MIRI', lambda *a, **kw: object())
+    SSF.get_saturated_stars(fh, zeroframe=np.ones((n, n)), plot=False)
+    assert sorted(areas) == sorted(cores)

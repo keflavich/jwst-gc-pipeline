@@ -1411,9 +1411,11 @@ def satstar_fit_switches(env=None):
 #: ``SATSTAR_QFIT_LOCAL_R`` goes with the gate: left set, an out-of-scope
 #: band would still compute the ``qfit_local`` column and carry a different
 #: cache key from a run that never exported the gate.
+#: ``SATSTAR_MASK_BUFFER_FROM_FIT_MASK``: fleet-scoped to F480M; no F212N evidence (#1507).
 SATSTAR_OPTIN_ENV = ('SATSTAR_ZF_KEEP_FINITE', 'SATSTAR_OBS_PK_FROM_CRF',
                      'SATSTAR_QFIT_LOCAL_GATE', 'SATSTAR_QFIT_LOCAL_R',
-                     'SATSTAR_DEBLEND_ORDER')
+                     'SATSTAR_DEBLEND_ORDER',
+                     'SATSTAR_MASK_BUFFER_FROM_FIT_MASK')
 _OPTIN_BANDPASS_RE = re.compile(r'^F\d{3,4}(W2|[WMN])$')
 
 
