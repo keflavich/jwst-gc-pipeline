@@ -208,13 +208,16 @@ def _raw(tab):
 
 
 def test_switch_shrinks_the_masked_radius_on_an_anchor_frame(monkeypatch):
-    """Off: the 12 px deep core is dilated by the buffer of the ~250 px
+    """Off: the 9 px deep core is dilated by the buffer of the 249 px
     component (4 px).  On: by the 2 px floor, so the masked radius shrinks
     and more pixels enter the fit.  The PSF is exact, so both read the
-    injected flux."""
+    injected flux.  (The buffer is sized once per source record; the first
+    is the star's.)"""
     off, areas_off, n_comp, n_core = _fit(monkeypatch, on=False)
     on, areas_on, _, _ = _fit(monkeypatch, on=True)
-    assert areas_off == [n_comp] and areas_on == [n_core]
+    assert areas_off[0] == n_comp and areas_on[0] == n_core
+    assert len(areas_on) == len(areas_off)
+    assert all(a_on <= a_off for a_on, a_off in zip(areas_on, areas_off))
     assert len(off) == len(on) == 1
     assert float(on['wingcal_rmask'][0]) < float(off['wingcal_rmask'][0])
     assert int(on['n_pixels_fit'][0]) > int(off['n_pixels_fit'][0])
@@ -224,11 +227,12 @@ def test_switch_shrinks_the_masked_radius_on_an_anchor_frame(monkeypatch):
 
 def test_switch_changes_nothing_without_the_anchor(monkeypatch):
     """No ZEROFRAME: the fit masks the whole component, whose area sizes the
-    buffer either way.  (Here the whole 9 px blob is masked, so the fit
+    buffer either way.  (Here the whole r < 9 px blob is masked, so the fit
     rejects the star; the buffer input is what the switch could change.)"""
     off, areas_off, n_comp, _ = _fit(monkeypatch, on=False, anchor=False)
     on, areas_on, _, _ = _fit(monkeypatch, on=True, anchor=False)
-    assert areas_off == areas_on == [n_comp]
+    assert areas_off[0] == n_comp
+    assert areas_on == areas_off
     assert (off is None) == (on is None)
 
 
@@ -238,5 +242,6 @@ def test_switch_leaves_miri_alone(monkeypatch):
     kw = dict(instrume='MIRI', filt='F770W', detector='MIRIMAGE')
     off, areas_off, n_comp, _ = _fit(monkeypatch, on=False, **kw)
     on, areas_on, _, _ = _fit(monkeypatch, on=True, **kw)
-    assert areas_off == areas_on == [n_comp]
+    assert areas_off[0] == n_comp
+    assert areas_on == areas_off
     assert (off is None) == (on is None)
