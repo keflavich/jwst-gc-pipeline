@@ -32,6 +32,7 @@ import numpy as np
 import astropy.units as u
 from astropy.io import fits
 
+from jwst_gc_pipeline.inode_safety import open_fits_update
 from jwst_gc_pipeline.reduction.fits_wcs_sync import sync_header_to_gwcs
 
 MARKER = 'SPLACORR'
@@ -104,7 +105,7 @@ def apply_placement_correction(fn, verbose=True):
     # cheap in-place header update BEFORE the GWCS rewrite; clear it in the
     # same write that sets the completion marker.  A crash between the two
     # writes then fails LOUD on re-run (above) instead of double-shifting.
-    with fits.open(fn, mode='update') as hdul:
+    with open_fits_update(fn) as hdul:
         hdul['SCI'].header[PENDING] = (True,
                                        'placement-field apply in progress')
 

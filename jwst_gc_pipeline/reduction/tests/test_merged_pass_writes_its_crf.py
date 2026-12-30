@@ -30,7 +30,6 @@ file instead, which is the same code the pipeline runs.
 import ast
 import os
 import pathlib
-import shutil
 
 import pytest
 
@@ -61,11 +60,13 @@ def write_perexposure_crf():
     """
     from glob import glob
     from astropy.io import fits
+    from jwst_gc_pipeline.inode_safety import copy_to_new_inode
 
     node = _func_def(HELPER)
     module = ast.Module(body=[node], type_ignores=[])
     ast.fix_missing_locations(module)
-    ns = {"os": os, "glob": glob, "shutil": shutil, "fits": fits,
+    ns = {"os": os, "glob": glob, "fits": fits,
+          "copy_to_new_inode": copy_to_new_inode,
           "print": lambda *a, **k: None}
     exec(compile(module, str(SRC), "exec"), ns)   # noqa: S102 - the repo's own source
     return ns[HELPER]
@@ -155,7 +156,7 @@ def test_the_crf_block_is_not_duplicated():
     in one copy.
     """
     src = SRC.read_text()
-    assert src.count("shutil.copy(_src, _target)") == 1, (
+    assert src.count("copy_to_new_inode(_src, _target)") == 1, (
         "the per-exposure crf copy appears more than once; route both Image3 "
         f"passes through {HELPER}() instead of duplicating the block")
     assert src.count("_prod_crf = sorted(") == 1

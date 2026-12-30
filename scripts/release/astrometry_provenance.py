@@ -308,9 +308,10 @@ def summary_lines(record, n_on_record=None):
                 f"  sha256 `{table['sha256']}`",
                 "",
                 "The table is shipped as a FROZEN COPY under `astrometry/` and is",
-                "checksummed. The detector frames are NOT frozen -- they are symlinks",
-                "whose headers a re-reduction rewrites -- so this table, not the FITS,",
-                "is what makes this version's astrometry reconstructible later.",
+                "checksummed. Detector frames staged as LINKS (`exposure_mode` other",
+                "than `copy` in `MANIFEST.json`) are NOT frozen -- a re-reduction can",
+                "rewrite them -- so this table, not the FITS, is what keeps this",
+                "version's astrometry reconstructible later.",
             ]
     ties = record.get("ties") or {}
     if ties:

@@ -217,6 +217,42 @@ and programs with no core keep their caches.  The cross-phase content key
 applies, so every STPSF key is unchanged.  This is a consistency change; no
 photometric improvement has been measured for it (the o081 A/B is open, #1208).
 
+F480M satstars are fitted in two steps (#1479): `SATSTAR_EPSF_CORE_SPLIT_FILTERS`
+(comma list, default `F480M`; an empty string turns it off) names filters whose
+bounded in-FOV satstar fits take the position from a fit with the plain STPSF
+grid and then the flux from the hybrid grid with the position fixed there.  On
+10678 o063 the hybrid F480M satstar positions were 1.2-2.5x noisier per exposure
+at 7-11 mag than the STPSF ones (F212N's were unchanged), while the hybrid fluxes
+were 0.02-0.08 mag fainter and closer to the Roman comparison; the split fit
+gives the STPSF positions and the hybrid fluxes.  Its catalog carries the hybrid
+record plus `SATECSPL=True`; the `EPSFSHA` cache check also compares `SATECSPL`,
+and the content key's `psf_core` term gains `;split`, so pre-split hybrid F480M
+satstar caches are refit once (an m8 `adopt_existing` run adopts them as
+fitted).  `SATSTAR_EPSF_CORE_SKIP_FILTERS` (comma list, default empty) gives a
+filter the plain STPSF grid for both position and flux: its catalog reads
+`PSFMODEL=STPSF`, `SATECSKP=True`, no `EPSFSHA`, and the skip list wins over the
+split list.
+
+`SATSTAR_EPSF_CORE_SUBTRACT_STPSF_FILTERS` (comma list, default empty: off)
+changes the *image* a split fit subtracts, not the fit itself: STPSF at the
+STPSF fit's own flux (`flux_fit_posfit`) in place of the hybrid at the catalog
+flux.  On 10678 F480M the hybrid model leaves a ring of positive residual
+0.50-0.69" from 7-11 mag stars, where the residual finders pick up peaks; the
+STPSF model leaves fewer peaks there and more at 0.19-0.50" on nrca.  The accept
+gates still judge the hybrid model.  The catalog and the satstar model and
+residual images add `SATECSUB=True`, the satstar
+cache check compares the catalog's, and the content key's `psf_core` term gains
+`;substpsf`, so switching it on refits that filter's satstar caches once.
+
+The switch still moves the frame's catalog a little, because later satstar fits
+and the wing calibration see the changed image; `SATURATED_PIXEL_HANDLING.md`
+gives the sizes.  Two rules when using it:
+
+- **One setting per tree.**  The pooled wing calibration combines the calibrator
+  files of all observations and does not separate them by `SATECSUB`.
+- **Export it for m8 as well as m7.**  An m8 run adopts the m7 satstar products,
+  but a frame it has to refit is fitted with m8's own environment.
+
 Post-fit, in order: **overshoot QC** (rendered model peak vs local data peak; if
 `model_peak > 1.2 × data_peak` the free-position fit walked off the star →
 `--manual-overshoot-action=refit` re-solves flux-only at the pinned seed position

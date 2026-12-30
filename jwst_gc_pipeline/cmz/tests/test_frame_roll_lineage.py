@@ -98,6 +98,9 @@ def _build_chain(root, obs='040', ra0=266.30, dec0=-29.10, n_exp=2,
     for band in BANDS:
         table[f'flux_jy_{band}'] = np.ones(16)
         table[f'eflux_jy_{band}'] = np.full(16, 0.1)
+        table[f'flux_{band}'] = np.ones(16)
+        table[f'skycoord_{band}'] = table['skycoord_ref']
+        table[f'replaced_saturated_{band}'] = np.zeros(16, dtype=bool)
     table.meta.update(meta)
     name = tile_name or f'basic_merged_m7_o{obs}{TJC.qualcuts_suffix()}.fits'
     path = root / 'catalogs' / name
@@ -309,3 +312,27 @@ def test_builder_keeps_catalog_level_tiles(tmp_path):
     assert prov['roll_corrected'] is True
     assert prov['tiles']['040']['roll_source'] == 'catalog'
     assert prov['tiles']['040']['frame_roll'] is None
+
+
+def test_per_exposure_inputs_lists_what_the_header_names(tmp_path):
+    tile = _build_chain(tmp_path)
+    # another spelling of an exposure's catalog in the same directory
+    (tmp_path / 'F212N' / 'f212n_o040_exp00000_daophot_basic_lblmerged.fits'
+     ).write_bytes(b'')
+    assert FRL.per_exposure_inputs(str(tile)) == {
+        band[1:4]: [str(tmp_path / band.upper()
+                        / f'{band}_o040_exp{i:05d}_daophot_basic.fits')
+                    for i in range(2)]
+        for band in BANDS}
+
+
+def test_per_exposure_inputs_raise_when_one_is_missing_or_newer(tmp_path):
+    tile = _build_chain(tmp_path)
+    victim = tmp_path / 'F480M' / 'f480m_o040_exp00001_daophot_basic.fits'
+    _stamp(victim, T0 + 5000)
+    with pytest.raises(FRL.UnverifiedInputsError, match='newer than'):
+        FRL.per_exposure_inputs(str(tile))
+    victim.unlink()
+    with pytest.raises(FRL.UnverifiedInputsError, match='is missing') as err:
+        FRL.per_exposure_inputs(str(tile))
+    assert str(tile) in str(err.value)

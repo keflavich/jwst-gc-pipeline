@@ -296,6 +296,70 @@ table or its m8 table's roll correction or `GCTAG` differs from the tile the bui
 read. A recorded `gate_override` reason in the provenance is the only way an
 overlap failure may still ship; check for it, and for `MANIFEST.json`'s
 `joint_catalog.gate_override`, before trusting a "staged cleanly" run.
+It also runs the frozen-stage astrometry checkpoint gate (issue #1236),
+`check_astrometry_checkpoints.py --field gc-treasury --scan --observations <the
+field's release observations> --shipped-stages m7,m8`, and refuses on any non-zero
+exit, exactly as the full path does. The override is the same two-factor
+`--allow-registration-fail` AND `ALLOW_REGISTRATION_FAIL=1`; an overridden run is
+recorded as `joint_catalog.checkpoint_gate.result = "overridden"` in `MANIFEST.json`
+and stated in the README.
+
+The joint build also writes the `halo_ring_<band>` flag (F212N, F480M; first
+diffraction ring of a replaced saturated star, a flag and not a cut), computed
+from each tile's full table. Its rule, FWHM table sha1, counts and validation
+numbers are in the build's `.prov.json` (`halo_ring`). Staging copies that block
+into `MANIFEST.json` (`joint_catalog.halo_ring`) and the README. A build made
+before the flag existed has no such block, and its README says nothing about
+the flag. Before you trust a release that is meant to carry the flag, check that
+`joint_catalog.halo_ring` is not `null`. The per-tile m8 tables do not carry the
+flag.
+
+The flag's FWHM table comes from `build_joint_catalog(fwhm_basepath=...)`, whose
+default `TREASURY_BASEPATH` is the production field tree
+`/orange/adamginsburg/jwst/gc-treasury`, not the tree of `--input-dir`. The
+build reads `/orange/adamginsburg/jwst/gc-treasury/reduction/fwhm_table.ecsv` if
+that file exists and the packaged `jwst_gc_pipeline/reduction/fwhm_table.ecsv`
+otherwise. There is no `--fwhm-basepath` command-line option, so a build run on
+a bench or scratch tree from the command line ignores that tree's
+`reduction/fwhm_table.ecsv`; to use it, call `build_joint_catalog` from Python
+with `fwhm_basepath` set. Check `halo_ring.fwhm_table.path` and `.sha1` in the
+build's `.prov.json` before staging.
+
+The `one_frame_ghost_<band>` flag (F212N, F480M; a source fitted in one exposure
+only, by a fit that drifted or sits at the detector edge) and the four columns
+behind it are written only when the build is run with `--one-frame-ghosts`. The
+build then reads the per-exposure catalogs that each tile table lists in its
+header, so keep them until the joint build is done: it stops if one is missing or
+was rewritten after the merge. The rule, the counts and the test numbers are in
+the build's `.prov.json` (`one_frame_ghost`); staging copies that block into
+`MANIFEST.json` (`joint_catalog.one_frame_ghost`) and the README. It is `null`
+for a build without the option, and the README then says nothing about the flag.
+Before you trust a release that is meant to carry the flag, check that it is not
+`null`.
+
+The shares of flagged rows that other tools list, quoted in the README, are the
+constant `ONE_FRAME_GHOST_VALIDATION` in
+`jwst_gc_pipeline/cmz/treasury_joint_catalog.py`; no build measures them. They
+belong to the tables named in its `tables` entry (now: the 2026 November
+`m8_dedup` tables). Before the joint build of a release made from other tables,
+measure them again on the release's tile tables, with the peppar, CrowdPhot and
+jwst1pass joint catalogs of the release, and update the constant (`tables`,
+`by_mag`, `not_listed`, `listed`):
+
+```
+python -m jwst_gc_pipeline.cmz.one_frame_ghost_shares \
+    --obsids 065,066,071,072,073,086,112 \
+    --peppar <peppar joint>.parquet --crowdphot <crowdphot joint>.parquet \
+    --jwst1pass <jwst1pass joint>.fits
+```
+
+It only reads, and took 9 GB and 4 to 12 minutes for these seven tiles (run it
+as a batch job). It also prints, per tile and band, the share of tested rows that
+have a fit in the per-exposure catalogs (`matched_share`). The script and the
+build stop where it is below `one_frame_ghosts.MIN_MATCHED_FRACTION`. The limit
+catches per-exposure catalogs of a different reduction, but not those of a rerun
+with nearly the same fits. Against a rerun, the script and the build refuse a
+listed catalog that is newer than the table merged from it.
 
 Each tile records how it carries the field roll (`roll_source` in the provenance):
 
@@ -310,14 +374,24 @@ Each tile records how it carries the field roll (`roll_source` in the provenance
 ## 5. Versioning & provenance
 - MANIFEST per-file version bumped; webpage version column updated.
 - `exposures/` (the detector frames behind each mosaic; on by default,
-  `--no-exposures` to omit) is **symlinks, never copies, even under `--copy`**,
-  and is deliberately absent from `CHECKSUMS.sha256` — a re-reduction rewrites
-  those frames' headers in place, so a frozen hash of one is a claim the
-  release cannot keep. `MANIFEST.json` records this as `exposure_mode`. Two
-  consequences to check:
-  - A dangling link under `exposures/` means the pipeline moved a frame; a
-    dangling link under `images/` is a real defect, because that tree must be
-    `--copy`. Audit both with
+  `--no-exposures` to omit) must be **FROZEN COPIES** in a release: stage with
+  `--copy-exposures` (implied by `--copy`; also accepted by `--exposures-only`).
+  Each frame is copied, verified against its source's SHA-256 as it is copied,
+  and listed in `CHECKSUMS.sha256`; free space is checked first, with 2% of the
+  filesystem kept in reserve (gc-treasury's frame set is ~470 GB). Without the
+  flag the frames are HARDLINKS, which are not frozen: the pipeline rewrites
+  some frames in place (`shutil.copy` onto the existing crf, `fits.open(mode=
+  'update')`), and a hardlink shares that inode — gc-treasury v1.9 had 3680 of
+  4040 linked frames rewritten after staging, v1.8 1872 of 2178 (issue #1399).
+  Linked frames are left out of `CHECKSUMS.sha256` for that reason.
+  `MANIFEST.json` records the placement as `exposure_mode` (`copy`,
+  `hardlink`, `symlink` or `mixed`) and per frame as `link_mode`. To check:
+  - `exposure_mode` is `copy` for anything published. v1.8 and v1.9
+    gc-treasury frames were linked and are already rewritten; this flag does
+    not repair them.
+  - A dangling link under `exposures/` (linked staging only) means the
+    pipeline moved a frame; a dangling link under `images/` is a real defect,
+    because that tree must be `--copy`. Audit both with
     `find <field> -type l ! -exec test -e {} \; -print`.
   - `EXPOSURE PROVENANCE:` lines at staging name mosaics whose input list
     could not be established, so their frames are not offered. The list is read
@@ -335,7 +409,9 @@ Each tile records how it carries the field roll (`roll_source` in the provenance
     Globus-transfer-only — the HTTPS data plane will not serve a symlink
     pointing out of the release tree — and the page and README say so. Audit a
     staged field with `stage_release.py --check-exposures --field <field>`,
-    which also reports frames whose source has been rewritten since staging.
+    which also reports linked frames whose source has been rewritten since
+    staging and frozen copies that are missing or the wrong size;
+    `sha256sum -c CHECKSUMS.sha256` checks the copies' bytes.
 
 ## ⛔ 5b. HiPS layers current AND astrometrically correct (BLOCKING for 10678)
 

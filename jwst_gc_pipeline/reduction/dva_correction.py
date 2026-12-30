@@ -84,6 +84,7 @@ import numpy as np
 from astropy import units as u
 from astropy.io import fits
 
+from jwst_gc_pipeline.inode_safety import open_fits_update
 from jwst_gc_pipeline.reduction.fits_wcs_sync import sync_header_to_gwcs
 
 __all__ = ['interdetector_dva_shift_deg', 'apply_dva_correction',
@@ -173,7 +174,7 @@ def apply_dva_correction(fn, verbose=True):
     dra, ddec = interdetector_dva_shift_deg(
         hdr['VA_SCALE'], hdr['RA_REF'], hdr['DEC_REF'], hdr['RA_V1'], hdr['DEC_V1'])
 
-    with fits.open(fn, mode='update') as hdul:
+    with open_fits_update(fn) as hdul:
         hdul['SCI'].header[DVA_PENDING] = (True, 'DVA apply in progress')
 
     # GWCS (ASDF) side -- same mechanism as fix_alignment.

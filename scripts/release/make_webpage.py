@@ -24,6 +24,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import urllib.parse
 from pathlib import Path
 
@@ -33,7 +34,8 @@ import hips_index
 import release_freshness
 import make_preview_rgb
 import preview_plan
-from stage_release import FIELDS, field_release_dir
+import release_visibility
+from stage_release import FIELDS, field_release_dir, release_version_key
 import astrometry_provenance
 from jwst_gc_pipeline.aladin_controls import aladin_controls_js
 from jwst_gc_pipeline.aladin_loader import aladin_fallback_chain_html
@@ -170,6 +172,11 @@ KIND_LABEL = {
     "catalog_joint": "Joint catalog (all-tile)",
     "catalog_joint_provenance": "Joint catalog provenance",
     "catalog_tile": "Per-tile merged catalog",
+    # External-tool products (`stage_release.py --external-catalog`): the
+    # row also names the product, since several can ship side by side.
+    "catalog_external": "External catalog",
+    "catalog_external_provenance": "External catalog provenance",
+    "catalog_external_support": "External catalog support file",
 }
 
 #: Kinds that count as "the field-wide catalog has been built" for the
@@ -177,8 +184,10 @@ KIND_LABEL = {
 #: cross-band merge; `catalog_joint` is gc-treasury's all-tile equivalent --
 #: there is no per-field merge for it to be a subset of, so treating its
 #: absence as "preliminary" would tell a reader the all-tile catalog
-#: shipped beside it is not there.
-FULL_CATALOG_KINDS = {"catalog_full", "catalog_joint"}
+#: shipped beside it is not there.  `catalog_external` (an external tool's
+#: table, `stage_release.py --external-catalog`) is the same case: the
+#: banner's "only the per-filter vetted catalogs are provided" would be false.
+FULL_CATALOG_KINDS = {"catalog_full", "catalog_joint", "catalog_external"}
 
 #: Manifest category of a detector-frame exposure (see `exposure_bundle`).
 #: Named here rather than imported so the page generator keeps working against
@@ -205,6 +214,64 @@ def page_head(title):
 
 def dl(item):
     return f"<a href='{html.escape(item['url'])}'>download</a>"
+
+
+#: A notice a maintainer adds to a version's directory AFTER it was published
+#: -- an erratum, or a correction to what the README says (v1.9 gc-treasury:
+#: exposures rewritten in place after release, issue #1399).  It is not in
+#: ``MANIFEST.json``, which stays the record of what was released, so the page
+#: looks for it on disk.  Only top-level files count.
+NOTICE_GLOB = "NOTICE*.md"
+
+
+def release_notices(release_dir, manifest):
+    """``(title, summary, url)`` for each top-level ``NOTICE*.md`` of a release.
+
+    ``title`` is the first ``# `` heading (the file name if there is none);
+    ``summary`` is the first paragraph after it, with markdown emphasis and
+    code marks removed; ``url`` is the file's Globus HTTPS URL, or None when
+    the MANIFEST records no HTTPS base.  Sorted by file name.
+    """
+    if release_dir is None:
+        return []
+    base = (manifest.get("globus_https_base") or "").rstrip("/")
+    rpath = (manifest.get("release_path") or "").strip("/")
+    notices = []
+    for path in sorted(Path(release_dir).glob(NOTICE_GLOB)):
+        if not path.is_file():
+            continue
+        lines = path.read_text().splitlines()
+        title, start = path.name, 0
+        for i, line in enumerate(lines):
+            if line.startswith("# "):
+                title, start = line[2:].strip(), i + 1
+                break
+        para = []
+        for line in lines[start:]:
+            if not line.strip():
+                if para:
+                    break
+                continue
+            if line.startswith("#"):
+                if para:
+                    break
+                continue
+            para.append(line.strip())
+        summary = re.sub(r"[*`]", "", " ".join(para)).strip()
+        url = (f"{base}/{rpath}/{urllib.parse.quote(path.name)}"
+               if base and rpath else None)
+        notices.append((title, summary, url))
+    return notices
+
+
+def _notice_banners(notices):
+    out = []
+    for title, summary, url in notices:
+        link = (f" <a href='{html.escape(url)}'>Read the notice</a>."
+                if url else "")
+        out.append(f"<p class=warn><b>{html.escape(title)}.</b> "
+                   f"{html.escape(summary)}{link}</p>")
+    return out
 
 
 def _version_dropdown(field, active_version, all_versions):
@@ -685,7 +752,8 @@ def render_field_page(field, manifest, preview_rel, preview_channels=None,
                       diagrams=(),
                       superseded=(), reasons=None, curated=(),
                       curated_prov=(), preview_from_curated=False,
-                      release_dir=None, manifold=None, hips_inventory=None):
+                      release_dir=None, manifold=None, hips_inventory=None,
+                      notices=()):
     # A staged image whose SOURCE has since been quarantined as bad-astrometry
     # must not be presented as this field's astrometry. It is withheld from the
     # page, and the withholding is stated -- the point of the release is to be
@@ -767,6 +835,9 @@ def render_field_page(field, manifest, preview_rel, preview_channels=None,
                f"<a href='index.html'>← all fields</a>"
                f"{_version_dropdown(field, manifest['version'], all_versions)}</div>")
     out.append("</header><main>")
+    # A post-release notice (`release_notices`) is the first thing on its
+    # version's page: it corrects what the rest of the page and the README say.
+    out.extend(_notice_banners(notices))
     if withheld:
         # Two states, two sentences.  This notice used to assert -- for every
         # withheld image -- that "the m2 astrometry checkpoint corrected the
@@ -1159,11 +1230,15 @@ def render_field_page(field, manifest, preview_rel, preview_channels=None,
                    "<th>Version</th><th>Size</th><th>Download</th></tr>")
         cat_order = {"catalog_full": 0, "catalog_joint": 0, "catalog_qualcut": 1,
                      "seed": 2, "catalog_per_filter_vetted": 3,
-                     "catalog_joint_provenance": 4, "catalog_tile": 5}
+                     "catalog_joint_provenance": 4, "catalog_tile": 5,
+                     "catalog_external": 6, "catalog_external_provenance": 7,
+                     "catalog_external_support": 8}
         for f in sorted(catalogs, key=lambda f: (f.get("observation") or "",
                                                  cat_order.get(f["kind"], 9),
                                                  f.get("filter") or "")):
             name = KIND_LABEL.get(f["kind"], f["kind"])
+            if f.get("product"):
+                name = f"{name}: {html.escape(f['product'])}"
             fmt = Path(f["dest"]).suffix.lstrip(".")
             obs_cell = (f"<td>{html.escape(f.get('observation') or '—')}</td>"
                         if multi else "")
@@ -1820,8 +1895,8 @@ def render_exposures(field, exposures, base, app_link, multi,
     On the bundle: there is no tarball, here or anywhere else on this site, and
     that is a size decision rather than an oversight.  One field-filter is
     ~20 GB of frames and the release is several hundred GB of them; a
-    pre-built archive would double that on disk for data that is symlinked
-    precisely so it is NOT duplicated, and it would go stale the moment the
+    pre-built archive would double that on disk for data already in the
+    release tree, and for linked frames it would go stale the moment the
     pipeline re-headers a frame.  The Globus folder link transfers the whole
     group in one action, resumably, which is what the archive would have been
     for.
@@ -1854,15 +1929,32 @@ def render_exposures(field, exposures, base, app_link, multi,
         f"({human_size(total)}) {provenance} Use these to re-drizzle, re-fit, or "
         f"chase a per-exposure systematic.</p>")
     out.append(_coverage_note(field, exposures))
+    # How the frames were placed is per frame (`link_mode`): frozen copies
+    # under `stage_release.py --copy-exposures`, links otherwise (issue #1399).
+    n_copied = sum(1 for f in exposures if f.get("link_mode") == "copy")
+    if n_copied == len(exposures):
+        placement = ("These are frozen copies made when the release was staged, "
+                     "verified against their source as they were copied and "
+                     "covered by <code>CHECKSUMS.sha256</code>; a later "
+                     "re-reduction does not change them.")
+    else:
+        live = ("a re-reduction can replace a frame, so a frame here can "
+                "become an older generation than the pipeline now holds, or "
+                "rewrite it in place, so it changes under this page; they are "
+                "not covered by <code>CHECKSUMS.sha256</code>.")
+        placement = (
+            f"These are the pipeline's live products rather than frozen "
+            f"copies: {live}" if not n_copied else
+            f"{n_copied:,} of these {len(exposures):,} frames are frozen "
+            f"copies, made when the release was staged and covered by "
+            f"<code>CHECKSUMS.sha256</code>; the rest are links to the "
+            f"pipeline's live products: {live}")
     out.append(
         "<p class=muted>The last detector-frame product differs by field and "
         "filter: <code>_crf</code> is the Stage-3 outlier/CR-flagged frame where "
         "one was written, otherwise the <code>_destreak</code> / "
         "<code>_align</code> / <code>_cal</code> frame the mosaic was drizzled "
-        "from directly. These are the pipeline's live products rather than "
-        "frozen copies, so a re-reduction writes a new file beside them and a "
-        "frame here can become an older generation than the pipeline now holds; "
-        "they are not covered by <code>CHECKSUMS.sha256</code>. Each file "
+        f"from directly. {placement} Each file "
         "records its own provenance in the keywords below, so a downloaded "
         "frame can be identified without reference to this page.</p>")
     out.append(_frame_recipe(exposures))
@@ -2010,10 +2102,11 @@ def render_astrometry(field, files, base, manifest_built=None):
         if table.get("sha256"):
             out.append(f"<p class=checksum>sha256 {html.escape(table['sha256'])}</p>")
         out.append(
-            "<p class=muted>The table ships as a <b>frozen, checksummed copy</b>; the "
-            "detector frames do not, because a re-reduction rewrites their headers in "
-            "place. This table, not the FITS, is what makes this version's astrometry "
-            "reconstructible after the frames have moved on.</p>")
+            "<p class=muted>The table ships as a <b>frozen, checksummed copy</b>. "
+            "Detector frames staged as links are not frozen -- a re-reduction can "
+            "rewrite them -- so this table, not the FITS, is what keeps this "
+            "version's astrometry reconstructible after linked frames have moved "
+            "on.</p>")
     ties = record.get("ties") or {}
     if ties:
         out.append("<table><tr><th>Filter</th><th>vs Gaia (sparse)</th>"
@@ -2335,6 +2428,14 @@ CMD_VIEWER_CARD = (
     "diagram for the whole sample and for whichever pointing is under the "
     "cursor.")
 
+#: Built by ``scripts/quicklook/build_cmd_ccd_explorer.py``, gated the same way.
+CMD_CCD_VIEWER_FILE = "cmd_ccd_explorer.html"
+CMD_CCD_VIEWER_CARD = (
+    CMD_CCD_VIEWER_FILE, "JWST × Roman color-magnitude and color-color explorer",
+    "2′ Galactic cells, each shown in F212N−F480M vs F480M, F184−F212N vs "
+    "F212N−F480M and F184−F212N vs F212N, with Roman F184 matched to JWST "
+    "F212N. Press c to cycle the diagrams.")
+
 #: Built by ``scripts/quicklook/build_panner.py``, gated the same way: it needs
 #: the per-field HiPS layers, so on a machine without them the card would point
 #: at a 404.
@@ -2558,7 +2659,46 @@ def main(argv=None):
                              "without one the HiPS sections are omitted")
     parser.add_argument("--cmz-moc",
                         help="site-relative URL of the coverage MOC .fits (optional)")
+    parser.add_argument("--include-unpublished", action="store_true",
+                        help="also build pages for versions with no public Globus "
+                             "read rule (staged, not released). For a private "
+                             "preview into a scratch --out; never deploy it "
+                             "(issue #1487)")
     args = parser.parse_args(argv)
+
+    # Which staged versions are RELEASED is decided by the collection's read
+    # rules, not by MANIFEST.json being on disk (issue #1487).  Read them before
+    # anything is written: if they cannot be read, stop with the previous site
+    # untouched.  Guessing either way is worse.  "All public" puts a private
+    # version on the landing page now that versions sort numerically, and
+    # "none public" empties the site, which `deploy_site.sh --delete` then
+    # mirrors onto the server.  `refresh_offsets.sh` skips the deploy on a
+    # non-zero exit.
+    if args.include_unpublished:
+        public_paths = None
+        print("note: --include-unpublished -- building pages for staged versions "
+              "too; do not deploy this build", file=sys.stderr)
+    elif release_visibility.collection_path(args.release_root) is None:
+        # A scratch release root (tests, previews) is not on the collection, so
+        # no rule can apply to it and none is read.  Say so: a real release
+        # root that somehow reads as off the collection would otherwise give
+        # every staged version a page with no word in the log.
+        public_paths = None
+        print(f"note: --release-root {args.release_root} is not under the Globus "
+              f"collection root {release_visibility.GLOBUS_COLLECTION_ROOT}; "
+              "staged versions are not filtered", file=sys.stderr)
+    else:
+        try:
+            public_paths = release_visibility.list_public_rule_paths()
+            if not public_paths:     # never a real state; see list_public_rule_paths
+                raise release_visibility.ACLListingError("no public read rule listed")
+        except release_visibility.ACLListingError as err:
+            raise SystemExit(
+                "REFUSING to build the site: the collection's Globus read rules "
+                f"could not be listed, so which staged versions are public is "
+                f"unknown.\n  {err}\nNothing was written. Re-run once the "
+                "Globus CLI works, or pass --include-unpublished for a private "
+                "preview build (never deploy that one).")
 
     out_dir = Path(args.out)
     hips_inventory = hips_index.load_inventory(
@@ -2566,20 +2706,56 @@ def main(argv=None):
     assets = out_dir / "assets"
     assets.mkdir(parents=True, exist_ok=True)
 
+    hidden_versions = {}     # field -> staged versions with no public read rule
+
     def discover_versions(field):
-        """All release versions of a field present on disk, latest first.
-        (Version strings like v1.0-2026.06 / v1.1-2026.07 sort correctly as text.)"""
+        """Released versions of a field, latest first.
+
+        The sort is numeric (`release_version_key`).  As text, ``v1.10-2026.12``
+        sorts below ``v1.9-2026.10``, so the landing page stayed on the older
+        version (#1487).  A version whose directory has no anonymous or
+        all-authenticated read rule is staged, not released, and gets no page
+        (`release_visibility`).
+        """
         root = Path(args.release_root)
         found = [p.name for p in root.iterdir() if p.is_dir()
                  and (field_release_dir(field, p.name, args.release_root) / "MANIFEST.json").is_file()]
-        return sorted(found, reverse=True)
+        found.sort(key=release_version_key, reverse=True)
+        if public_paths is None:
+            return found
+        hidden = [v for v in found if not release_visibility.is_public(
+            field_release_dir(field, v, args.release_root), public_paths)]
+        if hidden and field not in hidden_versions:
+            hidden_versions[field] = hidden
+            print(f"  {field}: no page for {', '.join(hidden)} -- staged, but no "
+                  f"public Globus read rule (stage_release.py --set-acl --public "
+                  f"grants one)")
+        return [v for v in found if v not in hidden]
 
     fields_info = []
     overview_entries = []          # (field, latest release dir, index-relative href)
     for field in args.fields:
         versions = discover_versions(field)
+        # A page this build no longer writes would otherwise stay in --out, and
+        # `deploy_site.sh` would keep serving it: the out dir is never cleared.
+        # Only a version page (`<field>.<version>.html`) for a version that is
+        # on disk but not public is removed.  Anything else is left alone.
+        for v in hidden_versions.get(field, ()):
+            stale_page = out_dir / f"{field}.{v}.html"
+            if stale_page.is_file():
+                stale_page.unlink()
+                print(f"  {field}: removed {stale_page.name} -- {v} is not public")
         if not versions:
-            print(f"skip {field}: no MANIFEST.json in any version")
+            # Every staged version of this field is private: its landing page
+            # from an earlier build would go on being served, and the index
+            # would keep its card (the roster drops a card only when the page
+            # is gone).  A field with nothing staged at all is left alone.
+            landing = out_dir / f"{field}.html"
+            if hidden_versions.get(field) and landing.is_file():
+                landing.unlink()
+                print(f"  {field}: removed {landing.name} -- no version is public")
+            print(f"skip {field}: no released version (MANIFEST.json and a public "
+                  f"read rule)")
             continue
         latest = versions[0]
         latest_dir = field_release_dir(field, latest, args.release_root)
@@ -2791,7 +2967,11 @@ def main(argv=None):
                                      # today's table as if it described it
                                      release_dir=(field_release_dir(
                                          field, v, args.release_root)
-                                         if v == latest else None))
+                                         if v == latest else None),
+                                     # every version: a notice corrects the
+                                     # version it sits in, older ones included
+                                     notices=release_notices(field_release_dir(
+                                         field, v, args.release_root), manifest))
             fname = f"{field}.html" if v == latest else f"{field}.{v}.html"
             (out_dir / fname).write_text(page)
             if v == latest:
@@ -2951,6 +3131,8 @@ def main(argv=None):
     quicklooks = list(QUICKLOOKS)
     if (out_dir / CMD_VIEWER_FILE).exists():
         quicklooks.append(CMD_VIEWER_CARD)
+    if (out_dir / CMD_CCD_VIEWER_FILE).exists():
+        quicklooks.append(CMD_CCD_VIEWER_CARD)
     if (out_dir / PANNER_FILE).exists():
         quicklooks.append(PANNER_CARD)
     if hips_inventory is not None:

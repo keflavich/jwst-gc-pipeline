@@ -257,8 +257,9 @@ from jwst_gc_pipeline.photometry.perframe_write_guard import (
 )
 from jwst_gc_pipeline.mast_names import filtername_from_header
 from jwst_gc_pipeline.photometry.epsf_hybrid import (
-    EPSF_CORE_DIR_ENV, expected_psf_signature, hybrid_psf_token, maybe_apply_epsf_core,
-    psf_provenance_meta)
+    EPSF_CORE_DIR_ENV, hybrid_psf_token, maybe_apply_epsf_core,
+    psf_provenance_meta, satstar_psf_signature, satstar_split_applies,
+    satstar_subtract_stpsf_applies)
 from jwst_gc_pipeline.photometry.psf_paths import (
     resolve_merged_psf_grid_path, central_psf_dir,
 )
@@ -2062,17 +2063,48 @@ def annotate_and_filter_by_local_snr(detection_table, noise_map, snr_threshold=5
 
 def _satstar_psf_signature(filename, environ=None):
     """``EPSFSHA`` a satstar catalog of ``filename`` carries under the current
-    ``PSF_EPSF_CORE_DIR`` (``expected_psf_signature`` for the frame's detector
-    and filter); ``''`` for STPSF and for a non-NIRCam frame.  The frame header
-    is read only when the variable is set."""
+    ``PSF_EPSF_CORE_DIR`` (``satstar_psf_signature`` for the frame's detector
+    and filter); ``''`` for STPSF, for a filter in
+    ``SATSTAR_EPSF_CORE_SKIP_FILTERS`` and for a non-NIRCam frame.  The frame
+    header is read only when the variable is set."""
     env = os.environ if environ is None else environ
     if not env.get(EPSF_CORE_DIR_ENV, ''):
         return ''
     header = fits.getheader(filename, 0)
     if str(header.get('INSTRUME', '')).upper() != 'NIRCAM':
         return ''
-    return expected_psf_signature(
+    return satstar_psf_signature(
         filtername_from_header(header), header['DETECTOR'], environ=env)
+
+
+def _satstar_psf_split(filename, environ=None):
+    """``SATECSPL`` a satstar catalog of ``filename`` carries under the current
+    environment: True when its in-FOV fits are split, STPSF positions and
+    hybrid fluxes (``epsf_hybrid.satstar_split_applies``, #1479); False for
+    STPSF, for the merged module, for a filter not in
+    ``SATSTAR_EPSF_CORE_SPLIT_FILTERS`` and for a non-NIRCam frame."""
+    env = os.environ if environ is None else environ
+    if not env.get(EPSF_CORE_DIR_ENV, ''):
+        return False
+    header = fits.getheader(filename, 0)
+    if (str(header.get('INSTRUME', '')).upper() != 'NIRCAM'
+            or header.get('MODULE') == 'merged'):
+        return False
+    return satstar_split_applies(filtername_from_header(header), header['DETECTOR'],
+                                 environ=env)
+
+
+def _satstar_subtract_stpsf(filename, environ=None):
+    """``SATECSUB`` a satstar catalog of ``filename`` carries under the current
+    environment: True when its split fits subtract the STPSF model at the
+    STPSF fit's flux (``epsf_hybrid.satstar_subtract_stpsf_applies``); False
+    wherever ``_satstar_psf_split`` is, and for a filter not in
+    ``SATSTAR_EPSF_CORE_SUBTRACT_STPSF_FILTERS``."""
+    if not _satstar_psf_split(filename, environ=environ):
+        return False
+    header = fits.getheader(filename, 0)
+    return satstar_subtract_stpsf_applies(filtername_from_header(header),
+                                          header['DETECTOR'], environ=environ)
 
 
 @satstar_optin_scoped
@@ -2138,6 +2170,11 @@ def load_or_make_satstar_catalog(filename, path_prefix, use_merged_psf_for_merge
     # stay valid.  Read from the frame header only when a core directory is
     # set.
     psf_signature = _satstar_psf_signature(filename)
+    # The split fit (#1479) changes the positions and keeps the core's sha.
+    psf_split = _satstar_psf_split(filename)
+    # Subtracting the STPSF model keeps both; it changes the model image, the
+    # residual image and, through them, the frame's later satstar fits.
+    psf_substpsf = _satstar_subtract_stpsf(filename)
 
     def _cache_ok(tbl):
         # The PSF check comes first: the legacy ``recovery_signature is None``
@@ -2145,7 +2182,9 @@ def load_or_make_satstar_catalog(filename, path_prefix, use_merged_psf_for_merge
         # a different PSF.  A consumer of the products (``adopt_existing``)
         # takes them with the PSF they were fitted with.
         if (not adopt_existing
-                and str(tbl.meta.get('EPSFSHA', '')) != psf_signature):
+                and (str(tbl.meta.get('EPSFSHA', '')) != psf_signature
+                     or bool(tbl.meta.get('SATECSPL', False)) != psf_split
+                     or bool(tbl.meta.get('SATECSUB', False)) != psf_substpsf)):
             return False
         # A cached satstar catalog is valid only if it was built with the SAME
         # saturated-core recovery config as this run.  --satstar-*-recover change
@@ -2167,7 +2206,10 @@ def load_or_make_satstar_catalog(filename, path_prefix, use_merged_psf_for_merge
                 f"{recovery_signature!r} or fit switches "
                 f"{str(tbl.meta.get('SATFITSW', ''))!r} != "
                 f"{fit_switch_signature!r} or PSF core "
-                f"{str(tbl.meta.get('EPSFSHA', ''))!r} != {psf_signature!r}")
+                f"{str(tbl.meta.get('EPSFSHA', ''))!r} != {psf_signature!r} "
+                f"or split fit {bool(tbl.meta.get('SATECSPL', False))} != {psf_split} "
+                f"or STPSF subtraction {bool(tbl.meta.get('SATECSUB', False))} != "
+                f"{psf_substpsf}")
 
     def _on_current_frame(tbl, cache_name):
         """Re-project a cache HIT onto the frame's current GWCS.
@@ -2181,11 +2223,18 @@ def load_or_make_satstar_catalog(filename, path_prefix, use_merged_psf_for_merge
         before #949 is also brought to the detector-frame column vintage
         here (idempotent; a current catalog passes through)."""
         cached_psf = str(tbl.meta.get('EPSFSHA', ''))
-        if adopt_existing and cached_psf != psf_signature:
+        cached_split = bool(tbl.meta.get('SATECSPL', False))
+        cached_substpsf = bool(tbl.meta.get('SATECSUB', False))
+        if adopt_existing and (cached_psf != psf_signature
+                               or cached_split != psf_split
+                               or cached_substpsf != psf_substpsf):
             print(f"Adopting satstar catalog {os.path.basename(cache_name)} as "
-                  f"fitted (PSF core {cached_psf[:12]!r}; this run's core "
-                  f"{psf_signature[:12]!r}): its model is the one the phase "
-                  f"that wrote it subtracted", flush=True)
+                  f"fitted (PSF core {cached_psf[:12]!r}, split fit "
+                  f"{cached_split}; this run's core {psf_signature[:12]!r}, "
+                  f"this run splits: {psf_split}; subtracted the STPSF model: "
+                  f"{cached_substpsf}, this run would: {psf_substpsf}): its "
+                  f"model is the one the phase that wrote it subtracted",
+                  flush=True)
         tbl = finalize_satstar_columns(tbl)
         tbl, shift = refresh_satstar_skycoords(tbl, frame_path=filename,
                                                catalog_path=cache_name)
@@ -2491,7 +2540,10 @@ def save_photutils_results(result, ww, filename,
                      # correction refuses it on this stamp
                      ('ROLLCORR', 'ROLLCORR'), ('ROLLMODE', 'ROLLMODE'),
                      ('ROLLARC', 'ROLLARC'), ('ROLLPVRA', 'ROLLPVRA'),
-                     ('ROLLPVDE', 'ROLLPVDE')):
+                     ('ROLLPVDE', 'ROLLPVDE'),
+                     # static detector->v2v3 affine (detector_affine_correction):
+                     # which frames of a 10678 F480M catalog carry it
+                     ('DAFFCORR', 'DAFFCORR'), ('DAFFANC', 'DAFFANC')):
         for _ext in (0, 1):
             if _hk in im1[_ext].header:
                 result.meta[_mk] = im1[_ext].header[_hk]
@@ -5204,6 +5256,20 @@ def main(smoothing_scales={'f182m': 0.25, 'f187n':0.25, 'f212n':0.55,
     parser.add_option("--manual-seed-round-loose-prom-min", dest="manual_seed_round_loose_prom_min",
                     type='float', default=MANUAL_DEFAULTS['manual_seed_round_loose_prom_min'],
                     help="Prominence floor of the loose-roundness i2d seeds (default 5).")
+    parser.add_option("--manual-seed-min-sep-fwhm", dest="manual_seed_min_sep_fwhm",
+                    type='float', default=MANUAL_DEFAULTS['manual_seed_min_sep_fwhm'],
+                    help="DAOStarFinder min_separation of the i2d residual seed detection, "
+                         "in units of the filter FWHM.  A peak within this radius of a "
+                         "brighter pixel of the convolved image is not reported.  "
+                         "Default 2.5 (the photutils >= 3.0 default, set explicitly); "
+                         "0 = the kernel footprint only (the photutils < 3 behaviour); "
+                         "< 0 = the installed photutils' default.")
+    parser.add_option("--manual-resid-min-sep-fwhm", dest="manual_resid_min_sep_fwhm",
+                    type='float', default=MANUAL_DEFAULTS['manual_resid_min_sep_fwhm'],
+                    help="DAOStarFinder min_separation (FWHM units) of the per-frame "
+                         "detection in the residual passes m2..m7 (m1, on the raw frame, "
+                         "keeps the photutils default).  Default 2.5, as for the seed; "
+                         "< 0 = the installed photutils' default.")
     parser.add_option("--manual-seed-sharp-lo", dest="manual_seed_sharp_lo",
                     type='float', default=MANUAL_DEFAULTS['manual_seed_sharp_lo'],
                     help="DAOStarFinder sharpness lower bound for the residual seed "

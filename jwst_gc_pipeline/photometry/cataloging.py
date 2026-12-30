@@ -79,6 +79,7 @@ from jwst_gc_pipeline.photometry.psf_fitting import (
 # module at load time is fine: it does NOT import this module at top level
 # (only lazily in its dispatch branch), so there is no import cycle.
 from jwst_gc_pipeline.frame_wcs import frame_wcs
+from jwst_gc_pipeline.inode_safety import copy_to_new_inode, open_fits_update
 from jwst_gc_pipeline.reduction import miri_saturation_dq
 from jwst_gc_pipeline.photometry import crowdsource_catalogs_long as _L
 from jwst_gc_pipeline.photometry.crowdsource_catalogs_long import (
@@ -2292,7 +2293,7 @@ def _subset_seed_to_frame(seed_table, ww, data_shape, fwhm_pix,
 def _daofind_emission_floor(detection_image, noise_map, mask, fwhm_pix, *,
                             roundlo, roundhi, sharplo, sharphi,
                             noise_floor_box=0, noise_floor_k=5.0,
-                            threshold_scale=1.0, label=''):
+                            threshold_scale=1.0, min_separation=None, label=''):
     """daofind with either the global-min-noise threshold (default) or a
     spatially-varying EMISSION-NOISE-FLOOR S/N threshold.
 
@@ -2314,7 +2315,11 @@ def _daofind_emission_floor(detection_image, noise_map, mask, fwhm_pix, *,
     would also drop faint stars on dark sky.  Positions are detected on the S/N
     image; ``peak`` is then re-sampled from the REAL detection image so the
     downstream local-S/N annotation / struct prune use real-image values.
+
+    ``min_separation`` (pixels) goes to DAOStarFinder; ``None`` keeps the
+    photutils default (2.5 FWHM since photutils 3.0, 0 before).
     """
+    _ms = {} if min_separation is None else {'min_separation': float(min_separation)}
     finite = np.isfinite(noise_map) & (noise_map > 0)
     if not np.any(finite):
         raise ValueError(f"[{label}] local noise map has no positive finite values")
@@ -2322,7 +2327,7 @@ def _daofind_emission_floor(detection_image, noise_map, mask, fwhm_pix, *,
     if not (noise_floor_box and noise_floor_box > 0):
         det = DAOStarFinder(threshold=gmin * float(threshold_scale), fwhm=fwhm_pix,
                             roundlo=roundlo, roundhi=roundhi,
-                            sharplo=sharplo, sharphi=sharphi)(
+                            sharplo=sharplo, sharphi=sharphi, **_ms)(
                                 detection_image, mask=mask)
         return det if det is not None else Table()
     # Emission-noise floor = a smooth local median of the noise map.  A full-res
@@ -2345,7 +2350,7 @@ def _daofind_emission_floor(detection_image, noise_map, mask, fwhm_pix, *,
     sn = np.where(mask, 0.0, detection_image) / np.where(floor > 0, floor, np.inf)
     det = DAOStarFinder(threshold=float(noise_floor_k) * float(threshold_scale),
                         fwhm=fwhm_pix, roundlo=roundlo, roundhi=roundhi,
-                        sharplo=sharplo, sharphi=sharphi)(sn, mask=mask)
+                        sharplo=sharplo, sharphi=sharphi, **_ms)(sn, mask=mask)
     if det is None:
         return Table()
     # re-sample 'peak' from the REAL image so downstream S/N / prominence are
@@ -2357,6 +2362,14 @@ def _daofind_emission_floor(detection_image, noise_map, mask, fwhm_pix, *,
     print(f"[{label}] emission-floor detect (box={noise_floor_box}, k={noise_floor_k:g}): "
           f"{len(det)} detections", flush=True)
     return det
+
+
+def _daofind_min_separation(min_sep_fwhm, fwhm_pix):
+    """DAOStarFinder ``min_separation`` in pixels for a separation given in
+    FWHM; ``None`` (the photutils default) when ``min_sep_fwhm`` is None or < 0."""
+    if min_sep_fwhm is None or float(min_sep_fwhm) < 0:
+        return None
+    return float(min_sep_fwhm) * float(fwhm_pix)
 
 
 def _seed_bool_column(table, name):
@@ -2491,7 +2504,7 @@ def _build_manual_seed(*, detection_image, nan_replaced_data, mask, ww, fwhm_pix
                        dedup_min_sep_pix=None, label='', apply_snr_filter=True,
                        struct_x=0.0, struct_y=0.0, coarse_bg_box=0,
                        noise_floor_box=0, noise_floor_k=5.0, threshold_scale=1.0,
-                       xepoch_catalog=None):
+                       xepoch_catalog=None, min_sep_fwhm=None):
     """Build ``seeded_init_params`` for one manual pass.
 
     daofind(detection_image) [local-noise-map threshold] -> local-S/N filter ->
@@ -2554,7 +2567,8 @@ def _build_manual_seed(*, detection_image, nan_replaced_data, mask, ww, fwhm_pix
         detection_image, noise_map, mask, fwhm_pix,
         roundlo=roundlo, roundhi=roundhi, sharplo=sharplo, sharphi=sharphi,
         noise_floor_box=noise_floor_box, noise_floor_k=noise_floor_k,
-        threshold_scale=threshold_scale, label=label)
+        threshold_scale=threshold_scale,
+        min_separation=_daofind_min_separation(min_sep_fwhm, fwhm_pix), label=label)
     if apply_snr_filter:
         detections, snr_stats = annotate_and_filter_by_local_snr(
             detections, noise_map, snr_threshold=local_snr_threshold)
@@ -4138,7 +4152,7 @@ def _stamp_bg_frame_suffix(bg_path, each_suffix):
     divides the raw daofind ``peak`` by a high-pass noise map) passed 96-99%
     of the detections.
     """
-    with fits.open(bg_path, mode='update') as h:
+    with open_fits_update(bg_path) as h:
         hdu = h['SCI'] if 'SCI' in [x.name for x in h] else h[0]
         hdu.header[BG_FRAME_SUFFIX_KEY] = (
             str(each_suffix), 'per-exposure crf suffix the bg was built from')
@@ -5429,6 +5443,8 @@ def do_photometry_step_manual(options, filtername, module, detector, field, base
     # lowers the threshold to detect fainter local maxima; m1 (raw data) stays at
     # 1.0 to avoid flooding the first pass with noise.  Default 1.0 = no-op.
     detect_scale = float(mopt(options, 'manual_detect_threshold_scale'))
+    # daofind peak separation (FWHM) of the residual passes (default 2.5); < 0 = photutils default
+    resid_min_sep_fwhm = float(mopt(options, 'manual_resid_min_sep_fwhm'))
     # per-frame residual-pass (m2..m6) daofind shape cuts.  Companions sitting on a
     # brighter neighbour's PSF wing are intrinsically LESS round, so the historical
     # tight roundness (+-0.3) rejected real blended stars.  DEFAULT loosened to
@@ -5642,7 +5658,7 @@ def do_photometry_step_manual(options, filtername, module, detector, field, base
             label='m2', struct_x=struct_x, struct_y=struct_y,
             coarse_bg_box=coarse_bg_box,
             noise_floor_box=_nfloor_box, noise_floor_k=_nfloor_k,
-            threshold_scale=detect_scale)
+            threshold_scale=detect_scale, min_sep_fwhm=resid_min_sep_fwhm)
         res2, modsky2, _ = _pass(seed2, 'm2',
                                  _nprom_m2 if _is_ext_nircam else None)
         _save_manual_pass(ctx=ctx, result=res2, modsky=modsky2, options=options,
@@ -5676,7 +5692,8 @@ def do_photometry_step_manual(options, filtername, module, detector, field, base
             label=manual_phase, struct_x=struct_x, struct_y=struct_y,
             coarse_bg_box=coarse_bg_box,
             noise_floor_box=_nfloor_box, noise_floor_k=_nfloor_k,
-            threshold_scale=detect_scale, xepoch_catalog=xepoch)
+            threshold_scale=detect_scale, xepoch_catalog=xepoch,
+            min_sep_fwhm=resid_min_sep_fwhm)
 
     seed = _seed_from(ctx.nan_replaced_data, ctx.nan_replaced_data)
     _presub = _bright_presub_peak_noise()
@@ -7186,7 +7203,7 @@ def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, 
                               coarse_bg_box=0, seed_struct_protect_snr=8.0,
                               noise_floor_box=0, noise_floor_k=5.0,
                               round_loose_max=0.0, round_loose_prom_min=5.0,
-                              label=''):
+                              min_sep_fwhm=None, label=''):
     """daofind on the merged i2d co-add, unioned with the previous vetted merged
     catalog, written as a seed catalog (``skycoord`` + ``flux``) for the next
     per-frame PSF-photometry round (the plan's iter3 seed = daofind(i2d) +
@@ -7292,7 +7309,8 @@ def _build_i2d_augmented_seed(detection_i2d_path, prev_vetted_path, filtername, 
         roundlo=-float(round_loose_max) if _loose else roundlo,
         roundhi=float(round_loose_max) if _loose else roundhi,
         sharplo=sharplo, sharphi=sharphi,
-        noise_floor_box=noise_floor_box, noise_floor_k=noise_floor_k, label=label)
+        noise_floor_box=noise_floor_box, noise_floor_k=noise_floor_k,
+        min_separation=_daofind_min_separation(min_sep_fwhm, fwhm_pix), label=label)
     if _loose and len(det):
         # the detections outside the tight bound must rise above local structure
         _rc = [c for c in ('roundness1', 'roundness2') if c in det.colnames]
@@ -8867,7 +8885,6 @@ def _maybe_dedup_m8(m8_path, options, label='m8'):
             # an additive per-field copy so neither is lost. Primary output name is unchanged
             # (readers unaffected); a combined all-band table is built by combine_brick_allband.py.
             # Only brick collides (other targets have unique target dirs), so guard on it.
-            import shutil
             _tgt = str(getattr(options, 'target', '') or '')
             _fld = str(getattr(options, 'field', '') or '')
             # Since #772 the primary name ALREADY carries the token, so copying
@@ -8879,7 +8896,8 @@ def _maybe_dedup_m8(m8_path, options, label='m8'):
                         continue
                     _scoped = _src.replace('.fits', f'_o{_fld}.fits')
                     if _scoped != _src:
-                        shutil.copy(_src, _scoped)
+                        # new inode: a re-run must not rewrite a linked copy (#1399)
+                        copy_to_new_inode(_src, _scoped)
                 print(f"manual [{label}]: proposal-scoped copies -> *_o{_fld}.fits (anti-clobber)", flush=True)
             _stage = _flag_stage
         return out
@@ -11014,11 +11032,11 @@ def _stamp_wcs_source(path):
     FAIL-SOFT, like the sidecar stamping above: provenance never breaks
     cataloging.
     """
-    from astropy.io import fits as _fits
-
     from jwst_gc_pipeline.frame_wcs import wcs_provenance_cards
     try:
-        with _fits.open(path, mode='update') as _h:
+        # A catalog may be hard-linked into a release (#1399): never edit its
+        # inode in place.
+        with open_fits_update(path) as _h:
             for _k, _v, _c in wcs_provenance_cards():
                 _h[0].header[_k] = (_v, _c)
     except (OSError, KeyError, IndexError, ValueError):
@@ -12195,6 +12213,7 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
                             roundlo=-_sround, roundhi=_sround,
                             round_loose_max=_sround_loose,
                             round_loose_prom_min=float(mopt(opts_phase, 'manual_seed_round_loose_prom_min')),
+                            min_sep_fwhm=float(mopt(opts_phase, 'manual_seed_min_sep_fwhm')),
                             sharplo=float(mopt(opts_phase, 'manual_seed_sharp_lo')),
                             sharphi=float(mopt(opts_phase, 'manual_seed_sharp_hi')),
                             bg_subtract_path=bg_sub,

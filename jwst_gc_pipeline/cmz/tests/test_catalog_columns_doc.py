@@ -79,12 +79,122 @@ def test_forced_nbrsub_and_error_scale_columns_are_described(mw):
         assert name in text
 
 
+def test_satnbr_columns_are_described(mw):
+    # written by the joint builder on m8_dedup builds
+    # (treasury_joint_catalog.forced_satnbr_columns); not in RELEASED_COLUMNS
+    # because no released catalog carries them yet.  Pre-existing gap, found
+    # during #1502.  The names come from the code, and the radius and search
+    # limit in the text must match its constants.
+    import astropy.units as u
+    from astropy.coordinates import SkyCoord
+    from astropy.table import Table
+
+    from jwst_gc_pipeline.cmz import treasury_joint_catalog as tjc
+
+    full = Table()
+    full['skycoord_ref'] = SkyCoord([266.4, 266.4001] * u.deg,
+                                    [-28.9, -28.9] * u.deg)
+    full['forced_filled_f480m'] = [True, False]
+    full['is_saturated_f480m'] = [False, True]
+    full['replaced_saturated_f480m'] = [False, False]
+    names = sorted(c.replace('_f480m', '_{filter}')
+                   for c in tjc.forced_satnbr_columns(full, ['f480m']))
+    assert names == ['forced_satnbr_{filter}', 'satnbr_sep_{filter}']
+    text = mw.CATALOG_COLUMNS_SRC.read_text()
+    flat = ' '.join(text.split())
+    for name in names:
+        assert f'\n  {name}\n' in text
+    assert f'less than {tjc.SATNBR_RADIUS_ARCSEC:g}"' in flat
+    assert f'no such source lies within {tjc.SATNBR_MAX_SEP_ARCSEC:g}"' in flat
+    assert 'per-tile m8 tables do not carry satnbr' in flat
+    assert 'CMZSATNR' in text
+
+
 def test_cmd_default_columns_are_described(mw):
     # written on m7, m8 and m8_dedup tables (#1283); the per-tile release
     # tables and the joint catalogue built from m8_dedup carry them
     text = mw.CATALOG_COLUMNS_SRC.read_text()
     for name in ('oksep_pass', 'cmd_default', 'CMDDEF'):
         assert name in text
+
+
+def test_halo_ring_column_is_described(mw):
+    # written by the joint builder (treasury_joint_catalog.halo_ring_columns);
+    # not in RELEASED_COLUMNS because no released catalog carries it yet
+    text = mw.CATALOG_COLUMNS_SRC.read_text()
+    assert 'halo_ring_{filter}' in text
+    assert 'per-tile m8 tables do not carry halo_ring' in ' '.join(text.split())
+
+
+def test_halo_ring_fwhm_table_note_matches_the_code(mw, monkeypatch):
+    # catalog_columns.txt and the deployment checklist say the flag's FWHM
+    # table comes from the production field tree whatever --input-dir is, and
+    # that the command line cannot change it (pr-reviewer's note on #1502).
+    import inspect
+
+    from jwst_gc_pipeline.cmz import treasury_joint_catalog as tjc
+    from jwst_gc_pipeline.reduction import fwhm
+
+    base = tjc.TREASURY_BASEPATH
+    sig = inspect.signature(tjc.build_joint_catalog).parameters
+    assert sig['fwhm_basepath'].default == base
+    assert inspect.signature(tjc.halo_ring_fwhm).parameters['basepath'].default == base
+    assert base != tjc.DEFAULT_INPUT_DIR
+    options = {s for a in tjc.build_parser()._actions for s in a.option_strings}
+    assert '--input-dir' in options
+    assert '--fwhm-basepath' not in options
+    # the file the lookup reads under that basepath when it exists
+    local = os.path.join(base, 'reduction', 'fwhm_table.ecsv')
+    monkeypatch.setattr(fwhm.os.path, 'exists', lambda p: p == local)
+    assert fwhm.fwhm_table_path(base) == local
+    monkeypatch.undo()
+    columns = ' '.join(mw.CATALOG_COLUMNS_SRC.read_text().split())
+    checklist = ' '.join(
+        open(os.path.join(_REL, 'RELEASE_DEPLOYMENT_CHECKLIST.md')).read()
+        .replace('`', '').split())
+    for flat in (columns, checklist):
+        assert local in flat
+        assert 'no --fwhm-basepath' in flat
+        assert 'fwhm_basepath' in flat.replace('--fwhm-basepath', '')
+    assert f'TREASURY_BASEPATH is the production field tree {base}, not the tree of --input-dir' in checklist
+    assert 'halo_ring.fwhm_table' in columns and 'halo_ring.fwhm_table.path' in checklist
+
+
+def test_one_frame_ghost_columns_are_described(mw):
+    # written by the joint builder with --one-frame-ghosts
+    # (treasury_joint_catalog.one_frame_ghost_columns)
+    from jwst_gc_pipeline.cmz import one_frame_ghosts as ofg
+    from jwst_gc_pipeline.cmz import treasury_joint_catalog as tjc
+    text = mw.CATALOG_COLUMNS_SRC.read_text()
+    flat = ' '.join(text.split())
+    for prefix in ('one_frame_ghost', *tjc.ONE_FRAME_GHOST_NUMBERS):
+        assert f' {prefix}_{{filter}}' in text
+    assert (f'moved more than {ofg.DRIFT_MIN_PX:g} px from its start position while '
+            f'at least {ofg.DRIFT_MIN_COVER} exposures cover') in flat
+    assert (f'less than {ofg.EDGE_MAX_PX:g} px from the detector edge while at '
+            f'least {ofg.EDGE_MIN_COVER} exposure covers') in flat
+    assert f'within {ofg.MATCH_ARCSEC:g}" and {ofg.MATCH_DMAG:g} mag' in flat
+    assert f'at least {ofg.COVER_MARGIN_PIX:g} px from the edge' in flat
+    assert 'CMZOFGDR' in text and 'CMZOFGED' in text
+    options = {s for a in tjc.build_parser()._actions for s in a.option_strings}
+    checklist = open(os.path.join(_REL, 'RELEASE_DEPLOYMENT_CHECKLIST.md')).read()
+    assert '--one-frame-ghosts' in options and '`--one-frame-ghosts`' in checklist
+    assert '`joint_catalog.one_frame_ghost`' in checklist
+    # what a reader would otherwise take from the numbers
+    assert 'can be 1 where nmatch_{filter} is 2 or more' in flat
+    assert ('found in exactly two exposures, the two fits are usually equally far '
+            'from the averaged position, and which exposure supplies these two '
+            'numbers is arbitrary') in flat
+    assert 'Many such rows are not stars' not in flat
+    # the shares in the README are of named tables; the checklist says how to
+    # measure them again
+    from jwst_gc_pipeline.cmz import one_frame_ghost_shares as ogs
+    assert '`ONE_FRAME_GHOST_VALIDATION`' in checklist
+    assert f'python -m {ogs.__name__} ' in checklist
+    command = checklist.split(f'python -m {ogs.__name__} ')[1].split('```')[0]
+    given = {w for w in command.split() if w.startswith('--')}
+    known = {s for a in ogs.build_parser()._actions for s in a.option_strings}
+    assert {'--obsids', '--peppar', '--crowdphot', '--jwst1pass'} == given <= known
 
 
 def test_file_is_plain_ascii(mw):

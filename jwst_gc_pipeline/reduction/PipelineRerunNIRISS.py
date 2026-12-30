@@ -62,6 +62,7 @@ import datetime
 # selection further down replaces it once the target is known.
 from jwst_gc_pipeline.config import apply_crds_environment
 from jwst_gc_pipeline.mast_names import jw_prefix, proposal_id_from_datamodel
+from jwst_gc_pipeline.inode_safety import copy_to_new_inode
 from jwst_gc_pipeline.reduction.crds_cache import open_crds_reference
 # Printed because the cache decides which reference files -- and so which
 # distortion and filter-offset solutions -- this run uses.
@@ -461,7 +462,9 @@ def main(filtername, Observations=None, regionname='sgrc',
         align_name = cal_name.replace("_cal.fits", "_align.fits")
         member['expname'] = align_name
         # copyfile (data only), NOT copy (avoid EPERM from copymode on foreign-owned cal).
-        shutil.copyfile(cal_name, align_name)
+        # Into a NEW inode, not a truncation of the existing _align.fits that a
+        # released frame may be hard-linked to (#1399).
+        copy_to_new_inode(cal_name, align_name, metadata=False)
 
         fix_alignment(member['expname'], proposal_id=proposal_id,
                       field=field, basepath=basepath,
@@ -555,7 +558,7 @@ def main(filtername, Observations=None, regionname='sgrc',
                 print(f"  WARNING: product crf {os.path.basename(pc)} EXPSTART={es} "
                       f"has no per-exposure cal match; per-exposure crf NOT written")
                 continue
-            shutil.copy(pc, target)
+            copy_to_new_inode(pc, target)
             print(f"  crf rename: {os.path.basename(pc)} -> {os.path.basename(target)}")
     else:
         print(f"  (no product-named crf {prod_name}_*_o{field}_crf.fits found; "

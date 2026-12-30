@@ -36,9 +36,10 @@ import zlib
 
 import numpy as np
 from astropy.coordinates import SkyCoord
-from astropy.io import fits
 from astropy.table import Table
 from astropy import units as u
+
+from jwst_gc_pipeline.inode_safety import open_fits_update
 
 #: Half-size of the injected PSF stamp (detector pixels).  The fitting grids
 #: are fovp101: 101 detector pixels across (202 grid pixels at oversampling 2),
@@ -88,7 +89,7 @@ def inject_table_into_frame(filename, table, grid, filtername, rng,
         raise ValueError(f"injection table has no {col} column "
                          f"(has {[c for c in table.colnames if c.startswith('flux_jy_')]})")
     ww = frame_wcs(filename)
-    with fits.open(filename, mode='update') as hdul:
+    with open_fits_update(filename) as hdul:
         sci = np.asarray(hdul['SCI'].data, dtype=float)
         err = np.asarray(hdul['ERR'].data, dtype=float)
         has_vp = 'VAR_POISSON' in hdul

@@ -119,6 +119,7 @@ import astropy.units as u
 from astropy.io import fits
 from astropy.table import Table
 
+from jwst_gc_pipeline.inode_safety import open_fits_update
 from jwst_gc_pipeline.reduction.fits_wcs_sync import sync_header_to_gwcs
 
 MARKER = 'FFRAMCOR'
@@ -503,7 +504,7 @@ def apply_filter_frame_correction(fn, offsets_mas, frame='instrument',
     dra_mas = dra * 3.6e6 * max(np.cos(np.radians(float(hdr['CRVAL2']))), 1e-6)
     ddec_mas = ddec * 3.6e6
 
-    with fits.open(fn, mode='update') as hdul:
+    with open_fits_update(fn) as hdul:
         hdul['SCI'].header[PENDING] = (True, 'filter-frame apply in progress')
 
     from jwst.datamodels import ImageModel

@@ -49,9 +49,11 @@ def env_from_header(header):
 
 def _mirror_keys(fits_path, stage, facets):
     """Write GCSTAGE/GCDATAH/GCWCSH/GCMETAH into the primary header, best-effort."""
-    from astropy.io import fits
+    from jwst_gc_pipeline.inode_safety import open_fits_update
     try:
-        with fits.open(fits_path, mode='update') as hdul:
+        # Not fits.open(mode='update'): the product may be hard-linked into a
+        # release, and an in-place edit would rewrite the released bytes (#1399).
+        with open_fits_update(fits_path) as hdul:
             h = hdul[0].header
             h[GCSTAGE_KEY] = (stage, 'gc-pipeline stage')
             if facets.get('data'):

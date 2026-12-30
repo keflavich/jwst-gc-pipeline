@@ -13,6 +13,9 @@ and stages them into
         images/<FILT>/   science i2d + residual/model i2d (highest iteration)
         catalogs/        field-wide merged catalog (full + quality-cut) + seed
                          + per-filter vetted catalogs
+        catalogs/<product>/  an external-tool catalog product, staged from a
+                         release candidate by --external-catalog (see
+                         external_catalog.py)
         README.md
         ASTROMETRY.md    per-release astrometric stability statement
         MANIFEST.json    machine-readable list of every staged file w/ provenance
@@ -54,6 +57,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_freshness            # noqa: E402  (needs the path above)
 import exposure_bundle              # noqa: E402  (same reason)
 import astrometry_provenance        # noqa: E402  (same reason)
+import external_catalog             # noqa: E402  (same reason)
 
 # --- Globus collection constants ---------------------------------------------
 GLOBUS_COLLECTION_ID = "d9873d5e-0fbd-4980-aedf-4ca56f65a045"
@@ -2393,7 +2397,7 @@ def print_manifest(items):
     if exposures:
         summary = exposure_bundle.summarize(exposures)
         exp_total = sum(it["size_bytes"] or 0 for it in exposures)
-        print(f"\nDETECTOR-FRAME EXPOSURES (linked, not frozen): "
+        print(f"\nDETECTOR-FRAME EXPOSURES: "
               f"{len(exposures)} frames, total {human_size(exp_total)}")
         for (obs, filt) in sorted(summary):
             count, size = summary[(obs, filt)]
@@ -2405,47 +2409,102 @@ def print_manifest(items):
     print()
 
 
+def _is_frozen_copy_of(dest, src_stat):
+    """``True`` when ``dest`` is a real file (not a link of any kind to the
+    source) whose size and mtime match the source -- i.e. a copy made from
+    this exact source state, which a re-stage can keep.
+
+    Size alone is NOT a content proxy on this archive: a re-drizzle of the
+    same field/filter writes the same-shaped mosaic, so the byte count is
+    unchanged while the pixels are not (sgrc F182M and wd1 F150W are exactly
+    that between v1.0 and v1.1 -- identical size, different content).  Taking
+    size as "unchanged" keeps the OLD bytes and republishes the OLD sha256
+    under a fresh build timestamp.  `copy2` preserves mtime, so requiring the
+    mtime to match too is what makes the skip mean "this is that file".  And a
+    HARDLINK to the source matches on both trivially -- it is the same inode --
+    so converting a linked release to copies would otherwise keep every link.
+    """
+    if not dest.is_file() or dest.is_symlink():
+        return False
+    dest_stat = dest.stat()
+    return ((dest_stat.st_dev, dest_stat.st_ino)
+            != (src_stat.st_dev, src_stat.st_ino)
+            and dest_stat.st_size == src_stat.st_size
+            and abs(dest_stat.st_mtime - src_stat.st_mtime) < 1e-3)
+
+
 def stage(items, field, version, release_root, mode, do_checksum,
-          continuity_gate=None, allow_older=False, withheld_instruments=None):
+          continuity_gate=None, allow_older=False, withheld_instruments=None,
+          copy_exposures=False):
+    """Stage ``items`` into the release tree.
+
+    ``mode`` (``"copy"``/``"symlink"``) places the mosaics and catalogs.
+    Detector-frame exposures are FROZEN COPIES under ``copy_exposures``
+    (``--copy-exposures``, implied by ``--copy``): copied, verified against
+    their source's sha256 as they are copied, and listed in
+    ``CHECKSUMS.sha256``.  Otherwise they are hardlinked (symlinked across
+    filesystems), which is NOT frozen -- the pipeline rewrites some frames in
+    place (issue #1399) -- and are left out of ``CHECKSUMS.sha256``.
+
+    Free space is checked for everything that will be copied BEFORE anything
+    is written (``exposure_bundle.check_copy_space``).
+    """
     assert_writable(version, release_root, allow_older, field)
     field_dir = field_release_dir(field, version, release_root)
-    field_dir.mkdir(parents=True, exist_ok=True)
 
     # reuse checksums from a prior manifest for files that are unchanged, so
     # re-staging (e.g. to add one MIRI mosaic) doesn't re-hash tens of GB.
     prior = {}  # dest -> (size, sha256)
+    prior_copies = set()   # exposure dests a prior staging placed as copies
     manifest_path = field_dir / "MANIFEST.json"
     if manifest_path.is_file():
         for f in json.loads(manifest_path.read_text()).get("files", []):
             if "sha256" in f and f.get("size_bytes") is not None:
                 prior[f["dest"]] = (f["size_bytes"], f["sha256"])
+            if (f.get("category") == exposure_bundle.EXPOSURE_CATEGORY
+                    and f.get("link_mode") == "copy"):
+                prior_copies.add(f["dest"])
 
-    checksum_lines = []
+    # Plan first, so the space check covers every byte about to be copied
+    # and runs before the first one is.
+    plan = []
     for it in items:
-        # Detector-frame exposures are ALWAYS symlinked and never checksummed,
-        # even under --copy.  A field-filter is ~20 GB of frames against ~500 MB
-        # of mosaics, so copying them would grow the frozen tree ~40x for data
-        # that a re-reduction only re-headers; and a sha256 over a symlink whose
-        # target is expected to change is not the frozen-copy integrity claim
-        # that CHECKSUMS.sha256 makes.  See exposure_bundle's module docstring.
         is_exposure = it.get("category") == exposure_bundle.EXPOSURE_CATEGORY
-        item_mode = "hardlink" if is_exposure else mode
+        if is_exposure:
+            item_mode = "copy" if copy_exposures else "hardlink"
+        else:
+            item_mode = mode
         src = Path(it["src"]).resolve()
         dest = field_dir / it["dest"]
-        dest.parent.mkdir(parents=True, exist_ok=True)
         src_stat = src.stat()
+        unchanged = item_mode == "copy" and _is_frozen_copy_of(dest, src_stat)
+        plan.append((it, is_exposure, item_mode, src, dest, src_stat, unchanged))
+    to_copy = sum(src_stat.st_size for _, _, item_mode, _, _, src_stat, unchanged
+                  in plan if item_mode == "copy" and not unchanged)
+    if to_copy:
+        exposure_bundle.check_copy_space(field_dir, to_copy)
+    field_dir.mkdir(parents=True, exist_ok=True)
+
+    checksum_lines = []
+    for it, is_exposure, item_mode, src, dest, src_stat, unchanged in plan:
+        dest.parent.mkdir(parents=True, exist_ok=True)
         src_size = src_stat.st_size
-        # Size alone is NOT a content proxy on this archive: a re-drizzle of the
-        # same field/filter writes the same-shaped mosaic, so the byte count is
-        # unchanged while the pixels are not (sgrc F182M and wd1 F150W are exactly
-        # that between v1.0 and v1.1 -- identical size, different content). Taking
-        # size as "unchanged" keeps the OLD bytes and republishes the OLD sha256
-        # under a fresh build timestamp. `copy2` preserves mtime, so requiring the
-        # mtime to match too is what makes the skip mean "this is that file".
-        dest_stat = dest.stat() if (dest.is_file() and not dest.is_symlink()) else None
-        unchanged = (item_mode == "copy" and dest_stat is not None
-                     and dest_stat.st_size == src_size
-                     and abs(dest_stat.st_mtime - src_stat.st_mtime) < 1e-3)
+        cached = prior.get(it["dest"])
+        if is_exposure and item_mode == "copy":
+            # A frozen copy is hashed while it is made, so its sha256 is
+            # recorded even under --no-checksum (which exists to skip
+            # re-reading files, not to drop a digest already in hand).
+            if unchanged and cached and cached[0] == src_size:
+                digest = cached[1]
+            elif unchanged:
+                digest = sha256sum(dest)
+            else:
+                digest = exposure_bundle.copy_frame(src, dest)
+            it["link_mode"] = "copy"
+            it["source_identity"] = exposure_bundle.source_identity(src)
+            it["sha256"] = digest
+            checksum_lines.append(f"{digest}  {it['dest']}")
+            continue
         if not unchanged:
             if item_mode == "copy":
                 if dest.exists() or dest.is_symlink():
@@ -2455,8 +2514,10 @@ def stage(items, field, version, release_root, mode, do_checksum,
                 it["link_mode"] = exposure_bundle.link_frame(src, dest)
                 it["source_identity"] = exposure_bundle.source_identity(src)
 
+        # A LINKED exposure is never checksummed: a sha256 of bytes the
+        # pipeline may rewrite in place is not the frozen-copy integrity claim
+        # CHECKSUMS.sha256 makes (issue #1399).
         if do_checksum and not is_exposure:
-            cached = prior.get(it["dest"])
             if unchanged and cached and cached[0] == src_size:
                 digest = cached[1]  # reuse; content unchanged
             else:
@@ -2486,8 +2547,9 @@ def stage(items, field, version, release_root, mode, do_checksum,
         "built": datetime.datetime.now().astimezone().isoformat(),
         "mode": mode,
         # `mode` describes the deliverables. Detector-frame exposures are
-        # always links and always unchecksummed, so state that separately
-        # rather than let "mode": "copy" imply a frozen copy of every entry.
+        # placed separately (frozen copies under --copy-exposures, links
+        # otherwise), so state that separately rather than let "mode": "copy"
+        # imply anything about them.
         # DERIVED from the entries, never asserted: see link_mode_summary.
         "exposure_mode": exposure_bundle.link_mode_summary(
             [it for it in items
@@ -2521,7 +2583,8 @@ def stage(items, field, version, release_root, mode, do_checksum,
     exposure_dests = [it["dest"] for it in items
                       if it["category"] == exposure_bundle.EXPOSURE_CATEGORY]
     if exposure_dests:
-        orphans, unexpected = prune_exposure_orphans(field_dir, exposure_dests)
+        orphans, unexpected = prune_exposure_orphans(field_dir, exposure_dests,
+                                                     staged_copies=prior_copies)
         if orphans:
             print(f"  removed {orphans} stale exposure link(s) this release no "
                   f"longer claims")
@@ -2628,8 +2691,22 @@ def _exposures_from_disk(field, version, field_dir):
     return items
 
 
-def prune_exposure_orphans(field_dir, keep_dests):
-    """Remove staged exposure links this release no longer claims.
+def stage_or_refuse(items, field, *args, **kwargs):
+    """`stage()` as ``main`` runs it: ``(field_dir, 0)``, or ``(None, 2)``
+    with the reason on stderr when a frozen copy is refused (not enough
+    space, a copy that does not verify, a source rewritten mid-copy).  Exit
+    code 2 is every other staging refusal's, so a wrapper script does not
+    read a refused copy as a staged release."""
+    try:
+        return stage(items, field, *args, **kwargs), 0
+    except exposure_bundle.ExposureCopyError as err:
+        print(f"\nREFUSING TO STAGE '{field}': {err}", file=sys.stderr)
+        return None, 2
+
+
+def prune_exposure_orphans(field_dir, keep_dests, staged_copies=()):
+    """Remove staged exposure links (and staged copies) this release no longer
+    claims.
 
     Re-staging with a CHANGED frame list -- which is exactly what correcting the
     input-list rule does -- leaves the previous links in place, so the directory
@@ -2644,11 +2721,17 @@ def prune_exposure_orphans(field_dir, keep_dests):
     destroy data rather than unpublish it, and nothing in this design writes
     one.  (Before hardlinks this checked ``is_symlink()``, which after the
     switch would have matched nothing and silently pruned no orphan at all.)
+
+    The exception is ``staged_copies``: dests the PREVIOUS manifest records as
+    frozen copies this stager made (``link_mode == "copy"``).  Those are the
+    release's own copies of pipeline frames, not its only record of the data,
+    and an orphaned one is a file the folder transfer still hands out.
     """
     exposures_dir = Path(field_dir) / "exposures"
     if not exposures_dir.is_dir():
         return 0, []
     keep = {str(d) for d in keep_dests}
+    staged_copies = {str(d) for d in staged_copies}
     removed, unexpected = 0, []
     for path in sorted(exposures_dir.rglob("*")):
         if path.is_dir():
@@ -2656,7 +2739,7 @@ def prune_exposure_orphans(field_dir, keep_dests):
         rel = path.relative_to(field_dir).as_posix()
         if rel in keep:
             continue
-        if path.is_symlink() or path.stat().st_nlink > 1:
+        if path.is_symlink() or path.stat().st_nlink > 1 or rel in staged_copies:
             path.unlink()
             removed += 1
         else:
@@ -2671,6 +2754,21 @@ class FrozenReleaseError(RuntimeError):
     """Writing into a release directory that already exists, without saying so."""
 
 
+def release_version_key(name):
+    """Sort key for a release directory name such as ``v1.10-2026.12``.
+
+    Orders by the numeric version parts, then by the full name, so ``v1.10``
+    sorts above ``v1.9``.  A plain string sort inverts at the first two-digit
+    minor.  Non-numeric parts count as 0, so a malformed name sorts below the
+    real releases instead of blocking them.  ``isdecimal`` rather than
+    ``isdigit``: the latter accepts characters such as '²' that ``int``
+    rejects.
+    """
+    version = name.split("-", 1)[0].lstrip("v")
+    parts = tuple(int(p) if p.isdecimal() else 0 for p in version.split("."))
+    return (parts, name)
+
+
 def refuse_older_version(version, release_root, allow_older, field=None):
     """``(refuse, why)`` for writing into ``version``.
 
@@ -2681,9 +2779,11 @@ def refuse_older_version(version, release_root, allow_older, field=None):
       with no flag.  Of the four field directories written on 2026-08-17 it
       would have stopped three; ``v1.3-2026.08/arches`` was already
       ``max(existing)`` and stayed open, and still is.
-    * the comparison is lexicographic, so it inverts at the first two-digit
-      minor: with ``v1.9`` and ``v1.10`` on disk, ``v1.9`` (frozen) is writable
-      and ``v1.10`` (newest) is refused.
+    * the comparison was lexicographic, so it inverted at the first two-digit
+      minor: with ``v1.9`` and ``v1.10`` on disk, ``v1.9`` (frozen) was writable
+      and ``v1.10`` (newest) was refused -- as was a NEW ``v1.10`` with only
+      ``v1.9`` on disk.  The ordering fallback below now uses
+      ``release_version_key``.
 
     A directory holding a ``MANIFEST.json`` has been staged before, whatever its
     version string sorts as, so re-cutting it is the deliberate act the flag is
@@ -2703,11 +2803,13 @@ def refuse_older_version(version, release_root, allow_older, field=None):
                           f"({manifest}); re-cutting it rewrites a MANIFEST, "
                           f"README and CHECKSUMS whose checksums are cited")
     root = Path(release_root)
-    existing = sorted(p.name for p in root.iterdir()
-                      if p.is_dir() and p.name.startswith("v")) if root.is_dir() else []
-    if existing and version < max(existing):
-        return True, (f"'{version}', which is older than the newest release on "
-                      f"disk ('{max(existing)}')")
+    existing = [p.name for p in root.iterdir()
+                if p.is_dir() and p.name.startswith("v")] if root.is_dir() else []
+    if existing:
+        newest = max(existing, key=release_version_key)
+        if release_version_key(version) < release_version_key(newest):
+            return True, (f"'{version}', which is older than the newest release "
+                          f"on disk ('{newest}')")
     return False, ""
 
 
@@ -2728,14 +2830,20 @@ def assert_writable(version, release_root, allow_older, field=None):
 
 
 def stage_exposures_only(field, version, release_root, from_disk=False,
-                         allow_older=False):
+                         allow_older=False, copy=False):
     """Add the detector-frame exposures to an ALREADY-STAGED release.
 
-    Stages nothing but symlinks, and rewrites ``MANIFEST.json`` and ``README.md``
-    around them.  ``images/``, ``catalogs/`` and ``CHECKSUMS.sha256`` are not
-    touched, and the mosaic gates are deliberately not re-run -- see
+    Stages nothing but the frames, and rewrites ``MANIFEST.json`` and
+    ``README.md`` around them.  ``images/`` and ``catalogs/`` are not touched,
+    nor are the ``CHECKSUMS.sha256`` lines of anything but exposures and the
+    offsets table, and the mosaic gates are deliberately not re-run -- see
     ``exposure_bundle.add_to_release`` for why that is sound and for the
     ``built`` trap it avoids.
+
+    ``copy`` (``--copy-exposures``) places FROZEN COPIES, verified against
+    their source and listed in ``CHECKSUMS.sha256``, after checking the space
+    they need; otherwise hardlinks, which the pipeline can rewrite in place
+    (issue #1399).
 
     ``from_disk`` enumerates the frames from the pipeline directories instead of
     from the staged mosaics, which is what lets a field release them BEFORE it
@@ -2805,24 +2913,64 @@ def stage_exposures_only(field, version, release_root, from_disk=False,
         check_frames_roll_corrected(field, [it["src"] for it in exposures],
                                    current_rows)
 
+    prior_frames = {f["dest"]: f for f in manifest.get("files", [])
+                    if f.get("category") == exposure_bundle.EXPOSURE_CATEGORY}
+    plan = []
+    for it in exposures:
+        src = Path(it["src"]).resolve()
+        dest = field_dir / it["dest"]
+        src_stat = src.stat()
+        plan.append((it, src, dest, src_stat,
+                     copy and _is_frozen_copy_of(dest, src_stat)))
+    if copy:
+        # Before anything is pruned or copied: running out part-way would
+        # leave a release with some frames frozen and some missing.
+        exposure_bundle.check_copy_space(
+            field_dir, sum(st.st_size for _, _, _, st, kept in plan if not kept))
+
     print_manifest(exposures)
     orphans, unexpected = prune_exposure_orphans(
-        field_dir, [it["dest"] for it in exposures])
+        field_dir, [it["dest"] for it in exposures],
+        staged_copies=[d for d, f in prior_frames.items()
+                       if f.get("link_mode") == "copy"])
     if orphans:
-        print(f"  removed {orphans} stale exposure link(s) this release no "
+        print(f"  removed {orphans} stale exposure file(s) this release no "
               f"longer claims")
     for rel in unexpected:
         print(f"  WARNING: {rel} under exposures/ is a real file, not a link -- "
               f"left in place")
-    for it in exposures:
-        dest = field_dir / it["dest"]
+    for it, src, dest, src_stat, kept in plan:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        it["link_mode"] = exposure_bundle.link_frame(Path(it["src"]).resolve(), dest)
+        if copy:
+            # A kept copy reuses the digest the previous staging recorded
+            # only when that entry also records this size, as `stage()` does.
+            prior_entry = prior_frames.get(it["dest"]) or {}
+            prior_sha = (prior_entry.get("sha256")
+                         if prior_entry.get("size_bytes") == src_stat.st_size
+                         else None)
+            it["sha256"] = (prior_sha or sha256sum(dest)) if kept \
+                else exposure_bundle.copy_frame(src, dest)
+            it["link_mode"] = "copy"
+        else:
+            it["link_mode"] = exposure_bundle.link_frame(src, dest)
         it["source_identity"] = exposure_bundle.source_identity(it["src"])
     exposure_bundle.report_symlink_fallbacks(exposures)
 
+    # Frozen copies are frozen deliverables, so they go into CHECKSUMS.sha256
+    # -- replacing any lines an earlier staging wrote for exposures, and
+    # leaving every other line exactly as it was.
+    checksums = field_dir / "CHECKSUMS.sha256"
+    old_lines = [ln for ln in (checksums.read_text().splitlines()
+                               if checksums.is_file() else []) if ln.strip()]
+    stale = set(prior_frames) | {it["dest"] for it in exposures}
+    new_lines = ([ln for ln in old_lines if ln.split("  ", 1)[-1] not in stale]
+                 + [f"{it['sha256']}  {it['dest']}" for it in exposures
+                    if it.get("link_mode") == "copy"])
+    if new_lines != old_lines:
+        checksums.write_text("\n".join(new_lines) + "\n")
+
     # A frames-only release must still carry the table those frames are on --
-    # that is the whole point of preserving it, and the frames are the products
+    # that is the whole point of preserving it, and linked frames are products
     # whose own bytes are not frozen.
     table = astrometry_provenance.stage_item(field, FIELDS[field],
                                              manifest.get("version", version))
@@ -3440,6 +3588,12 @@ def check_joint_catalog(build_dir):
         # dedup that produced this table.
         "dedup_radius_arcsec": prov.get("dedup_radius_arcsec"),
         "tile_kind": prov.get("tile_kind"),
+        # the joint catalog's halo_ring_<band> flag: rule, FWHM, counts and
+        # validation numbers, for the README (None for a build without it)
+        "halo_ring": prov.get("halo_ring"),
+        # likewise the one_frame_ghost_<band> flag (None when the build was made
+        # without --one-frame-ghosts)
+        "one_frame_ghost": prov.get("one_frame_ghost"),
         "roll_tables": roll_tables,
         "roll_sources": roll_sources,
         "roll_value_check": "per-observation values match current table",
@@ -3566,6 +3720,83 @@ def discover_tile_catalogs(build_dir):
     return found
 
 
+#: Merge stages whose products the joint-catalog path ships: the joint build
+#: reads each tile's m7 cross-band merge (or the m8 de-duplicated table built
+#: from it) and the per-tile m8 tables ship beside it.  Passed to the
+#: checkpoint gate as `--shipped-stages`, so a FAILED record at an earlier
+#: stage that a later shipped stage measured as passing does not refuse.
+JOINT_CATALOG_SHIPPED_STAGES = ("m7", "m8")
+
+
+def checkpoint_gate_command(field, observations=None, shipped_stages=None):
+    """argv for ``check_astrometry_checkpoints.py --field F --scan ...``."""
+    ckpt_gate = Path(__file__).with_name("check_astrometry_checkpoints.py")
+    cmd = [sys.executable, str(ckpt_gate), "--field", field, "--scan"]
+    if observations:
+        cmd += ["--observations", ",".join(sorted(observations))]
+    if shipped_stages:
+        cmd += ["--shipped-stages", ",".join(shipped_stages)]
+    return cmd
+
+
+def run_checkpoint_gate(cmd):
+    """Run the checkpoint gate and return its exit code (0 pass, 1 FAILED,
+    2 unreadable record, 3 no current verdict).  Its report goes to the
+    terminal, as on the full staging path."""
+    return subprocess.run(cmd).returncode
+
+
+def joint_catalog_checkpoint_gate(field, override=False):
+    """The frozen-stage astrometry checkpoint gate, for the joint catalog.
+
+    The full staging path has run ``check_astrometry_checkpoints.py`` since
+    the frozen stages stopped raising inside the chain
+    (``ASTROM_CHECKPOINT_ENFORCE=release``); ``--joint-catalog`` returned
+    before reaching it, so a joint catalog could ship over tiles whose m7/m8
+    checkpoint records say FAILED (issue #1236).  This runs the same gate,
+    scoped to the field's release observations and the stages this path
+    ships, and refuses on the same exit codes.
+
+    ``override`` is the same two-factor override as the full path
+    (``--allow-registration-fail`` AND ``ALLOW_REGISTRATION_FAIL=1``), checked
+    by ``main``.  Returns the record that goes into the manifest's
+    ``joint_catalog.checkpoint_gate``; raises ``JointCatalogGateError`` on a
+    refusal, before anything is written.
+    """
+    observations = sorted(_release_observations(FIELDS.get(field) or {}))
+    cmd = checkpoint_gate_command(field, observations,
+                                  JOINT_CATALOG_SHIPPED_STAGES)
+    rc = run_checkpoint_gate(cmd)
+    record = {
+        "gate": "check_astrometry_checkpoints.py",
+        "rc": rc,
+        "shipped_stages": list(JOINT_CATALOG_SHIPPED_STAGES),
+        "observations": observations,
+        "result": "passed" if rc == 0 else None,
+    }
+    if rc == 0:
+        return record
+    why = {
+        1: "a frozen-stage astrometry checkpoint FAILED (see the report above)",
+        2: "a checkpoint record could not be read",
+        3: "no current astrometry checkpoint verdict for this field/observation "
+           "set -- a field that never ran the checkpoint is unverified, not "
+           "verified",
+    }.get(rc, f"the astrometry checkpoint gate could not run (rc={rc})")
+    if override:
+        record["result"] = "overridden"
+        print(f"\nWARNING: staging the joint catalog for '{field}' although "
+              f"{why}: overridden with --allow-registration-fail AND "
+              f"ALLOW_REGISTRATION_FAIL=1.  Recorded in MANIFEST.json "
+              f"(joint_catalog.checkpoint_gate).", file=sys.stderr)
+        return record
+    raise JointCatalogGateError(
+        f"{why}.  Stages checked: {','.join(JOINT_CATALOG_SHIPPED_STAGES)}; "
+        f"{len(observations)} observation(s).  Fix the astrometry and re-run "
+        f"the affected stages, or override with --allow-registration-fail AND "
+        f"ALLOW_REGISTRATION_FAIL=1 (dangerous).")
+
+
 def _place_frozen_copy(src, dest):
     """Hardlink ``src`` to ``dest`` (same filesystem), else copy it.
 
@@ -3583,7 +3814,7 @@ def _place_frozen_copy(src, dest):
 
 
 def stage_joint_catalog(field, version, release_root, build_dir=None,
-                        allow_older=False):
+                        allow_older=False, allow_checkpoint_fail=False):
     """Stage the gc-treasury JOINT NIRCam catalog into an existing (or new)
     release.
 
@@ -3594,6 +3825,11 @@ def stage_joint_catalog(field, version, release_root, build_dir=None,
     ``stage_exposures_only``: ``built`` is never touched -- a separate
     ``joint_catalog_added`` timestamp records when this ran -- and every other
     manifest file and ``CHECKSUMS.sha256`` line is left alone.
+
+    Runs the frozen-stage astrometry checkpoint gate
+    (``joint_catalog_checkpoint_gate``, issue #1236) after the build's own
+    gates; ``allow_checkpoint_fail`` is the two-factor override ``main``
+    resolves from ``--allow-registration-fail`` + ``ALLOW_REGISTRATION_FAIL=1``.
 
     Raises ``JointCatalogGateError`` or ``FrozenReleaseError`` BEFORE writing
     anything on a gate failure.  Returns ``(field_dir, n_files)``.
@@ -3608,6 +3844,8 @@ def stage_joint_catalog(field, version, release_root, build_dir=None,
     chosen = discover_joint_catalog(field, build_dir=build_dir)
     summary = check_joint_catalog(chosen)   # raises before anything is written
     tile_catalogs = discover_tile_catalogs(chosen)   # likewise
+    summary["checkpoint_gate"] = joint_catalog_checkpoint_gate(   # likewise
+        field, override=allow_checkpoint_fail)
 
     field_dir = field_release_dir(field, version, release_root)
     manifest_path = field_dir / "MANIFEST.json"
@@ -3721,6 +3959,239 @@ def stage_joint_catalog(field, version, release_root, build_dir=None,
     return field_dir, len(new_items)
 
 
+
+# ---- EXTERNAL-TOOL CATALOG PRODUCTS (--external-catalog PRODUCT=DIR) ----------
+#
+# Catalogs built by another tool on this program's data (peppar, jwst1pass,
+# CrowdPhot, ...) ship as their own versioned products beside the pipeline's
+# catalogs.  The candidate directory and every refusal are defined in
+# `external_catalog`; this is the writer.  Same add-only shape as
+# `stage_joint_catalog`: `built` is never touched, other files and CHECKSUMS
+# lines are left alone, and nothing is written before every gate has passed.
+
+ExternalCatalogGateError = external_catalog.ExternalCatalogGateError
+EXTERNAL_CATALOG_KINDS = external_catalog.EXTERNAL_CATALOG_KINDS
+
+
+def external_product_dir(field, version, release_root, product):
+    """``<field release>/catalogs/<product>`` -- where a product is staged."""
+    return field_release_dir(field, version, release_root) / "catalogs" / product
+
+
+def _refuse_external_overwrite(field_dir, manifest, product):
+    """Raise if ``product`` is already staged in this release in any form."""
+    product_dir = field_dir / "catalogs" / product
+    claimed = [f["dest"] for f in (manifest or {}).get("files", [])
+               if f.get("product") == product
+               or str(f.get("dest", "")).startswith(f"catalogs/{product}/")]
+    recorded = product in ((manifest or {}).get("external_catalogs") or {})
+    on_disk = product_dir.exists() or product_dir.is_symlink()
+    if on_disk and not claimed and not recorded:
+        # `stage_external_catalog` rolls back a failed manifest / checksum /
+        # README write, so this is a run killed between the rename and those
+        # writes.  Say so: "already staged" would point at the wrong cause.
+        raise ExternalCatalogGateError(
+            f"{product_dir} exists but {field_dir / 'MANIFEST.json'} does not "
+            f"record '{product}' -- an earlier staging of it was interrupted "
+            f"after the copy and before the manifest was written.  It is not "
+            f"a staged product.  Check nothing else is staging this release, "
+            f"remove that directory, and re-run.")
+    if on_disk or claimed or recorded:
+        raise ExternalCatalogGateError(
+            f"'{product}' is already staged in {field_dir} "
+            f"({product_dir if product_dir.exists() else 'MANIFEST.json'}) -- "
+            f"REFUSING to overwrite a staged product.  A new build of it is a "
+            f"new release version, not a rewrite of this one.")
+
+
+def _write_bytes_atomic(path, data):
+    """Write ``data`` to ``path`` through a temporary sibling and a rename, so
+    a failed write leaves the previous file whole rather than truncated."""
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+def _write_text_atomic(path, text):
+    _write_bytes_atomic(path, text.encode())
+
+
+def _copy_verified(src_dir, dest_dir, files, sums_sha256):
+    """Copy ``files`` (``external_catalog`` summary entries) and the
+    candidate's ``SHA256SUMS`` from ``src_dir`` into ``dest_dir``, and re-hash
+    every copy against the digest the candidate gate took (``sums_sha256`` for
+    ``SHA256SUMS`` itself).  A source rewritten between the gate and the copy
+    is caught here, not shipped."""
+    for entry in files:
+        src = src_dir / entry["name"]
+        dest = dest_dir / entry["name"]
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dest)
+        digest = sha256sum(dest)
+        if digest != entry["sha256"]:
+            raise ExternalCatalogGateError(
+                f"{src} changed while it was being staged: the copy hashes "
+                f"{digest}, the candidate gate verified {entry['sha256']}")
+    sums_copy = dest_dir / external_catalog.CANDIDATE_SUMS
+    shutil.copy2(src_dir / external_catalog.CANDIDATE_SUMS, sums_copy)
+    digest = sha256sum(sums_copy)
+    if digest != sums_sha256:
+        raise ExternalCatalogGateError(
+            f"{src_dir / external_catalog.CANDIDATE_SUMS} changed while it was "
+            f"being staged: the copy hashes {digest}, the candidate gate read "
+            f"{sums_sha256}")
+
+
+def stage_external_catalog(field, version, release_root, product, candidate_dir,
+                           allow_older=False, dry_run=False):
+    """Stage an external-tool catalog CANDIDATE as ``catalogs/<product>/``.
+
+    Gates, in order, all BEFORE anything is written:
+
+    1. ``external_catalog.check_candidate`` -- layout, SHA256SUMS, per-catalog
+       ``.prov.json`` with tool + runner tag and sha, no ``-dirty``, frame and
+       epoch declared;
+    2. the product is not already staged in this release (no overwrite: not of
+       the directory, not of a manifest row, not of a recorded summary);
+    3. ``assert_writable`` -- the same frozen-version guard every writer runs.
+
+    Then copies every candidate file (frozen copies, never links) into a
+    hidden sibling directory, re-hashes each copy, and renames it into place,
+    so an interrupted or failed copy never leaves a half-staged product that
+    the overwrite refusal would then block.  ``MANIFEST.json`` gains one row
+    per file (``product`` set; ``kind`` from ``EXTERNAL_CATALOG_KINDS``) and an
+    ``external_catalogs[product]`` summary; ``CHECKSUMS.sha256`` gains one line
+    per file; ``README.md`` is regenerated.  Those three are written through
+    temporary files and renames, and if any step after the product directory
+    is renamed into place fails, all three are restored to what they held
+    before and the product directory is removed, so a retry starts clean.
+    (A run KILLED in that window leaves the directory without a manifest row;
+    ``_refuse_external_overwrite`` names that case rather than calling it
+    staged.)
+
+    ``dry_run=True`` runs every gate and returns without writing.
+    Returns ``(field_dir, summary)``.
+    """
+    summary = external_catalog.check_candidate(candidate_dir, product,
+                                               field=field)
+    field_dir = field_release_dir(field, version, release_root)
+    manifest_path = field_dir / "MANIFEST.json"
+    manifest = (json.loads(manifest_path.read_text())
+                if manifest_path.is_file() else None)
+    _refuse_external_overwrite(field_dir, manifest, product)
+    assert_writable(version, release_root, allow_older, field)
+    if dry_run:
+        return field_dir, summary
+
+    if manifest is None:
+        cfg = FIELDS.get(field) or {}
+        manifest = {
+            "field": field, "version": version,
+            "group": cfg.get("group"),
+            "release_path": "/" + str(field_dir.relative_to(GLOBUS_COLLECTION_ROOT)),
+            "built": datetime.datetime.now().astimezone().isoformat(),
+            "mode": "copy",
+            "continuity_gate": "not_applicable(external-catalog)",
+            "globus_collection_id": GLOBUS_COLLECTION_ID,
+            "globus_https_base": GLOBUS_HTTPS_BASE, "files": [],
+        }
+
+    product_rel = Path("catalogs") / product
+    product_dir = field_dir / product_rel
+    product_dir.parent.mkdir(parents=True, exist_ok=True)
+    staging = product_dir.parent / f".{product}.staging-{os.getpid()}"
+    src_dir = Path(summary["candidate_dir"])
+    try:
+        _copy_verified(src_dir, staging, summary["files"],
+                       summary["sums_sha256"])
+        os.rename(staging, product_dir)
+    except (ExternalCatalogGateError, OSError):
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+    # From here on the product directory is in place but nothing records it.
+    # Snapshot what the writes below replace, and put it all back -- and take
+    # the directory away -- unless every write completes.
+    rollback = {name: ((field_dir / name).read_bytes()
+                       if (field_dir / name).is_file() else None)
+                for name in ("MANIFEST.json", "CHECKSUMS.sha256", "README.md")}
+    completed = False
+    try:
+        _record_external_catalog(field, version, field_dir, manifest, product,
+                                 summary, product_rel, src_dir)
+        completed = True
+    finally:
+        if not completed:
+            # The directory first: on a full disk that frees the space the
+            # restores below may need.  A file the failed run never replaced
+            # is left alone rather than rewritten with the same bytes.
+            shutil.rmtree(product_dir, ignore_errors=True)
+            for name, before in rollback.items():
+                path = field_dir / name
+                if before is None:
+                    path.unlink(missing_ok=True)
+                elif not path.is_file() or path.read_bytes() != before:
+                    _write_bytes_atomic(path, before)
+    subprocess.run(["chmod", "-R", "a+rX", str(field_dir)], check=True)
+    return field_dir, summary
+
+
+def _record_external_catalog(field, version, field_dir, manifest, product,
+                             summary, product_rel, src_dir):
+    """The MANIFEST.json / CHECKSUMS.sha256 / README.md writes of
+    `stage_external_catalog`, run once the product directory is in place
+    (which rolls them back if this raises)."""
+    product_dir = field_dir / product_rel
+    manifest_path = field_dir / "MANIFEST.json"
+    new_items = []
+    sums_entry = {"name": external_catalog.CANDIDATE_SUMS,
+                  "role": external_catalog.EXTERNAL_SUPPORT_KIND,
+                  "sha256": sha256sum(product_dir / external_catalog.CANDIDATE_SUMS),
+                  "size_bytes": (product_dir / external_catalog.CANDIDATE_SUMS).stat().st_size}
+    for entry in summary["files"] + [sums_entry]:
+        dest_rel = product_rel / entry["name"]
+        rel = (field_dir / dest_rel).relative_to(GLOBUS_COLLECTION_ROOT)
+        item = {
+            "category": "catalog", "kind": entry["role"], "filter": None,
+            "iteration": None, "observation": None, "product": product,
+            "candidate": summary["candidate"],
+            "src": str(src_dir / entry["name"]), "dest": dest_rel.as_posix(),
+            "size_bytes": entry["size_bytes"], "sha256": entry["sha256"],
+            "version": version,
+            "globus_path": "/" + str(rel),
+            "url": GLOBUS_HTTPS_BASE + "/" + str(rel),
+        }
+        if entry["name"] in summary["catalogs"]:
+            item["external_catalog"] = summary["catalogs"][entry["name"]]
+        if entry["name"] == summary["release_note"]:
+            item["release_note"] = True
+        new_items.append(item)
+
+    manifest["files"] = manifest.get("files", []) + new_items
+    record = {k: summary[k] for k in ("candidate", "candidate_dir", "date",
+                                      "tag", "kind", "description",
+                                      "release_note", "code")}
+    record["catalogs"] = summary["catalogs"]
+    record["staged_at"] = datetime.datetime.now().astimezone().isoformat()
+    manifest.setdefault("external_catalogs", {})[product] = record
+    # `built` is NOT touched -- see `stage_joint_catalog`.
+    _write_text_atomic(manifest_path, json.dumps(manifest, indent=2))
+
+    checksums = field_dir / "CHECKSUMS.sha256"
+    existing = [ln for ln in (checksums.read_text().splitlines()
+                              if checksums.is_file() else []) if ln.strip()]
+    _write_text_atomic(checksums, "\n".join(
+        existing + [f"{it['sha256']}  {it['dest']}" for it in new_items]) + "\n")
+
+    write_readme(field_dir, field, manifest.get("version", version),
+                 manifest["files"], manifest.get("mode", "copy"),
+                 built_at=manifest.get("built"))
+
+
 def latest_staged_version(field, release_root):
     """Newest version directory that actually holds a staged `field`, or ``None``.
 
@@ -3739,13 +4210,7 @@ def latest_staged_version(field, release_root):
                    / "MANIFEST.json").is_file()]
     if not staged:
         return None
-
-    def key(name):
-        version = name.split("-", 1)[0].lstrip("v")
-        parts = tuple(int(p) if p.isdigit() else 0
-                      for p in version.split("."))
-        return (parts, name)
-    return max(staged, key=key)
+    return max(staged, key=release_version_key)
 
 
 def check_exposures(field, version, release_root):
@@ -3753,10 +4218,15 @@ def check_exposures(field, version, release_root):
 
     ``diverged_frames`` existed with no caller outside the tests while the
     README told readers the release "reports any that have diverged" -- a claim
-    with nothing behind it.  This is what performs it.  Divergence is expected
-    over time and is not a staging failure: the release still serves real,
-    readable bytes, just an older generation than the pipeline now holds, which
-    is the property a symlink would have hidden by following along silently.
+    with nothing behind it.  This is what performs it.
+
+    For LINKED frames, divergence means the frame is no longer what was
+    staged: after a new-inode rewrite the release keeps an older generation,
+    and after an in-place rewrite (``shutil.copy`` onto the name,
+    ``fits.open(mode='update')``) a hardlinked frame serves the NEW bytes under
+    the old manifest entry (issue #1399).  For FROZEN COPIES the source no
+    longer matters; this checks each copy is present at its recorded size, and
+    ``sha256sum -c CHECKSUMS.sha256`` checks its bytes.
     """
     field_dir = field_release_dir(field, version, release_root)
     manifest_path = field_dir / "MANIFEST.json"
@@ -3775,6 +4245,21 @@ def check_exposures(field, version, release_root):
           f"link mode {derived}"
           + (f" (MANIFEST says {recorded!r})" if recorded != derived else ""))
     fallbacks = exposure_bundle.report_symlink_fallbacks(exposures)
+    damaged = []
+    for entry in exposures:
+        if entry.get("link_mode") != "copy":
+            continue
+        path = field_dir / entry["dest"]
+        if not path.is_file():
+            damaged.append((entry["dest"], "frozen copy is missing"))
+        elif path.stat().st_size != entry.get("size_bytes"):
+            damaged.append((entry["dest"],
+                            f"frozen copy is {path.stat().st_size} bytes, "
+                            f"MANIFEST says {entry.get('size_bytes')}"))
+    if damaged:
+        print(f"  {len(damaged)} frozen cop(ies) are missing or the wrong size:")
+        for dest, why in damaged[:20]:
+            print(f"    - {dest}: {why}")
     diverged = exposure_bundle.diverged_frames(manifest)
     if diverged:
         print(f"  {len(diverged)} frame(s) have diverged from their source:")
@@ -3782,16 +4267,224 @@ def check_exposures(field, version, release_root):
             print(f"    - {dest}: {why}")
         if len(diverged) > 20:
             print(f"    ... and {len(diverged) - 20} more")
-    else:
-        print("  no frame has diverged from its source")
-    return 1 if (diverged or recorded != derived) else 0
+    elif any(e.get("link_mode") != "copy" for e in exposures):
+        print("  no linked frame has diverged from its source")
+    return 1 if (diverged or damaged or recorded != derived) else 0
 
 
 def _link_mode_phrase(exposures):
-    """How the frames were placed, in README prose -- derived, never asserted."""
-    return {"hardlink": "HARDLINKS", "symlink": "SYMLINKS",
-            "mixed": "LINKS (some hard, some symbolic)"}.get(
-                exposure_bundle.link_mode_summary(exposures), "LINKS")
+    """How the LINKED frames were placed, in README prose -- derived from the
+    set of their `link_mode`s, never asserted.
+
+    Frozen copies are not links and are left out here: a release can hold
+    copies beside links (a re-stage under ``--copy-exposures`` that kept some
+    frames, or an ``--exposures-only`` pass over an older tree), and
+    `_exposure_placement_headline` states the copies separately.  Any mode
+    this does not recognise reads as plain "LINKS" rather than as a claim.
+    """
+    modes = {it.get("link_mode") for it in exposures
+             if it.get("link_mode") != "copy"}
+    if modes == {"hardlink"}:
+        return "HARDLINKS"
+    if modes == {"symlink"}:
+        return "SYMLINKS"
+    if modes == {"hardlink", "symlink"}:
+        return "LINKS (some hard, some symbolic)"
+    return "LINKS"
+
+
+def _exposure_placement_headline(exposures):
+    """The README's bold first line on how the frames were placed, for a
+    release that holds at least one linked (not copied) frame.  Counts come
+    from the entries' `link_mode`s, so a copy is never called a link nor a
+    link a copy (all-copy releases have their own paragraph in
+    `write_readme`)."""
+    n_copied = sum(1 for it in exposures if it.get("link_mode") == "copy")
+    phrase = _link_mode_phrase(exposures)
+    if not n_copied:
+        return (f"**These are {phrase} to the pipeline's own frames, "
+                f"not frozen copies.**")
+    return (f"**{n_copied} of these {len(exposures)} frames are FROZEN "
+            f"COPIES, covered by `CHECKSUMS.sha256`; the rest are {phrase} "
+            f"to the pipeline's own frames.**")
+
+
+def _code_phrase(entry):
+    """``name tag (sha)`` for one ``code.<role>`` provenance record."""
+    entry = entry or {}
+    name = entry.get("name") or entry.get("repo") or "?"
+    return f"{name} `{entry.get('tag', '?')}` (`{entry.get('sha', '?')}`)"
+
+
+def _fmt_frac(value):
+    return "n/a" if value is None else f"{value:.2f}"
+
+
+def halo_ring_readme_lines(halo):
+    """README lines for the joint catalog's ``halo_ring_<band>`` flag, from the
+    build provenance's ``halo_ring`` block (``treasury_joint_catalog``).  Empty
+    for a build that has no such block or flagged no band."""
+    halo = halo or {}
+    bands = list(halo.get("bands") or [])
+    if not bands:
+        return []
+    fwhm = halo.get("fwhm_arcsec") or {}
+    n_flagged = halo.get("n_flagged") or {}
+    widths = ", ".join(f"{b.upper()} {fwhm.get(b, '?')}\"" for b in bands)
+    counts = ", ".join(f"{b.upper()} {n_flagged.get(b, '?')}" for b in bands)
+    lines = [
+        f"- `halo_ring_<band>` ({', '.join(bands)}): True where this band's "
+        f"measurement lies {halo.get('r_lo_fwhm', '?')} to "
+        f"{halo.get('r_hi_fwhm', '?')} PSF FWHM ({widths}) from a saturated "
+        f"star whose photometry was replaced (`replaced_saturated_<band>`) in "
+        f"the same tile, and is at least {halo.get('dm_min', '?')} mag fainter "
+        f"than that star in the same band.  Such detections sit on the star's "
+        f"first diffraction ring, where some are residual light rather than "
+        f"stars.  It is a flag, not a cut: no row was removed.  Forced-"
+        f"photometry values are never flagged.  Rows flagged: {counts}.  The "
+        f"joint catalog carries the flag; the per-tile m8 tables do not carry "
+        f"halo_ring.",
+    ]
+    val = halo.get("validation") or {}
+    tiles = val.get("tiles") or {}
+    parts = []
+    for name, rec in tiles.items():
+        per_band = "; ".join(
+            f"{b.upper()} {rec[b].get('unmatched')} of {rec[b].get('flagged')} "
+            f"flagged unmatched (precision {_fmt_frac(rec[b].get('precision'))}, "
+            f"recall {_fmt_frac(rec[b].get('recall'))})"
+            for b in bands if b in rec)
+        parts.append(f"{name.split('_')[0]} against {rec.get('references', '?')}: "
+                     f"{per_band}")
+    if parts:
+        lines.append(
+            "  Validation on test tiles (measured at FWHM "
+            + ", ".join(f"{b.upper()} {(val.get('fwhm_arcsec') or {}).get(b, '?')}\""
+                        for b in bands)
+            + ") -- " + ". ".join(parts) + ".  "
+            + str(val.get("method", "")) + "  Most flagged rows have a "
+            "counterpart, so the flag marks rows to check rather than "
+            "identifying a row as spurious.")
+    return lines
+
+
+def one_frame_ghost_readme_lines(ghost):
+    """README lines for the joint catalog's ``one_frame_ghost_<band>`` flag,
+    from the build provenance's ``one_frame_ghost`` block
+    (``treasury_joint_catalog``).  Empty for a build without the flag."""
+    ghost = ghost or {}
+    bands = list(ghost.get("bands") or [])
+    if not bands:
+        return []
+    n_flagged = ghost.get("n_flagged") or {}
+    counts = ", ".join(f"{b.upper()} {n_flagged.get(b, '?')}" for b in bands)
+    lines = [
+        f"- `one_frame_ghost_<band>` ({', '.join(bands)}): True where at most "
+        f"{ghost.get('max_found', '?')} exposure has a fit matching this "
+        f"band's measurement (within {ghost.get('match_arcsec', '?')}\" and "
+        f"{ghost.get('match_dmag', '?')} mag), and either that fit moved more "
+        f"than {ghost.get('drift_min_px', '?')} px from its start position "
+        f"while at least {ghost.get('drift_min_cover', '?')} exposures cover "
+        f"the source, or it lies less than {ghost.get('edge_max_px', '?')} px "
+        f"from the detector edge while at least "
+        f"{ghost.get('edge_min_cover', '?')} exposure covers the source (an "
+        f"exposure covers a source that falls at least "
+        f"{ghost.get('cover_margin_px', '?')} px inside its detector).  It is "
+        f"a flag, not a cut: no row was removed.  Saturated stars and "
+        f"forced-photometry values are not tested.  Rows flagged: {counts}.  "
+        f"The numbers behind the flag are in `frame_drift_px_<band>`, "
+        f"`frame_edge_px_<band>`, `frame_nfound_<band>` and "
+        f"`frame_ncover_<band>`.  The joint catalog carries these columns; "
+        f"the per-tile m8 tables do not carry one_frame_ghost.",
+    ]
+    val = ghost.get("validation") or {}
+    parts = []
+    for b in bands:
+        by_mag = (val.get("by_mag") or {}).get(b) or {}
+        if not by_mag:
+            continue
+        n_all, n_listed = (sum(v[i] for v in by_mag.values()) for i in (0, 1))
+        shares = ", ".join(f"{100 * k / n:.0f}% at {m} mag"
+                           for m, (n, k) in by_mag.items())
+        parts.append(f"{b.upper()} {n_listed} of {n_all} ({shares})")
+    if parts:
+        lines.append(
+            f"  Flagged rows that other tools also list, measured on "
+            f"{len(val.get('tiles') or [])} tiles of {val.get('tables', '?')} "
+            f"(magnitudes: `mag_vega_<band>`): "
+            + "; ".join(parts) + ".  " + str(val.get("method", ""))
+            + "  The flag marks rows to check rather than identifying a row "
+            "as spurious.")
+    return lines
+
+
+def external_catalog_readme_lines(items):
+    """README section(s) for the external-tool products among ``items``.
+
+    Built from the manifest rows alone (each catalog row carries its own
+    ``external_catalog`` provenance), so every writer that regenerates the
+    README -- the joint-catalog and exposures-only paths included -- keeps
+    these sections without having to be told about them.
+    """
+    lines = []
+    for product in sorted({it.get("product") for it in items} - {None}):
+        rows = [it for it in items if it.get("product") == product]
+        cats = [it for it in rows
+                if it.get("kind") == external_catalog.EXTERNAL_CATALOG_KIND]
+        note = next((it for it in rows if it.get("release_note")), None)
+        candidate = next((it.get("candidate") for it in rows
+                          if it.get("candidate")), "?")
+        lines += [f"## External catalog: {product} (`catalogs/{product}/`)", "",
+                  f"Built outside this pipeline and staged as its own product "
+                  f"from the release candidate `{candidate}`.  The candidate's "
+                  f"own `MANIFEST.json` and `SHA256SUMS` are in the directory "
+                  f"(`cd catalogs/{product} && sha256sum -c SHA256SUMS`).", ""]
+        def in_product(it):
+            # the path inside `catalogs/<product>/`, subdirectories kept
+            prefix = f"catalogs/{product}/"
+            dest = str(it["dest"])
+            return dest[len(prefix):] if dest.startswith(prefix) \
+                else Path(dest).name
+
+        # An addendum is a further top-level ``RELEASE_NOTE*.md`` shipped
+        # beside the note the candidate MANIFEST names (its schema has room
+        # for one).  It carries what was measured after the note was written
+        # -- a frame offset, a recommended cut -- so a README that named only
+        # the note pointed readers past it.
+        addenda = sorted(
+            in_product(it) for it in rows
+            if it is not note and "/" not in in_product(it)
+            and in_product(it).startswith("RELEASE_NOTE")
+            and in_product(it).endswith(".md"))
+        if note is not None:
+            lines += [f"Release note: `{in_product(note)}`.", ""]
+        if addenda:
+            if note is not None:
+                label = ("Release note addendum" if len(addenda) == 1
+                         else "Release note addenda")
+                tail = " -- read with the release note."
+            else:
+                # no note declared: these ARE the notes, not additions to one
+                label = "Release note" if len(addenda) == 1 else "Release notes"
+                tail = "."
+            lines += [f"{label}: "
+                      + ", ".join(f"`{name}`" for name in addenda)
+                      + tail, ""]
+        for it in sorted(cats, key=lambda it: it["dest"]):
+            prov = it.get("external_catalog") or {}
+            code = prov.get("code") or {}
+            astro = prov.get("astrometry") or {}
+            lines += [
+                f"- `{in_product(it)}` (provenance: "
+                f"`{in_product(it)}.prov.json`)",
+                f"  - Tool: {_code_phrase(code.get('tool'))}; runner: "
+                f"{_code_phrase(code.get('runner'))}.",
+                f"  - Reference frame: {astro.get('reference_frame', '?')}; "
+                f"position epoch: {astro.get('epoch', '?')}; proper-motion "
+                f"propagated: {astro.get('pm_propagated', '?')}.",
+            ]
+        lines.append("")
+    return lines
 
 
 def write_readme(field_dir, field, version, items, mode, built_at=None,
@@ -3807,7 +4500,13 @@ def write_readme(field_dir, field, version, items, mode, built_at=None,
     # combined catalog" or an image-only release missing a merge.
     joint_catalog_items = [it for it in all_catalogs
                           if it.get("kind") in JOINT_CATALOG_KINDS]
-    catalogs = [it for it in all_catalogs if it not in joint_catalog_items]
+    # External-tool products (`stage_external_catalog`) likewise: each is its
+    # own product in its own `catalogs/<product>/` directory, described in its
+    # own section below.
+    external_items = [it for it in all_catalogs
+                      if it.get("kind") in EXTERNAL_CATALOG_KINDS]
+    catalogs = [it for it in all_catalogs
+                if it not in joint_catalog_items and it not in external_items]
     # describe the mosaics ACTUALLY staged: a module-split field (arches,
     # quintuplet, sickle) ships `-nrca_i2d`/`-nrcb_i2d`, not `-merged_i2d`, and
     # a README promising the latter sends users looking for a file that is not
@@ -3899,10 +4598,9 @@ def write_readme(field_dir, field, version, items, mode, built_at=None,
         ]
 
     # Detector-frame exposures.  Stated in the README as well as MANIFEST.json
-    # because the two things a downloader has to know about them -- that they
-    # are symlinks into the live pipeline tree, and that they are therefore not
-    # part of the frozen, checksummed release -- are the kind of thing that gets
-    # discovered from a broken link months later otherwise.
+    # because how they are placed -- frozen, checksummed copies, or links into
+    # the live pipeline tree that a re-reduction can rewrite -- is the kind of
+    # thing that gets discovered months later otherwise.
     exposures = [it for it in items
                  if it["category"] == exposure_bundle.EXPOSURE_CATEGORY]
     exposure_lines = []
@@ -3939,21 +4637,31 @@ def write_readme(field_dir, field, version, items, mode, built_at=None,
                 "the field notes for which corrections are outstanding.",
                 "",
             ]
-        exposure_lines += [
-            f"**These are {_link_mode_phrase(exposures)} to the pipeline's own "
-            f"frames, not frozen copies.**",
-            "They cost no additional storage and unlike",
-            "everything else in this release they are not checksummed and are not",
-            "covered by `CHECKSUMS.sha256`. A re-reduction writes a NEW file rather",
-            "than rewriting these bytes, so a frame here can become an older",
-            "generation than the pipeline currently holds; the release records each",
-            "source's identity, which",
-            "`stage_release.py --check-exposures --field <field>` compares against",
-            "the sources now to report the frames that have diverged. Cite the mosaics",
-            "and catalogs, which are frozen; the exposures are a working convenience",
-            "for re-drizzling and per-exposure work.",
-            "",
-        ]
+        n_copied = sum(1 for it in exposures if it.get("link_mode") == "copy")
+        if n_copied == len(exposures):
+            exposure_lines += [
+                "**These are FROZEN COPIES**, made when this release was staged",
+                "and verified against their source's SHA-256 as they were copied.",
+                "Like the mosaics and catalogs they are covered by",
+                "`CHECKSUMS.sha256`, and a later re-reduction does not change",
+                "them. `MANIFEST.json` records the source each was copied from.",
+                "",
+            ]
+        else:
+            exposure_lines += [
+                _exposure_placement_headline(exposures),
+                "A link costs no additional storage, and unlike everything else in",
+                "this release a linked frame is not checksummed and is not",
+                "covered by `CHECKSUMS.sha256`. A re-reduction can replace a frame (the",
+                "release then keeps an older generation) or REWRITE it in place,",
+                "which a hardlink shares, so the release then serves the newer",
+                "bytes. The release records each source's identity, which",
+                "`stage_release.py --check-exposures --field <field>` compares",
+                "against the sources now to report the frames that have diverged.",
+                "Cite the mosaics and catalogs, which are frozen; linked exposures",
+                "are a working convenience for re-drizzling and per-exposure work.",
+                "",
+            ]
         if exposure_bundle.symlink_fallbacks(exposures):
             n_sym = len(exposure_bundle.symlink_fallbacks(exposures))
             exposure_lines[-1:] = [
@@ -4101,6 +4809,16 @@ def write_readme(field_dir, field, version, items, mode, built_at=None,
             f"(every input tile)" + (f": {'; '.join(_how)}." if _how else "."))
         joint_catalog_lines.append(
             f"- Pipeline tag: `{_jsum.get('pipeline_tag', '?')}`.")
+        _ckpt = _jsum.get("checkpoint_gate") or {}
+        if _ckpt:
+            joint_catalog_lines.append(
+                "- Frozen-stage astrometry checkpoints "
+                f"({', '.join(_ckpt.get('shipped_stages') or [])}; "
+                f"{len(_ckpt.get('observations') or [])} observation(s)): "
+                + ("passed." if _ckpt.get("result") == "passed" else
+                   f"**{str(_ckpt.get('result')).upper()}** (gate exit code "
+                   f"{_ckpt.get('rc')}; see `MANIFEST.json`, "
+                   f"`joint_catalog.checkpoint_gate`)."))
         if _joint_prov is not None:
             joint_catalog_lines.append(
                 f"- `{Path(_joint_prov['dest']).name}` : the full build provenance "
@@ -4139,9 +4857,13 @@ def write_readme(field_dir, field, version, items, mode, built_at=None,
                 "cuts.  Tiles overlap, so a star near a tile edge can appear in "
                 "two per-tile tables; the joint catalog collapses those "
                 "duplicates.")
+        joint_catalog_lines.extend(halo_ring_readme_lines(_jsum.get("halo_ring")))
+        joint_catalog_lines.extend(
+            one_frame_ghost_readme_lines(_jsum.get("one_frame_ghost")))
         joint_catalog_lines.append(
             "- MIRI F770W is OUT OF SCOPE for this table (issue #956) -- NIRCam only.")
         joint_catalog_lines.append("")
+    external_lines = external_catalog_readme_lines(external_items)
     lines += ([
         "## Catalogs (`catalogs/`)",
         "",
@@ -4149,14 +4871,15 @@ def write_readme(field_dir, field, version, items, mode, built_at=None,
         "- `*_dao_basic_vetted.fits` : per-filter vetted catalogs.",
         "- `seed_union_iter3_*.fits` : seed source list.",
         "",
-    ] if catalogs else ([] if joint_catalog_items else [
+    ] if catalogs else ([] if (joint_catalog_items or external_items) else [
         "## Catalogs",
         "",
         "**This is an image-only release: no catalogs are shipped.** The mosaics",
         "are current, but the photometry catalogs for this field are not yet",
         "certified. They will follow in a later release.",
         "",
-    ])) + joint_catalog_lines + exposure_lines + provenance_lines + limitation_lines + [
+    ])) + joint_catalog_lines + external_lines + exposure_lines + provenance_lines \
+        + limitation_lines + [
         "## Astrometric frame and epoch (READ BEFORE TARGETING)",
         "",
         "- **Reference frame:** Gaia DR3 (via the Gaia+VIRAC2 per-field reference",
@@ -4168,11 +4891,15 @@ def write_readme(field_dir, field, version, items, mode, built_at=None,
         "- Any target list or MSA plan built from these catalogs MUST record this",
         "  frame + epoch. Lesson: NIRSpec 6927 plan v11 inherited a deprecated",
         "  ~90 mas-off frame because the source list did not state its frame.",
+        *(["- External-tool catalogs (`catalogs/<product>/`, above) state their",
+           "  OWN frame and epoch in their sections; those declarations, not the",
+           "  two lines above, apply to them."] if external_items else []),
         "",
         "## Integrity",
         "",
         "`CHECKSUMS.sha256` lists SHA-256 for every frozen deliverable"
-        + (" (not the symlinked `exposures/`, see above)." if exposures else ".")
+        + (" (not the linked `exposures/` frames, see above)."
+           if any(it.get("link_mode") != "copy" for it in exposures) else ".")
         + " `MANIFEST.json` records",
         "provenance (original pipeline path, merge iteration, size, checksum, URL).",
         "",
@@ -4300,7 +5027,18 @@ def main(argv=None):
     parser.add_argument("--stage", action="store_true",
                         help="build the release tree (default: dry-run manifest only)")
     parser.add_argument("--copy", action="store_true",
-                        help="copy files instead of symlinking (frozen release)")
+                        help="copy files instead of symlinking (frozen release); "
+                             "implies --copy-exposures")
+    parser.add_argument("--copy-exposures", action="store_true",
+                        help="place the detector-frame exposures as FROZEN COPIES "
+                             "(verified against the source's sha256 as they are "
+                             "copied, listed in CHECKSUMS.sha256) instead of "
+                             "hardlinks, which the pipeline can rewrite in place "
+                             "(issue #1399). Checks free space first and refuses "
+                             "(exit 2) if the copies would not fit with 2%% of the "
+                             "filesystem left free. gc-treasury's frame set is "
+                             "~470 GB. Implied by --copy; applies to the full "
+                             "staging path and to --exposures-only.")
     parser.add_argument("--no-checksum", action="store_true",
                         help="skip SHA-256 computation (faster dry staging)")
     parser.add_argument("--set-acl", action="store_true",
@@ -4312,11 +5050,14 @@ def main(argv=None):
                         help="print HTTPS download URLs (requires --stage)")
     parser.add_argument("--no-exposures", action="store_true",
                         help="do not offer the detector-frame exposures behind each "
-                             "shipped mosaic (default: offer them, symlinked)")
+                             "shipped mosaic (default: offer them, hardlinked; "
+                             "frozen copies with --copy-exposures)")
     parser.add_argument("--exposures-only", action="store_true",
                         help="add ONLY the detector-frame exposures to an already-"
-                             "staged release: symlinks + MANIFEST/README, leaving "
-                             "images/, catalogs/ and CHECKSUMS.sha256 untouched and "
+                             "staged release: the frames (hardlinks, or frozen "
+                             "copies with --copy-exposures) + MANIFEST/README, "
+                             "leaving images/, catalogs/ and their "
+                             "CHECKSUMS.sha256 lines untouched and "
                              "not re-running the mosaic gates (it cannot change which "
                              "mosaics ship). Use when a field's frames should go out "
                              "but a band has no live mosaic to re-stage. Writes "
@@ -4349,11 +5090,30 @@ def main(argv=None):
                              "which ships no mosaic. Refuses (exit 2) when the "
                              "build fails its own gate (overlap failures, mixed or "
                              "missing roll correction, an empty table) -- see "
-                             "check_joint_catalog.")
+                             "check_joint_catalog -- or the field's frozen-stage "
+                             "astrometry checkpoints (m7, m8) do not pass "
+                             "(check_astrometry_checkpoints.py; override as for "
+                             "the full path, --allow-registration-fail AND "
+                             "ALLOW_REGISTRATION_FAIL=1).")
     parser.add_argument("--joint-catalog-dir", default=None,
                         help="with --joint-catalog: stage this specific build "
                              "directory instead of the newest one under the "
                              "field's 'joint_catalog_root'.")
+    parser.add_argument("--external-catalog", action="append", default=[],
+                        metavar="PRODUCT=DIR",
+                        help="stage an external-tool catalog CANDIDATE directory "
+                             "(<product_root>/<YYYY-MM-DD>_<tag>_<kind>/: catalog "
+                             "file(s), <file>.prov.json, MANIFEST.json, "
+                             "SHA256SUMS) as catalogs/PRODUCT/ of an existing or "
+                             "new release, leaving everything else untouched. "
+                             "Repeatable. Refuses (exit 2) on a missing "
+                             "prov.json, a missing tool or runner tag+sha, any "
+                             "'-dirty' version string, a SHA256SUMS mismatch, a "
+                             "missing frame/epoch declaration, or a PRODUCT "
+                             "already staged in this release -- see "
+                             "external_catalog.py. Dry run (gates only) unless "
+                             "--stage. Cannot be combined with --exposures-only "
+                             "or --joint-catalog.")
     parser.add_argument("--images-only", action="store_true",
                         help="ship mosaics only, no catalogs (e.g. images are internally "
                              "consistent but the catalog/absolute frame is not yet certified)")
@@ -4368,6 +5128,9 @@ def main(argv=None):
                              f"{GENERATION_SPAN_DAYS:.0f} days of DATE, or more than one "
                              "CRDS_CTX, within an instrument (default: report only)")
     args = parser.parse_args(argv)
+    # A frozen release freezes its frames too (issue #1399): a hardlink shares
+    # its inode with a pipeline file that some writers rewrite in place.
+    copy_exposures = args.copy or args.copy_exposures
 
     if args.check_exposures:
         version = args.version or latest_staged_version(args.field,
@@ -4403,6 +5166,61 @@ def main(argv=None):
         set_acl(args.field, args.version, args.release_root, public=args.public)
         return 0
 
+    # ---- EXTERNAL-TOOL CATALOGS -------------------------------------------------------
+    # Another add-only path: it adds catalogs/<product>/ and nothing else, so
+    # like --exposures-only and --joint-catalog it runs ahead of the mosaic
+    # discovery and gates below.  Unlike them it is a dry run without --stage.
+    if args.external_catalog:
+        if args.exposures_only or args.joint_catalog:
+            print("--external-catalog is its own staging step; run it separately "
+                  "from --exposures-only / --joint-catalog.", file=sys.stderr)
+            return 2
+        try:
+            requests = [external_catalog.parse_product_arg(text)
+                        for text in args.external_catalog]
+        except ValueError as err:
+            parser.error(f"--external-catalog: {err}")
+        products = [product for product, _ in requests]
+        if len(set(products)) != len(products):
+            parser.error("--external-catalog: a PRODUCT is named twice")
+        # Gate every candidate before staging any, so one bad candidate does
+        # not leave the release with only some of the products asked for.
+        try:
+            for product, directory in requests:
+                stage_external_catalog(args.field, args.version,
+                                       args.release_root, product, directory,
+                                       allow_older=args.allow_older_version,
+                                       dry_run=True)
+        except (ExternalCatalogGateError, FrozenReleaseError) as err:
+            print(f"\nREFUSING TO STAGE external catalog(s) for '{args.field}': "
+                  f"{err}", file=sys.stderr)
+            return 2
+        if not args.stage:
+            for product, directory in requests:
+                print(f"Dry run: {directory} passes the external-catalog gates; "
+                      f"--stage would copy it to "
+                      f"{external_product_dir(args.field, args.version, args.release_root, product)}.")
+            print("Nothing was written.  Re-run with --stage to write it.")
+            return 0
+        for index, (product, directory) in enumerate(requests):
+            # The first product writes MANIFEST.json; the field's own frozen-
+            # version guard would then refuse the second, which this same
+            # invocation was already cleared to write.
+            try:
+                field_dir, summary = stage_external_catalog(
+                    args.field, args.version, args.release_root, product,
+                    directory,
+                    allow_older=args.allow_older_version or index > 0)
+            except (ExternalCatalogGateError, FrozenReleaseError, OSError) as err:
+                print(f"\nREFUSING TO STAGE external catalog '{product}' for "
+                      f"'{args.field}': {err}", file=sys.stderr)
+                return 2
+            print(f"Staged external catalog '{product}' "
+                  f"({len(summary['files']) + 1} file(s), candidate "
+                  f"{summary['candidate']}) into {field_dir / 'catalogs' / product}.")
+        print("Images, exposures and other catalogs unchanged.")
+        return 0
+
     # ---- LISTED-SOURCE GATE ---------------------------------------------------------
     # `nircam`/`miri` entries are curated by hand, so an absent one means the config is
     # stale -- most often because the m2 astrometry checkpoint quarantined the product
@@ -4436,6 +5254,7 @@ def main(argv=None):
         print(f"Dry run: --exposures-only would add detector-frame exposures to "
               f"{field_dir}"
               f"{' (enumerated from the pipeline directories)' if args.exposures_from_disk else ''}"
+              f"{' as frozen copies' if copy_exposures else ' as hardlinks'}"
               f".  Nothing was written.  Re-run with --stage to write it.")
         return 0
     if args.exposures_only:
@@ -4447,16 +5266,20 @@ def main(argv=None):
             field_dir, n = stage_exposures_only(
                 args.field, args.version, args.release_root,
                 from_disk=args.exposures_from_disk,
-                allow_older=args.allow_older_version)
-        except (JointCatalogGateError, FrozenReleaseError) as err:
+                allow_older=args.allow_older_version,
+                copy=copy_exposures)
+        except (JointCatalogGateError, FrozenReleaseError,
+                exposure_bundle.ExposureCopyError) as err:
             print(f"\n{err}", file=sys.stderr)
             return 2
         if field_dir is None:
             return 2
         if not n:
             return 1
-        print(f"Added {n} detector-frame exposures (linked, not checksummed) "
-              f"to {field_dir}. Mosaics and catalogs unchanged.")
+        print(f"Added {n} detector-frame exposures "
+              + ("(frozen copies, checksummed)" if copy_exposures
+                 else "(linked, not checksummed)")
+              + f" to {field_dir}. Mosaics and catalogs unchanged.")
         return 0
 
     # ---- JOINT CATALOG (gc-treasury) -------------------------------------------------
@@ -4465,11 +5288,23 @@ def main(argv=None):
     # nothing else, so it runs ahead of the mosaic-oriented discovery and gates
     # below, which have nothing to say about a field that ships no mosaic.
     if args.joint_catalog:
+        # The checkpoint gate inside `stage_joint_catalog` takes the same
+        # two-factor override as the full path below: the flag alone is
+        # refused, so a red gate cannot be turned green with one argument.
+        ckpt_override = (args.allow_registration_fail
+                         and os.environ.get("ALLOW_REGISTRATION_FAIL") == "1")
+        if args.allow_registration_fail and not ckpt_override:
+            print("\nREFUSING TO STAGE: --allow-registration-fail also requires "
+                  "ALLOW_REGISTRATION_FAIL=1 in the environment. This override "
+                  "bypasses the astrometry checkpoint gate -- only set it with a "
+                  "written justification.", file=sys.stderr)
+            return 2
         try:
             field_dir, n = stage_joint_catalog(
                 args.field, args.version, args.release_root,
                 build_dir=args.joint_catalog_dir,
-                allow_older=args.allow_older_version)
+                allow_older=args.allow_older_version,
+                allow_checkpoint_fail=ckpt_override)
         except (JointCatalogGateError, FrozenReleaseError) as err:
             print(f"\nREFUSING TO STAGE the joint catalog for '{args.field}': "
                   f"{err}", file=sys.stderr)
@@ -4600,6 +5435,20 @@ def main(argv=None):
         return 2
 
     if not args.stage:
+        if copy_exposures:
+            # Report now what --stage would refuse on, rather than after the
+            # gates have run for an hour.
+            need = sum(it["size_bytes"] or 0 for it in items
+                       if args.copy
+                       or it["category"] == exposure_bundle.EXPOSURE_CATEGORY)
+            target = field_release_dir(args.field, args.version, args.release_root)
+            try:
+                room = exposure_bundle.check_copy_space(target, need)
+                print(f"Copy space: {human_size(need)} to copy, "
+                      f"{human_size(room['free'])} free, "
+                      f"{human_size(room['reserve'])} kept in reserve -- fits.")
+            except exposure_bundle.ExposureCopyError as err:
+                print(f"--stage would REFUSE: {err}")
         print("Dry run. Re-run with --stage to build the release tree.")
         return 0
 
@@ -4857,10 +5706,13 @@ def main(argv=None):
             continuity_gate = "not_applicable(images-only)"
 
     mode = "copy" if args.copy else "symlink"
-    field_dir = stage(items, args.field, args.version, args.release_root,
-                      mode, not args.no_checksum, continuity_gate=continuity_gate,
-                      allow_older=args.allow_older_version,
-                      withheld_instruments=withheld or None)
+    field_dir, rc = stage_or_refuse(
+        items, args.field, args.version, args.release_root, mode,
+        not args.no_checksum, continuity_gate=continuity_gate,
+        allow_older=args.allow_older_version,
+        withheld_instruments=withheld or None, copy_exposures=copy_exposures)
+    if rc:
+        return rc
     # Broken out rather than reported as one total: "222 files (mode: copy)"
     # reads as 222 frozen copies when 216 of them are symlinks that --copy did
     # not apply to, which is the one thing about this tree an operator must not
@@ -4871,8 +5723,10 @@ def main(argv=None):
     exp_mode = exposure_bundle.link_mode_summary(staged_exposures)
     print(f"Staged {len(items) - n_exposures} deliverables into {field_dir} "
           f"(mode: {mode})"
-          + (f", plus {n_exposures} detector-frame exposures "
-             f"({exp_mode} links, not checksummed)." if n_exposures else "."))
+          + ((f", plus {n_exposures} detector-frame exposures (frozen copies, "
+              f"checksummed)." if exp_mode == "copy" else
+              f", plus {n_exposures} detector-frame exposures "
+              f"({exp_mode} links, not checksummed).") if n_exposures else "."))
 
     if args.set_acl:
         set_acl(args.field, args.version, args.release_root, public=args.public)

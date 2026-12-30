@@ -25,11 +25,16 @@ from jwst_gc_pipeline.photometry.wingcal import (
     bucket_se as wingcal_bucket_se, interp_wingcal_ratio,
     MIN_RATIO as WINGCAL_MIN_RATIO, passes_se_gate as wingcal_passes_se_gate,
     relative_scatter_floor as wingcal_rel_floor, wingcal_max_se,
-    WING_MULT_TABLE, wing_multiplier_ratio)
+    WING_MULT_TABLE, wing_multiplier_ratio,
+    METHOD_KEY as WINGCAL_METHOD_KEY, empty_calibrator_table,
+    wingcal_method_signature, hold_bucket_mask as wingcal_hold_bucket_mask,
+    wingcal_hold_radius)
 from jwst_gc_pipeline.photometry.psf_fitting import annulus_scatter_sigma
 from jwst_gc_pipeline.photometry.psf_grid_io import load_stpsf_grid
 from jwst_gc_pipeline.photometry.epsf_hybrid import (
-    maybe_apply_epsf_core, psf_provenance_meta, stpsf_detector_name)
+    maybe_apply_epsf_core, satstar_epsf_core_skipped,
+    satstar_psf_provenance_meta, satstar_split_applies,
+    satstar_subtract_stpsf_applies, stpsf_detector_name)
 from photutils.psf import GriddedPSFModel
 
 
@@ -167,7 +172,8 @@ def _psf_provenance_detector(header):
     return stpsf_detector_name(header['DETECTOR'])
 
 
-def get_psf(header, path_prefix='.', use_merged_psf_for_merged=False, fov_pixels=None):
+def get_psf(header, path_prefix='.', use_merged_psf_for_merged=False, fov_pixels=None,
+            apply_core=True):
     if header['INSTRUME'].lower() == 'nircam':
         psfgen = stpsf.NIRCam()
         fwhm, fwhm_pix = get_fwhm(header, instrument_replacement='NIRCam')
@@ -332,8 +338,13 @@ def get_psf(header, path_prefix='.', use_merged_psf_for_merged=False, fov_pixels
     # warning, which would reproduce the bug silently.  The large grid that
     # get_saturated_stars loads for forced and MIRI sources stays STPSF: MIRI
     # has no core, and a NIRCam forced source's core lies off the frame, where
-    # the hybrid equals STPSF beyond 12 px.
-    if instrument.upper() == 'NIRCAM':
+    # the hybrid equals STPSF beyond 12 px.  A filter listed in
+    # SATSTAR_EPSF_CORE_SKIP_FILTERS keeps STPSF here (epsf_hybrid.
+    # satstar_epsf_core_skipped).  ``apply_core=False`` returns the STPSF grid
+    # of a hybrid run: the position grid of a split satstar fit
+    # (satstar_epsf_split_active).
+    if (apply_core and instrument.upper() == 'NIRCAM'
+            and not satstar_epsf_core_skipped(filtername)):
         big_grid = maybe_apply_epsf_core(
             big_grid, None if module == 'merged' else stpsf_detector_name(detector),
             filtername, program=header.get('PROGRAM'))
@@ -1697,6 +1708,122 @@ def apply_wing_multiplier(base_tab, filtername, env=None):
     base_tab['wingmult_ratio'] = ratio
     return base_tab
 
+
+def satstar_epsf_split_active(header, environ=None):
+    """True when the in-FOV satstar fits of this frame are split: position
+    from the plain STPSF grid, flux from the hybrid grid at that position
+    (``epsf_hybrid.satstar_epsf_core_split``, issue #1479).
+
+    Needs a NIRCam detector frame whose filter is in
+    ``SATSTAR_EPSF_CORE_SPLIT_FILTERS`` and a core for its detector and filter
+    under ``PSF_EPSF_CORE_DIR``; an STPSF run and the merged module (whose grid
+    may be a per-detector list) fit as before."""
+    if str(header.get('INSTRUME', '')).upper() != 'NIRCAM':
+        return False
+    if header.get('MODULE') == 'merged':
+        return False
+    return satstar_split_applies(get_filtername(header), header.get('DETECTOR', ''),
+                                 environ=environ)
+
+
+def satstar_subtract_stpsf_active(header, environ=None):
+    """True when this frame's split fits (``satstar_epsf_split_active``)
+    subtract the STPSF model at the STPSF fit's own flux: the frame's filter is
+    in ``SATSTAR_EPSF_CORE_SUBTRACT_STPSF_FILTERS``
+    (``epsf_hybrid.satstar_subtract_stpsf_applies``)."""
+    return (satstar_epsf_split_active(header, environ=environ)
+            and satstar_subtract_stpsf_applies(
+                get_filtername(header), header.get('DETECTOR', ''), environ=environ))
+
+
+def _split_subtraction_image(model_image, result, pos_psf):
+    """The image to subtract for one accepted split fit under
+    ``satstar_subtract_stpsf_active``: ``pos_psf`` (the STPSF grid in cutout
+    coordinates) at the fitted position with ``flux_fit_posfit``, clipped at
+    zero like the hybrid ``model_image`` it replaces.
+
+    The recovered-core cap (``NIRCAM_SATSTAR_RECOVERED_CAP``) lowers
+    ``flux_fit`` below ``flux_fit_precap``; the STPSF flux is lowered by the
+    same factor, so a capped star stays capped in the image.  ``model_image``
+    itself is returned when the fit was not split (no finite positive
+    ``flux_fit_posfit``)."""
+    if 'flux_fit_posfit' not in result.colnames or not len(result):
+        return model_image
+    flux = np.array(result['flux_fit_posfit'], dtype=float)
+    if 'flux_fit_precap' in result.colnames:
+        precap = np.asarray(result['flux_fit_precap'], dtype=float)
+        final = np.asarray(result['flux_fit'], dtype=float)
+        capped = final < precap
+        flux[capped] *= final[capped] / precap[capped]
+    if not np.all(np.isfinite(flux) & (flux > 0)):
+        return model_image
+    yy, xx = np.mgrid[0:model_image.shape[0], 0:model_image.shape[1]]
+    image = np.zeros_like(model_image)
+    for x_fit, y_fit, _fl in zip(result['x_fit'], result['y_fit'], flux):
+        image += np.maximum(
+            pos_psf.evaluate(xx, yy, float(_fl), float(x_fit), float(y_fit)), 0)
+    return image
+
+
+def _split_position_flux_fit(psfphot, pos_phot, data, init_params, mask, error):
+    """One satstar's split fit (``satstar_epsf_split_active``).
+
+    ``pos_phot`` (the STPSF grid) fits the position, inside the ``x_0``/``y_0``
+    bounds already set on ``psfphot``'s model; ``psfphot`` (the hybrid grid)
+    then fits the flux with the position fixed there.  Returns ``psfphot``'s
+    result with the position fit's ``x_err``/``y_err`` and its flux in
+    ``flux_fit_posfit``, or None, with ``psfphot``'s model untouched, when the
+    position fit gives no finite position (the caller then fits as before)."""
+    model = psfphot.psf_model
+    pos_model = pos_phot.psf_model
+    _set_position_fixed(pos_model, False)
+    for pname in ('x_0', 'y_0'):
+        getattr(pos_model, pname).bounds = getattr(model, pname).bounds
+    pos = pos_phot(data, init_params=init_params, mask=mask, error=error)
+    if not (len(pos) and np.isfinite(float(pos['x_fit'][0]))
+            and np.isfinite(float(pos['y_fit'][0]))):
+        return None
+    at_pos = init_params.copy()
+    at_pos['x'] = [float(pos['x_fit'][0])]
+    at_pos['y'] = [float(pos['y_fit'][0])]
+    _set_position_fixed(model, True)
+    result = psfphot(data, init_params=at_pos, mask=mask, error=error)
+    for col in ('x_err', 'y_err'):
+        if col in pos.colnames and col in result.colnames:
+            result[col] = pos[col]
+    result['flux_fit_posfit'] = np.asarray(pos['flux_fit'], dtype=float)
+    return result
+
+
+def _fit_infov_satstar(psfphot, data, init_params, mask, error, *,
+                       split_pos_grid, x0, y0, pos_phot_kwargs,
+                       is_miri, nc_lock, large_infov, label=''):
+    """One in-FOV satstar fit in ``get_saturated_stars``, split or not.
+
+    With ``split_pos_grid`` (``satstar_epsf_split_active``), a bounded NIRCam
+    fit is split (``_split_position_flux_fit``): the position from a
+    ``PSFPhotometry`` on a cutout view of ``split_pos_grid`` (built with
+    ``pos_phot_kwargs``), the flux from ``psfphot`` at that position.  A
+    locked fit (``nc_lock``) has no position to take from STPSF, and MIRI and
+    the large spike-resolving PSF (``large_infov``) fit as before.  When the
+    position fit fails, ``psfphot`` fits with a free position, as unsplit.
+    On a split frame every row carries ``flux_fit_posfit``, NaN where the fit
+    was not split."""
+    result = None
+    if (split_pos_grid is not None and not is_miri and not nc_lock
+            and not large_infov):
+        _pos_psf_for_fit = psf_in_cutout_coords(split_pos_grid, x0, y0)
+        _pos_phot = PSFPhotometry(psf_model=_pos_psf_for_fit, **pos_phot_kwargs)
+        result = _split_position_flux_fit(psfphot, _pos_phot, data,
+                                          init_params, mask, error)
+        if result is None:
+            print(f"satstar split fit: STPSF position fit failed for {label}; "
+                  f"fitting the hybrid with a free position", flush=True)
+    if result is None:
+        result = psfphot(data, init_params=init_params, mask=mask, error=error)
+    if split_pos_grid is not None and 'flux_fit_posfit' not in result.colnames:
+        result['flux_fit_posfit'] = np.full(len(result), np.nan)
+    return result
 
 def satstar_fit_switch_signature(filename, *, deblend_with_zeroframe=False,
                                  env=None):
@@ -4480,6 +4607,27 @@ def get_saturated_stars(fitsdata, path_prefix='/orange/adamginsburg/jwst/w51/psf
                            use_merged_psf_for_merged=use_merged_psf_for_merged,
                            fov_pixels=_satstar_psf_fov_pixels(header))
 
+    # Split fit (satstar_epsf_split_active, #1479): the in-FOV bounded fits
+    # take the position from the plain STPSF grid and the flux from big_grid
+    # (the hybrid) at that position.  None: every fit uses big_grid alone.
+    _split_pos_grid = None
+    if satstar_epsf_split_active(header):
+        _split_pos_grid = get_psf(header, path_prefix=path_prefix,
+                                  use_merged_psf_for_merged=use_merged_psf_for_merged,
+                                  fov_pixels=_satstar_psf_fov_pixels(header),
+                                  apply_core=False)
+        print(f"satstar split fit ({get_filtername(header)}): positions from "
+              f"the STPSF grid, fluxes from the hybrid grid at those positions",
+              flush=True)
+    # Opt-in: the image a split fit subtracts is STPSF x the STPSF fit's flux,
+    # not hybrid x the catalog flux (satstar_subtract_stpsf_active).
+    _split_subtract_stpsf = (_split_pos_grid is not None
+                             and satstar_subtract_stpsf_active(header))
+    if _split_subtract_stpsf:
+        print(f"satstar split fit ({get_filtername(header)}): subtracting the "
+              f"STPSF model at the STPSF fit's flux; catalog fluxes stay the "
+              f"hybrid's", flush=True)
+
     # Large PSF grid for forced (outside-FOV) sources: their diffraction spikes
     # extend ~40" into the FOV — that's 635 px (LW) to 1290 px (SW), much
     # larger than the default fov_pixels=512 grid (256 px radius).  Required
@@ -5317,8 +5465,16 @@ def get_saturated_stars(fitsdata, path_prefix='/orange/adamginsburg/jwst/w51/psf
                     param.bounds = bounds
                     _vprint(f"Set {pname}.bounds = {bounds}")
 
-            result = psfphot(cutout_fit, init_params=init_params, mask=mask,
-                             error=err_cutout_eff)
+            # Split fit (#1479): bounded in-FOV NIRCam fits only; a locked
+            # fit has no position to take from STPSF.
+            result = _fit_infov_satstar(
+                psfphot, cutout_fit, init_params, mask=mask, error=err_cutout_eff,
+                split_pos_grid=_split_pos_grid, x0=x0, y0=y0,
+                pos_phot_kwargs=dict(localbkg_estimator=localbkg_estimator,
+                                     fitter=lmfitter, fit_shape=_size_eff,
+                                     aperture_radius=15*fwhm_pix),
+                is_miri=_is_miri, nc_lock=_nc_lock,
+                large_infov=_use_large_infov, label=f"source {ii+1}")
 
             if len(result) == 0:
                 # Empty result is a real fit failure for an existing
@@ -6378,6 +6534,13 @@ def get_saturated_stars(fitsdata, path_prefix='/orange/adamginsburg/jwst/w51/psf
                       f"{float(np.nanmax(_mi_ft)):.0f}, frac={satstar_flattop_frac})",
                       flush=True)
                 model_image = _mi_ft
+            # STPSF model for a split fit (opt-in).  The gates above judged the
+            # hybrid model the catalog flux belongs to, so the accept decision
+            # does not depend on the switch.
+            if _split_subtract_stpsf and not forced_source:
+                model_image = _split_subtraction_image(
+                    model_image, result,
+                    psf_in_cutout_coords(_split_pos_grid, x0, y0))
             # Only accumulate the per-source model into the global
             # full_model_image AFTER passing all gates.  Previously this
             # accumulation happened before the accept check, so a rejected
@@ -6527,7 +6690,8 @@ def get_saturated_stars(fitsdata, path_prefix='/orange/adamginsburg/jwst/w51/psf
         base_tab = apply_wing_selfcal(
             base_tab, data - full_model_image, err_working, saturated,
             big_grid, fwhm_pix=float(_fwhm_wc),
-            severity_floor=float(_sev_floor or 0.0))
+            severity_floor=float(_sev_floor or 0.0),
+            filtername=get_filtername(header))
         # Opt-in uncapped catalog flux (#1186): catalog only, model unchanged.
         base_tab = apply_uncapped_flux(base_tab, get_filtername(header))
         # Opt-in F150W wing multiplier (#1036): catalog only, model unchanged.
@@ -6543,6 +6707,50 @@ def get_saturated_stars(fitsdata, path_prefix='/orange/adamginsburg/jwst/w51/psf
         builtins.satstar_resid = data - full_model_image
         builtins.satstar_flagimg = flag_img
         return base_tab
+
+
+def wingcal_calibrator_table(measurements, header):
+    """The table a frame's ``*_wingcal_calibrators.fits`` holds.
+
+    ``measurements``: the buckets ``apply_wing_selfcal`` published
+    (``rmask_px``, ``ratio_median``, ``n_stars``, ``ratio_madstd``), or None
+    when the frame measured none, which gives an empty table.  The meta
+    carries the frame ``header``, the PSF model the frame's satstar fit used
+    (``satstar_psf_provenance_meta``) and the measurement method
+    (``WCMETHOD``, ``wingcal.wingcal_method_signature``), which
+    ``merge_catalogs.select_wingcal_calibrator_files`` reads to keep files
+    measured another way, or by an earlier run, out of the pool.
+
+    ``WCFILT`` records the bandpass the header names.  A header that names
+    none (``get_filtername`` raises ``ValueError``) gets ``WCFILT`` and
+    ``PSFMODEL`` set to ``'UNKNOWN'``: the file is still written and
+    stamped, because this is provenance, and provenance must not stop the
+    satstar step.  Such a file is never held (``wingcal_hold_radius`` matches
+    no filter for it)."""
+    if measurements is None or len(measurements) == 0:
+        tab = empty_calibrator_table()
+    else:
+        tab = measurements
+    tab.meta.update(header)
+    try:
+        filtername = get_filtername(header)
+    except ValueError as err:
+        print(f"wingcal_calibrator_table: {err}; recording the filter and "
+              f"PSF model as UNKNOWN", flush=True)
+        filtername = None
+    if filtername is None:
+        tab.meta['WCFILT'] = 'UNKNOWN'
+        tab.meta['PSFMODEL'] = 'UNKNOWN'
+    else:
+        tab.meta['WCFILT'] = filtername
+        try:
+            _det = _psf_provenance_detector(header)
+        except KeyError:
+            # no DETECTOR key: record every detector applied for the filter
+            _det = None
+        tab.meta.update(satstar_psf_provenance_meta(filtername, detector=_det))
+    tab.meta[WINGCAL_METHOD_KEY] = wingcal_method_signature()
+    return tab
 
 
 def _wing_selfcal(data, err, sat_mask, psf_grid, radii, *, fwhm_pix=2.0,
@@ -6680,7 +6888,7 @@ def _wing_selfcal(data, err, sat_mask, psf_grid, radii, *, fwhm_pix=2.0,
 
 
 def apply_wing_selfcal(base_tab, data_sub, err, sat_mask, psf_grid, *,
-                       fwhm_pix=2.0, severity_floor=0.0):
+                       fwhm_pix=2.0, severity_floor=0.0, filtername=None):
     """Correct satstar CATALOG fluxes for the wing-fit bias measured on this
     frame (see _wing_selfcal).  The rendered/subtracted MODEL keeps the raw
     fitted amplitude on purpose: the fit matched the observed wings, so
@@ -6694,7 +6902,10 @@ def apply_wing_selfcal(base_tab, data_sub, err, sat_mask, psf_grid, *,
     (default 0.05) are applied, and the interpolation is anchored at
     C(0) = 1 (see :mod:`jwst_gc_pipeline.photometry.wingcal`, #1041).  When
     no bucket passes, the per-frame correction is skipped and the rows keep
-    ``wingcal_ratio == 1``, which leaves them to the pooled fallback."""
+    ``wingcal_ratio == 1``, which leaves them to the pooled fallback.
+    Buckets beyond ``filtername``'s hold radius
+    (``SATSTAR_WINGCAL_HOLD_R``, :func:`~jwst_gc_pipeline.photometry.wingcal.wingcal_hold_radius`)
+    are measured and persisted but not applied, as in the pooled fallback."""
     if os.environ.get('SATSTAR_WINGCAL', '1') in ('0', 'false', 'False'):
         return base_tab
     if base_tab is None or 'wingcal_rmask' not in base_tab.colnames:
@@ -6744,6 +6955,12 @@ def apply_wing_selfcal(base_tab, data_sub, err, sat_mask, psf_grid, *,
                       f"r={r}px ratio={v:.3f} se={s:.3f}"
                       for r, v, s in zip(rs[sel], vs[sel], se[sel])),
                   flush=True)
+    held = use & ~wingcal_hold_bucket_mask(rs, filtername)
+    if held.any():
+        print(f"wing-selfcal: C held at r={wingcal_hold_radius(filtername):g} px "
+              f"(SATSTAR_WINGCAL_HOLD_R); bucket(s) "
+              f"r={rs[held].astype(int).tolist()} not applied", flush=True)
+        use = use & ~held
     if not use.any():
         print("wing-selfcal: no bucket passes the SE gate; per-frame "
               "application skipped", flush=True)
@@ -7303,6 +7520,10 @@ def remove_saturated_stars(filename, save_suffix='_unsatstar', overwrite=True,
     print("Running get_saturated_stars", flush=True)
     builtins.satstar_severity_dropped = None
     builtins.satstar_zf_provenance = None
+    # Set only by apply_wing_selfcal: a frame that never reaches it (no
+    # saturated star, no mask radius, SATSTAR_WINGCAL=0) must not write the
+    # previous frame's buckets under its own name.
+    builtins.satstar_wingcal_measurements = None
     satstar_table = get_saturated_stars(fh, **kwargs)
     # Written whatever the fit outcome (also when nothing was accepted), and
     # empty when nothing was dropped, so a rerun never leaves a stale file for
@@ -7321,6 +7542,21 @@ def remove_saturated_stars(filename, save_suffix='_unsatstar', overwrite=True,
             _sev_fn, lambda p: _sev_dropped.write(p, overwrite=True), True)
         print(f"Saved {len(_sev_dropped)} severity-gate drop(s) to {_sev_fn}",
               flush=True)
+    # The wing self-calibration buckets, for the cross-frame pool
+    # (merge_catalogs.build_pooled_wingcal).  Written for every fitted frame,
+    # EMPTY when it measured no calibrator, and always replaced: the pool
+    # picks each exposure's file by its phase token alone, so a rerun that
+    # wrote nothing here left the previous run's file to be pooled as this
+    # run's (10678 F480M: 272 of 808 frames carry one).  Stamped with the
+    # measurement method and the PSF model.
+    _wcm = wingcal_calibrator_table(
+        getattr(builtins, 'satstar_wingcal_measurements', None), header)
+    _wcm_fn = filename.replace(
+        ".fits", f'{file_suffix}_wingcal_calibrators.fits')
+    _publish_satstar_product(
+        _wcm_fn, lambda p: _wcm.write(p, overwrite=True), True)
+    print(f"Saved {len(_wcm)} wing-selfcal calibrator bucket(s) to "
+          f"{_wcm_fn}", flush=True)
     if satstar_table is not None:
         # Which ZEROFRAME treatment the fit got (#681), on the primary header
         # that the model, residual and flag products copy; the catalog meta
@@ -7333,7 +7569,7 @@ def remove_saturated_stars(filename, save_suffix='_unsatstar', overwrite=True,
         # catalog is not mistaken for an STPSF one (#1208).  After the fit, so
         # get_psf has populated the record; restricted to this frame's
         # detector, as the process may have applied others.
-        satstar_table.meta.update(psf_provenance_meta(
+        satstar_table.meta.update(satstar_psf_provenance_meta(
             get_filtername(header), detector=_psf_provenance_detector(header)))
         # Stamp the saturated-core recovery config so load_or_make_satstar_catalog
         # can tell whether a cached catalog matches this run's recovery settings
@@ -7361,16 +7597,6 @@ def remove_saturated_stars(filename, save_suffix='_unsatstar', overwrite=True,
             lambda p: satstar_table.write(p, overwrite=True), overwrite)
         print(f"Saved saturated star catalog to {satstar_catalog_filename}", flush=True)
 
-        _wcm = getattr(builtins, 'satstar_wingcal_measurements', None)
-        if _wcm is not None and len(_wcm):
-            _wcm_fn = filename.replace(
-                ".fits", f'{file_suffix}_wingcal_calibrators.fits')
-            _wcm.meta.update(header)
-            _publish_satstar_product(
-                _wcm_fn, lambda p: _wcm.write(p, overwrite=True), overwrite)
-            print(f"Saved {len(_wcm)} wing-selfcal calibrator bucket(s) to "
-                  f"{_wcm_fn}", flush=True)
-
         _rejected = getattr(builtins, 'satstar_rejected', None)
         satstar_rejected_filename = filename.replace(
             ".fits", f'{file_suffix}_satstar_rejected.fits')
@@ -7382,8 +7608,15 @@ def remove_saturated_stars(filename, save_suffix='_unsatstar', overwrite=True,
             print(f"Saved {len(_rejected)} gate-REJECTED satstar candidate(s) "
                   f"to {satstar_rejected_filename}", flush=True)
 
+        # The catalog's SATECSUB on the two images it is about, so that a model
+        # or residual image says which model was subtracted.  Written only with
+        # the switch on: without it the image headers are as before.
+        _subtracted = ({'SATECSUB': (True, 'STPSF x flux_fit_posfit subtracted')}
+                       if satstar_table.meta.get('SATECSUB') else {})
+
         if hasattr(builtins, 'satstar_model'):
             _hdu = fits.PrimaryHDU(data=builtins.satstar_model, header=header)
+            _hdu.header.update(_subtracted)
             _publish_satstar_product(
                 satstar_model_filename,
                 lambda p: _hdu.writeto(p, overwrite=True), overwrite)
@@ -7391,6 +7624,7 @@ def remove_saturated_stars(filename, save_suffix='_unsatstar', overwrite=True,
 
         if hasattr(builtins, 'satstar_resid'):
             _hdu = fits.PrimaryHDU(data=builtins.satstar_resid, header=header)
+            _hdu.header.update(_subtracted)
             _publish_satstar_product(
                 satstar_residual_filename,
                 lambda p: _hdu.writeto(p, overwrite=True), overwrite)
