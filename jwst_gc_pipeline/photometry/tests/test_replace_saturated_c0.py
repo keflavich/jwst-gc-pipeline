@@ -171,6 +171,13 @@ def test_on_scales_every_satstar_flux_of_the_band(tmp_path, monkeypatch,
     np.testing.assert_allclose(np.asarray(on['flux_jy'])[rep],
                                np.asarray(off['flux_jy'])[rep] * factor,
                                rtol=1e-12)
+    # the errors scale with the flux
+    ec = 'dflux' if fc == 'flux' else 'flux_err'
+    np.testing.assert_allclose(np.asarray(on[ec])[rep],
+                               np.asarray(off[ec])[rep] * factor, rtol=1e-12)
+    np.testing.assert_allclose(np.asarray(on['eflux_jy'])[rep],
+                               np.asarray(off['eflux_jy'])[rep] * factor,
+                               rtol=1e-12)
     np.testing.assert_allclose(np.asarray(on['mag_ab'])[rep],
                                np.asarray(off['mag_ab'])[rep]
                                - 2.5 * np.log10(factor), atol=1e-9)
@@ -235,6 +242,34 @@ def test_saturated_pairs_do_not_bias_c0(tmp_path, monkeypatch):
     # 0.5 mag window
     assert on.meta[C0.META_NPAIRS] == N_CAL
     assert float(on.meta[C0.META_FACTOR]) == pytest.approx(C0_TRUE, abs=0.004)
+
+
+def test_second_pass_pairs_do_not_measure_c0(tmp_path, monkeypatch):
+    """With the mutual-nearest second pass on, 60 more satstars 0.3" off their
+    daophot rows (dm = -0.35) are paired and replaced, but they are beyond the
+    tight radius, so C0 comes from the 60 exact pairs only.  Pins the
+    separation gate and the radius units of the merge call."""
+    rng = np.random.default_rng(3)
+    n_far = 60
+    cal_dao = np.geomspace(2.0e3, 2.0e4, N_CAL + n_far)
+    dm = np.concatenate([DM_TRUE + 0.01 * rng.standard_normal(N_CAL),
+                         np.full(n_far, -0.35)])
+    cal_sat = cal_dao * 10 ** (-0.4 * dm)
+    sat_true = np.geomspace(1.0e5, 5.0e5, N_SAT)
+    cat = _catalog(cal_dao, 0.3 * sat_true)
+    sat = _satstars(cal_sat, sat_true)
+    ra = np.asarray(sat['skycoord_fit'].ra.deg).copy()
+    dec = np.asarray(sat['skycoord_fit'].dec.deg).copy()
+    dec[N_CAL:N_CAL + n_far] += 0.3 / 3600.0
+    sat['skycoord_fit'] = SkyCoord(ra * u.deg, dec * u.deg)
+    out = _replace(monkeypatch, tmp_path, cat, sat,
+                   env={C0.C0_ENV: 'F212N',
+                        'SATSTAR_REPLACE_RADIUS_ARCSEC': '0.5'})
+    rep = np.asarray(out['replaced_saturated'], bool)
+    assert rep[N_CAL:N_CAL + n_far].all()       # the second pass ran
+    assert out.meta[C0.META_NPAIRS] == N_CAL
+    assert float(out.meta[C0.META_FACTOR]) == pytest.approx(C0_TRUE,
+                                                            abs=0.004)
 
 
 def test_already_replaced_rows_are_left_out(tmp_path, monkeypatch):
@@ -324,12 +359,134 @@ def test_second_call_reuses_the_first_calls_c0(tmp_path, monkeypatch):
     assert second.meta[C0.META_NPAIRS] == N_CAL
 
 
+def _roundtrip(tab, path):
+    tab.write(path)
+    back = Table.read(path)
+    back.meta['pixelscale_deg2'] = tab.meta['pixelscale_deg2']
+    return back
+
+
+def test_record_decides_when_the_crossband_call_has_c0_off(tmp_path,
+                                                           monkeypatch,
+                                                           capsys):
+    """Per-band call with C0 on, cross-band call with the variable unset: the
+    recorded factor is applied anyway (fluxes = the first call's, matching the
+    copied meta), and the disagreement is logged."""
+    cal_dao, cal_sat, sat_dao, sat_true, n_append = _scene()
+    first = _replace(monkeypatch, tmp_path, _catalog(cal_dao, sat_dao),
+                     _satstars(cal_sat, sat_true, n_append=n_append),
+                     env={C0.C0_ENV: 'F212N'})
+    back = _roundtrip(first, tmp_path / 'perband.fits')
+    capsys.readouterr()
+    second = _replace(monkeypatch, tmp_path, back,
+                      _satstars(cal_sat, sat_true, n_append=n_append),
+                      env=None)
+    log = capsys.readouterr().out
+    assert 'does not list this band here' in log
+    np.testing.assert_allclose(np.asarray(second['flux']),
+                               np.asarray(first['flux']), rtol=1e-12)
+    assert second.meta[C0.META_FACTOR] == pytest.approx(
+        first.meta[C0.META_FACTOR])
+    assert second.meta[C0.META_SOURCE] == 'measured'
+
+
+def test_crossband_c0_after_a_perband_merge_without_c0(tmp_path, monkeypatch,
+                                                      capsys):
+    """Per-band call off, cross-band call on: every pair is already replaced,
+    so no factor is measured (C0 = 1, 'none'), the output equals the
+    off/off merge, and the log says the per-band merge measured none."""
+    cal_dao, cal_sat, sat_dao, sat_true, n_append = _scene()
+    first = _replace(monkeypatch, tmp_path, _catalog(cal_dao, sat_dao),
+                     _satstars(cal_sat, sat_true, n_append=n_append),
+                     env=None)
+    back = _roundtrip(first, tmp_path / 'perband.fits')
+    ref = _replace(monkeypatch, tmp_path, back.copy(),
+                   _satstars(cal_sat, sat_true, n_append=n_append), env=None)
+    capsys.readouterr()
+    second = _replace(monkeypatch, tmp_path, back.copy(),
+                      _satstars(cal_sat, sat_true, n_append=n_append),
+                      env={C0.C0_ENV: 'F212N'})
+    log = capsys.readouterr().out
+    assert 'but no C0 record' in log
+    assert second.meta[C0.META_NPAIRS] == 0
+    assert second.meta[C0.META_SOURCE] == 'none'
+    np.testing.assert_allclose(np.asarray(second['flux']),
+                               np.asarray(ref['flux']), rtol=1e-12)
+
+
+def test_no_record_and_no_variable_runs_no_c0_code(tmp_path, monkeypatch):
+    """The default: per-band and cross-band merges with the variable unset and
+    no record never enter the C0 code, so they are main's merge."""
+    def _boom(*args, **kwargs):
+        raise AssertionError('C0 code ran with C0 off')
+    monkeypatch.setattr(MC, '_apply_merge_c0', _boom)
+    monkeypatch.setattr(MC, 'scale_satstar_fluxes', _boom)
+    cal_dao, cal_sat, sat_dao, sat_true, n_append = _scene()
+    first = _replace(monkeypatch, tmp_path, _catalog(cal_dao, sat_dao),
+                     _satstars(cal_sat, sat_true, n_append=n_append),
+                     env=None)
+    back = _roundtrip(first, tmp_path / 'perband.fits')
+    second = _replace(monkeypatch, tmp_path, back,
+                      _satstars(cal_sat, sat_true, n_append=n_append),
+                      env=None)
+    for key in C0.META_KEYS:
+        assert key not in first.meta and key not in second.meta
+
+
 def test_record_of_another_band_is_not_reused():
     assert C0.reused_c0({C0.META_FACTOR: 0.9, C0.META_FILTER: 'F182M'},
                         'f212n') is None
     assert C0.reused_c0({C0.META_FACTOR: 0.9, C0.META_FILTER: 'F212N'},
                         'f212n') == 0.9
     assert C0.reused_c0({C0.META_FACTOR: 0.9}, 'f212n') is None
+
+
+@pytest.mark.parametrize('value', [0.0, -0.5, np.nan, np.inf])
+def test_a_non_positive_or_non_finite_record_is_not_reused(value):
+    assert C0.reused_c0({C0.META_FACTOR: value, C0.META_FILTER: 'F212N'},
+                        'f212n') is None
+
+
+# --- the gray-zone clip correction -------------------------------------------
+
+def test_gray_zone_adoption_carries_c0(tmp_path, monkeypatch):
+    """A row matching an implied-peak-gate rejected fit adopts the rejected
+    wing-fit flux (0.02-0.5 mag brighter).  With C0 on that flux is a satstar
+    flux like the others: adopted x C0, error scaled; off: as on main."""
+    cal_dao, cal_sat, sat_dao, sat_true, n_append = _scene()
+    ra, dec = RA0 + 3 * SPACING / 3600.0, DEC0     # no satstar near it
+    dao, rej = 1.0e4, 1.0e4 * 10 ** (0.4 * 0.2)
+    rejected = Table({'skycoord_fit': SkyCoord([ra] * u.deg, [dec] * u.deg),
+                      'flux_fit': [rej], 'flux_err': [0.05 * rej],
+                      'qfit': [0.3], 'reject_reason': ['implied_peak_gate']})
+    out = {}
+    for name, env in (('off', None), ('on', {C0.C0_ENV: 'F212N'})):
+        cat = _catalog(cal_dao, sat_dao)
+        jy, ejy = float(_jy([dao])[0]), float(_jy([0.01 * dao])[0])
+        cat.add_row({'skycoord': SkyCoord(ra, dec, unit='deg'),
+                     'flux': dao, 'dflux': 0.01 * dao, 'flags': 0,
+                     'flux_jy': jy, 'eflux_jy': ejy,
+                     'mag_ab': -2.5 * np.log10(jy) + MC.ABMAG_OFFSET,
+                     'mag_vega': -2.5 * np.log10(jy / ZEROPOINT_JY),
+                     'emag_ab': 2.5 / np.log(10) * 0.01})
+        monkeypatch.setattr(MC, 'load_rejected_satstar_catalog',
+                            lambda *a, **k: rejected.copy(copy_data=True))
+        out[name] = _replace(monkeypatch, tmp_path, cat,
+                             _satstars(cal_sat, sat_true, n_append=n_append),
+                             env=env)
+    i = N_CAL + N_SAT
+    factor = float(out['on'].meta[C0.META_FACTOR])
+    assert factor == pytest.approx(C0_TRUE, abs=0.004)
+    for name, want in (('off', rej), ('on', rej * factor)):
+        row = out[name][i]
+        assert bool(row['satclip_corrected']), name
+        assert not bool(row['replaced_saturated'])
+        assert float(row['flux']) == pytest.approx(want, rel=1e-12), name
+        assert float(row['dflux']) == pytest.approx(
+            np.hypot(0.05 * want, 0.5 * abs(want - dao)), rel=1e-9), name
+    # the derived photometry moves with the adopted flux
+    assert (float(out['on'][i]['flux_jy']) / float(out['off'][i]['flux_jy'])
+            == pytest.approx(factor, rel=1e-9))
 
 
 def test_crossband_meta_keys_survive_the_four_character_prefix():
@@ -375,6 +532,15 @@ def test_measure_c0_median_and_se():
     assert C0.measure_c0(np.array([]))[2] == 0
 
 
+def test_measure_c0_is_a_median():
+    """One outlier moves a mean by 0.06 mag, not the median."""
+    dm = np.array([-0.08, -0.06, -0.05, -0.05, -0.04, -0.02, 0.45])
+    factor, med, n, se = C0.measure_c0(dm)
+    assert med == pytest.approx(-0.05)
+    assert factor == pytest.approx(10 ** (0.4 * -0.05))
+    assert se == pytest.approx(1.2533 * 1.4826 * 0.01 / np.sqrt(7))
+
+
 def test_resolve_c0_gates():
     assert C0.resolve_c0(0.95, 50, 0.005, None, 50, 0.01) == (0.95, 'measured')
     assert C0.resolve_c0(0.95, 49, 0.005, None, 50, 0.01) == (1.0, 'none')
@@ -385,11 +551,12 @@ def test_resolve_c0_gates():
 
 def test_pair_mask_window_and_finite():
     ok, dm = C0.c0_pair_mask(
-        cat_flux=[100.0, 100.0, 100.0, np.nan, 100.0, 100.0],
-        sat_flux=[105.0, 200.0, 105.0, 105.0, 105.0, -1.0],
-        sat_rmask=[0.564, 0.564, 3.0, 0.564, 0.564, 0.564],
-        sep_arcsec=[0.0, 0.0, 0.0, 0.0, 0.2, 0.0], radius_arcsec=0.05)
-    assert ok.tolist() == [True, False, False, False, False, False]
+        cat_flux=[100.0, 100.0, 100.0, np.nan, 100.0, 100.0, 100.0],
+        sat_flux=[105.0, 200.0, 105.0, 105.0, 105.0, -1.0, 105.0],
+        sat_rmask=[0.564, 0.564, 3.0, 0.564, 0.564, 0.564, np.nan],
+        sep_arcsec=[0.0, 0.0, 0.0, 0.0, 0.2, 0.0, 0.0], radius_arcsec=0.05)
+    # the last pair: a NaN wingcal_rmask is not 'unmasked'
+    assert ok.tolist() == [True, False, False, False, False, False, False]
     assert dm[0] == pytest.approx(-2.5 * np.log10(1.05))
 
 
