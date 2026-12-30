@@ -25,7 +25,7 @@ import numpy as np
 import pytest
 from astropy.coordinates import SkyCoord
 from astropy.io import fits
-from astropy.table import Table
+from astropy.table import MaskedColumn, Table
 import astropy.units as u
 
 from jwst_gc_pipeline.photometry import merge_catalogs as MC
@@ -1280,3 +1280,85 @@ def test_merge_catalogs_writes_complementary_split_columns(monkeypatch, tmp_path
     assert len(out) == 2
     assert 'complementary_split' in out.colnames
     assert 'split_group' in out.colnames
+
+
+def test_fill_masked_bool_columns_survives_a_fits_round_trip(tmp_path):
+    """#1508: FITS stores a masked bool as True.  A masked flag becomes False, a
+    masked ``mask_<band>`` stays True, and other columns are left alone."""
+    from jwst_gc_pipeline.photometry.column_utils import fill_masked_bool_columns
+    gone = [False, False, True, True]
+    t = Table()
+    t['sky_clean_f480m'] = MaskedColumn([True, False, True, False], mask=gone,
+                                        description='dark sky')
+    t['mask_f480m'] = MaskedColumn([False, True, False, False], mask=gone)
+    t['flux_f480m'] = MaskedColumn([1.0, 2.0, 3.0, 4.0], mask=gone)
+    t['replaced_saturated_f480m'] = [True, False, False, True]
+    # what the merge used to do
+    t.write(tmp_path / 'before.fits')
+    before = Table.read(tmp_path / 'before.fits')
+    assert list(before['sky_clean_f480m']) == [True, False, True, True]
+
+    fill_masked_bool_columns(t)
+    t.write(tmp_path / 'after.fits')
+    after = Table.read(tmp_path / 'after.fits')
+    assert list(after['sky_clean_f480m']) == [True, False, False, False]
+    assert list(after['mask_f480m']) == [False, True, True, True]
+    assert list(after['replaced_saturated_f480m']) == [True, False, False, True]
+    assert t['sky_clean_f480m'].description == 'dark sky'
+    assert list(t['flux_f480m'].mask) == gone
+
+
+def test_merge_catalogs_flags_are_false_where_a_band_has_no_detection(
+        monkeypatch, tmp_path):
+    """#1508: in every table the cross-band merge writes, a per-band flag is the
+    band's own value on the rows the band detected and False on the others,
+    where ``mask_<band>`` is True."""
+    import types
+    jfilts = Table({'filterID': ['JWST/NIRCam.F212N', 'JWST/NIRCam.F480M'],
+                    'ZeroPoint': [1.0, 1.0]})
+    monkeypatch.setattr(
+        MC, 'SvoFps', types.SimpleNamespace(get_filter_list=lambda fac: jfilts))
+    flags = ('sky_clean', 'satstar_gate_rejected', 'satclip_corrected',
+             'clip_fallback')
+
+    def _flag(tbl, filtername=None, **k):
+        tbl[f'near_saturated_{filtername}'] = np.zeros(len(tbl), bool)
+
+    def _replace(tbl, filtername=None, **k):
+        tbl['replaced_saturated'] = np.zeros(len(tbl), bool)
+    monkeypatch.setattr(MC, 'flag_near_saturated', _flag)
+    monkeypatch.setattr(MC, 'replace_saturated', _replace)
+
+    # star 0 (flags True) and star 1 (flags False) in both bands, star 2 only in
+    # F212N, star 3 only in F480M
+    ra = 266.0 + 0.01 * np.arange(4)
+    tbls = []
+    for filt, stars in (('f212n', [0, 1, 2]), ('f480m', [0, 1, 3])):
+        n = len(stars)
+        t = Table({'skycoord': SkyCoord(ra[stars] * u.deg, np.full(n, -28.9) * u.deg),
+                   'flux': np.full(n, 100.0), 'flux_jy': np.full(n, 1e-4),
+                   'mag_ab': np.full(n, 16.0), 'mag_vega': np.full(n, 14.0),
+                   'qf': np.full(n, 0.99)})
+        for flag in flags:
+            t[flag] = np.array(stars) == 0
+        t.meta['filter'] = filt
+        t.meta['pixelscale_deg2'] = 1e-9
+        t.meta['pixelscale_arcsec'] = 0.03
+        tbls.append(t)
+    (tmp_path / 'catalogs').mkdir()
+    MC.merge_catalogs(tbls, catalog_type='basic', module='merged',
+                      ref_filter='f480m', iteration_label='m7',
+                      basepath=str(tmp_path), write_ecsv=True)
+    written = sorted((tmp_path / 'catalogs').glob('*_merged_m7*'))
+    assert len([p for p in written if 'oksep' in p.name]) == 1
+    assert len([p for p in written if p.suffix == '.ecsv']) == 1
+    for path in written:
+        out = Table.read(path)
+        star = np.round((out['skycoord_ref'].ra.deg - 266.0) / 0.01).astype(int)
+        for filt, missing in (('f212n', 3), ('f480m', 2)):
+            np.testing.assert_array_equal(out[f'mask_{filt}'], star == missing)
+            for flag in flags:
+                np.testing.assert_array_equal(out[f'{flag}_{filt}'], star == 0,
+                                              err_msg=f'{path.name} {flag}_{filt}')
+        if 'oksep' not in path.name:
+            assert sorted(star) == [0, 1, 2, 3]

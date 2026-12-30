@@ -211,7 +211,7 @@ Star versus extended emission
   sky_clean_{filter}
       True if the local background is consistent with dark sky. Such sources
       are kept on prominence and S/N alone, since extended emission cannot
-      mimic them there.
+      mimic them there. False where this filter has no detection of its own.
 
 Residual background (diagnostic; does not enter the flux)
   mean_modelsub_bkg_{filter}

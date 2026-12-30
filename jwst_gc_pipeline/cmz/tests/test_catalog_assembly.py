@@ -228,3 +228,18 @@ def test_vectorized_dedup_custom_rank_cols():
         t, 0.2, ['F212N_flux_jy'], field_col='obsid', rank_cols=('neg_priority',))
     assert list(keep) == [False, True]
     assert also_in[1] == 'tileA'
+
+
+def test_flag_missing_from_one_field_is_false_in_the_written_fits(tmp_path):
+    """#1508: the outer vstack masks a flag one field's table lacks, and FITS
+    would store the masked entries as True."""
+    brick = _field([266.50, 266.51], [-28.80, -28.80])
+    brick['cmz_field'] = 'brick'
+    brick['sky_clean_f212n'] = [True, False]
+    sgrc = _field([266.70], [-28.90])
+    sgrc['cmz_field'] = 'sgrc'
+    out = CA.assemble([brick, sgrc])
+    CA.write_outputs(out, str(tmp_path / 'cmz'), formats=('fits',))
+    back = Table.read(tmp_path / 'cmz.fits')
+    assert list(back['cmz_field']) == ['brick', 'brick', 'sgrc']
+    assert list(back['sky_clean_f212n']) == [True, False, False]

@@ -60,6 +60,7 @@ DEFAULT_MERGE_MODULES = 'merged'
 # flags-based bgsub token is imported as ``_bgsub_token`` (this module calls it
 # with explicit booleans, matching the producer-side names).
 from jwst_gc_pipeline.frame_wcs import frame_wcs
+from jwst_gc_pipeline.photometry.column_utils import fill_masked_bool_columns
 from jwst_gc_pipeline.photometry.dedup_catalog import flag_complementary_splits
 from jwst_gc_pipeline.photometry.frame_pixel_area import (
     PIXAREF_KEY, DEG2_PER_SR, apply_frame_pixel_area,
@@ -1927,7 +1928,11 @@ def merge_catalogs(tbls, catalog_type='crowdsource', module='nrca',
         # carries it too, but the m8 forced fill copies this meta into an
         # untokened ..._resbgsub_m8 name, where the card is the only record.
         basetable.meta['PSFTOKEN'] = epsf_ or 'none'
-        # FITS can mishandle masked bool columns; force saturated flags to plain bool.
+        # FITS has no masked bool: astropy writes a masked entry as True.  Fill
+        # them (False; mask_<band> True) before the write (#1508); the other
+        # tables below are written from this one.
+        fill_masked_bool_columns(basetable)
+        # Saturated flags that arrive as floats become plain bool.
         for colname in basetable.colnames:
             if 'saturated' in colname:
                 col = basetable[colname]
@@ -1943,10 +1948,7 @@ def merge_catalogs(tbls, catalog_type='crowdsource', module='nrca',
         # NOTE: the .ecsv twin is a convenience copy of this FITS table.  The
         # cross-band run (run_manual_pipeline) skips it here and writes it with
         # cataloging.write_crossband_ecsv once the independent-detection
-        # columns have been added to the FITS (#1228).  FITS is known to
-        # mishandle masked columns (a masked bool can round-trip as plain
-        # True/False; see the saturated-flag coercion above), which is why
-        # that coercion happens before this write.
+        # columns have been added to the FITS (#1228).
         basetable.write(f"{tablename}.fits", overwrite=True)
         print(f"Done writing table {tablename}.fits in {time.time()-t0:0.1f} seconds", flush=True)
 
@@ -6169,6 +6171,15 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
                       f"(0.02-0.5 mag brighter; median "
                       f"{np.median(_dmag[_idx]):.3f} mag; uncertainty floored "
                       f"at half the adjustment)")
+    # A row corrected by an earlier call (the per-band merge runs before the
+    # cross-band one) already holds the wing-fit flux, so this call measures a
+    # zero shift and would drop the flag.  Keep it, with the total shift, unless
+    # this call replaced the row's flux (#1508).
+    if 'satclip_corr_mag' in cat.colnames:
+        _prev_mag = np.asarray(cat['satclip_corr_mag'], dtype=float)
+        _kept = np.isfinite(_prev_mag) & ~replaced_sat_
+        _clip_corr[_kept] = True
+        _clip_corr_mag[_kept] = np.nan_to_num(_clip_corr_mag[_kept]) + _prev_mag[_kept]
     if 'satstar_gate_rejected' in cat.colnames:
         cat.remove_column('satstar_gate_rejected')
     cat.add_column(_gate_rej, name='satstar_gate_rejected')

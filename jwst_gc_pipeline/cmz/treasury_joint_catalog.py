@@ -128,6 +128,13 @@ or rewritten input stops the build, as a failed overlap gate does; without the
 option the columns are absent and the ``.prov.json`` ``one_frame_ghost`` entry
 is null.  A flag, not a cut: no row, flux or position changes.
 
+Undetected-row flags (every build, #1508): ``sky_clean_<band>``,
+``satstar_gate_rejected_<band>``, ``satclip_corrected_<band>`` and
+``clip_fallback_<band>`` are set to ``False`` on rows without a detection of
+their own in the band (``reset_undetected_band_flags``); tables merged before
+#1508 carry them as ``True`` there.  The counts are printed per tile and kept in
+the ``.prov.json`` (``tiles.<obs>.undetected_flags_reset``).
+
 Output: ``<out-dir>/<version-tag>/gctreasury10678_joint_nircam.{fits,parquet}``
 plus a ``.prov.json`` sidecar recording input sha1s, the pipeline tag, the
 per-tile ``roll_corrected`` flag, the overlap-gate results, the dedup
@@ -172,6 +179,7 @@ from jwst_gc_pipeline.cmz import catalog_assembly as CA
 from jwst_gc_pipeline.cmz import one_frame_ghosts as OFG
 from jwst_gc_pipeline.cmz.frame_roll_lineage import (
     per_exposure_inputs, tile_frame_roll_state)
+from jwst_gc_pipeline.photometry.column_utils import fill_masked_bool_columns
 from jwst_gc_pipeline.photometry.interframe_overlap import (
     DEFAULT_OVERLAP_TOL_MAS, pairwise_overlap_offsets)
 from jwst_gc_pipeline.versioning.tags import get_pipeline_tag
@@ -1098,12 +1106,53 @@ def dedup_match_table(match_table, dedup_radius_arcsec=DEFAULT_DEDUP_RADIUS_ARCS
     return keep, also_in
 
 
+# Per-band flags that tables written before #1508 carry as True on every row the
+# band did not detect: the cross-band merge wrote their masked entries to FITS.
+# is_saturated / replaced_saturated / near_saturated were filled before the write.
+UNDETECTED_FALSE_FLAGS = ('sky_clean', 'satstar_gate_rejected',
+                          'satclip_corrected', 'clip_fallback')
+
+
+def reset_undetected_band_flags(table, bands):
+    """Set ``UNDETECTED_FALSE_FLAGS`` to ``False``, in place, on the rows of
+    ``table`` that have no detection of their own in the band (#1508).
+
+    Those rows are ``mask_<band> | forced_filled_<band>``.  The merge sets
+    ``mask_<band>`` where it matched no source of the band, and masks every
+    other column of the band there; the m8 forced fill clears it again on the
+    rows it detects, and marks those ``forced_filled_<band>``.  Every other row
+    holds the band's own measurement and keeps its flags, among them the
+    saturated-star rows and clip corrections of the cross-band
+    ``replace_saturated`` call.
+
+    A table with the flags but no ``mask_<band>`` raises ``KeyError``.
+
+    Returns ``{band: {flag: number of values reset}}``, all zero for a table
+    that is already right.
+    """
+    counts = {}
+    for band in bands:
+        flags = [f for f in UNDETECTED_FALSE_FLAGS
+                 if f'{f}_{band}' in table.colnames]
+        if not flags:
+            continue
+        undetected = _bool_array(table[f'mask_{band}'])
+        if f'forced_filled_{band}' in table.colnames:
+            undetected |= _bool_array(table[f'forced_filled_{band}'])
+        counts[band] = {}
+        for flag in flags:
+            reset = undetected & _bool_array(table[f'{flag}_{band}'])
+            table[f'{flag}_{band}'][reset] = False
+            counts[band][flag] = int(reset.sum())
+    return counts
+
+
 # ---------------------------------------------------------------------------
 # Gather phase: pull the FULL rows of the survivors, tile by tile
 # ---------------------------------------------------------------------------
 def gather_survivor_rows(tile_paths, match_table, keep, also_in_tiles,
                          satnbr_bands=None, halo_bands=None, halo_fwhm=None,
-                         ghost_bands=None, ghost_inputs=None):
+                         ghost_bands=None, ghost_inputs=None, flag_bands=None):
     """Re-read each tile's FULL table once, select only its surviving rows
     (by the ``tile_row`` indices recorded in ``match_table``), stamp
     ``also_in_tiles`` / ``joint_tile``, and vstack. Each tile's full table is
@@ -1125,6 +1174,9 @@ def gather_survivor_rows(tile_paths, match_table, keep, also_in_tiles,
     ``one_frame_ghost_columns``) the same way, with the counts of the tile
     (``one_frame_ghost_tile``) and the number of flagged rows kept
     (``one_frame_ghost_kept``).
+
+    ``flag_bands`` applies ``reset_undetected_band_flags`` to each tile's
+    surviving rows and records the counts (``undetected_flags_reset``).
     """
     obsid_arr = np.asarray(match_table['obsid'])
     tile_row_arr = np.asarray(match_table['tile_row'])
@@ -1142,6 +1194,11 @@ def gather_survivor_rows(tile_paths, match_table, keep, also_in_tiles,
         order = np.argsort(rows)
         full = Table.read(path)
         sel = full[rows[order]]
+        nreset = reset_undetected_band_flags(sel, flag_bands or ())
+        rows_in_out[obsid]['undetected_flags_reset'] = nreset
+        for band, by_flag in nreset.items():
+            print(f'undetected flags reset (#1508): tile {obsid} {band}: '
+                  + ', '.join(f'{f} {n}' for f, n in by_flag.items()), flush=True)
         if satnbr_bands:
             for name, arr in forced_satnbr_columns(full, satnbr_bands).items():
                 sel[name] = arr[rows[order]]
@@ -1171,6 +1228,8 @@ def gather_survivor_rows(tile_paths, match_table, keep, also_in_tiles,
     if not out_chunks:
         raise RuntimeError('no surviving rows in any tile -- nothing to assemble')
     combined = vstack(out_chunks, join_type='outer', metadata_conflicts='silent')
+    # a flag that one tile's table lacks is masked there (#1508)
+    fill_masked_bool_columns(combined)
     return combined, rows_in_out
 
 
@@ -1247,7 +1306,7 @@ def build_joint_catalog(input_dir, obsids=None,
     combined, rows_in_out = gather_survivor_rows(
         tile_paths, match_table, keep, also_in_tiles, satnbr_bands=satnbr_bands,
         halo_bands=halo_bands, halo_fwhm=halo_fwhm,
-        ghost_bands=ghost_bands, ghost_inputs=ghost_inputs)
+        ghost_bands=ghost_bands, ghost_inputs=ghost_inputs, flag_bands=bands)
     check_halo_ring_rows(combined, halo_bands)
     check_one_frame_ghost_rows(combined, ghost_bands)
 
