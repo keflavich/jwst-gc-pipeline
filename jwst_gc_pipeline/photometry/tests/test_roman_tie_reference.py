@@ -355,3 +355,68 @@ def test_frame_provenance_failures_fail_the_checkpoint(field, tmp_path):
                                   record_dir=str(tmp_path), context='prov')
     assert rec['passed'] is False
     assert any('Roman-tie frame provenance' in f for f in rec['failures'])
+
+
+def test_correction_actionable_rule():
+    bulk = dict(source='m2 ' + ac.REFERENCE_TIE_SOURCE_SUFFIX, dra_onsky_mas=0.1, ddec_onsky_mas=0.0)
+    small = dict(source='exposure consensus', exposure=3, dra_onsky_mas=3.0, ddec_onsky_mas=0.0)
+    big = dict(source='exposure consensus', exposure=3, dra_onsky_mas=3.0, ddec_onsky_mas=3.0)
+    assert ac.roman_tie_correction_actionable(bulk, 4.0) is True          # bulk never floored
+    assert ac.roman_tie_correction_actionable(small, 4.0) is False
+    assert ac.roman_tie_correction_actionable(big, 4.0) is True           # 4.24 mas
+    for bad in (dict(small, dra_onsky_mas=float('nan')), dict(small, ddec_onsky_mas=None),
+                {k: v for k, v in small.items() if k != 'dra_onsky_mas'}):
+        assert ac.roman_tie_correction_actionable(bad, 4.0) is True       # unreadable is not sub-floor
+    assert ac._onsky_mas(dict(x=None), 'x') != ac._onsky_mas(dict(x=None), 'x')   # NaN, no TypeError
+
+
+def test_stage_checkpoint_passes_frame_problems_to_the_visit_checkpoint(field, tmp_path, monkeypatch):
+    """The provenance check must reach run_visit_checkpoint under roman_tie (and only then)."""
+    from types import SimpleNamespace
+    from jwst_gc_pipeline.photometry import cataloging
+    _write_tie_table(field['basepath'], 'F212N', field['ref_path'])
+    seen = {}
+
+    def fake_run(tables, stage, refcat=None, **kw):
+        seen['refcat'] = refcat
+        return dict(passed=True, failures=[], corrections=[], record_path=None)
+
+    monkeypatch.setattr(ac, 'run_visit_checkpoint', fake_run)
+    monkeypatch.setenv('ASTROM_SATSTAR_CONSENSUS', '0')
+    d = tmp_path / 'pipe'
+    d.mkdir()
+    stem = 'jw10678064001_02101_00001_nrcb1'
+    crf = _romtie_frame(d / f'{stem}_destreak_o064_crf.fits')                 # has a row, never tied
+    fn = str(tmp_path / 'f212n_nrcb1_m3.fits')
+    _write_cat(fn, field['ref_all'][:10])
+    with fits.open(fn, mode='update') as h:
+        h[1].header['FILENAME'] = crf
+    opts = SimpleNamespace(proposal_id=None, field=None, target=None)
+    monkeypatch.setenv(ac.ASTROM_REFERENCE_ENV, 'roman_tie')
+    cache = {'refcat': field['virac2']}
+    cataloging._measure_stage_checkpoint([fn], 'm3', 'merged', 'F212N', field['basepath'], field['basepath'],
+                                         opts, cache, '', '', False)
+    probs = seen['refcat']['romtie_frame_problems']
+    assert len(probs) == 1 and 'carries no Roman tie' in probs[0]
+    assert 'romtie_frame_problems' not in cache[('roman_tie', 'F212N')]    # per-call copy, cache untouched
+    monkeypatch.delenv(ac.ASTROM_REFERENCE_ENV)
+    cataloging._measure_stage_checkpoint([fn], 'm3', 'merged', 'F212N', field['basepath'], field['basepath'],
+                                         opts, {'refcat': field['virac2']}, '', '', False)
+    assert 'romtie_frame_problems' not in seen['refcat']
+
+
+def test_frame_provenance_other_branches(field, tmp_path):
+    keys = ['jw10678064001_02101_00001_nrcb1']
+    _write_tie_table(field['basepath'], 'F212N', field['ref_path'], frames=keys)
+    roman = ac.load_roman_tie_reference(field['basepath'], 'F212N')
+    d = tmp_path / 'pipe'
+    d.mkdir()
+    stray = 'jw10678064001_02101_00001_nrcb4'
+    tied_no_row = _cat_for(tmp_path / 'a.fits', _romtie_frame(d / f'{stray}_destreak_o064_crf.fits', key=stray,
+                                                              rid='abcdefabcdef', ref_sha1=roman['reference_sha1']))
+    assert any('has no row for it' in p for p in ac.roman_tie_frame_problems([tied_no_row], roman))
+    nofile = Table(dict(x=[1.0]))
+    nofile.write(tmp_path / 'b.fits')
+    assert any('no FILENAME header' in p for p in ac.roman_tie_frame_problems([str(tmp_path / 'b.fits')], roman))
+    gone = _cat_for(tmp_path / 'c.fits', str(d / f'{keys[0]}_destreak_o064_crf.fits'))     # never written
+    assert any('not found' in p for p in ac.roman_tie_frame_problems([gone], roman))

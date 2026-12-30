@@ -4219,6 +4219,27 @@ def load_roman_tie_reference(basepath, filtername, sparse_refcat=None):
                 sparse_source=sparse_source)
 
 
+def _onsky_mas(c, key):
+    """``c[key]`` as a float, NaN when absent or None (for messages and the floor test)."""
+    v = c.get(key)
+    return float("nan") if v is None else float(v)
+
+
+def roman_tie_correction_actionable(c, floor_mas):
+    """Is this m2 correction on ROMTIE frames a failure (True) or a sub-floor residual (False)?
+
+    The visit-consensus tie to the reference (``REFERENCE_TIE_SOURCE_SUFFIX`` in its
+    ``source``) is always actionable, as in cataloging's ``_floor_actionable_corrections``.
+    A per-exposure residual is actionable at ``hypot(dra, ddec) >= floor_mas``, and also
+    when that magnitude is not finite or not readable: an unreadable value must not pass
+    by being floored.
+    """
+    if REFERENCE_TIE_SOURCE_SUFFIX in str(c.get("source", "")):
+        return True
+    mag = np.hypot(_onsky_mas(c, "dra_onsky_mas"), _onsky_mas(c, "ddec_onsky_mas"))
+    return not (mag < floor_mas)
+
+
 def roman_tie_frame_problems(catalog_paths, roman_ref):
     """Frames of these per-frame catalogues that do not carry the tie being checked.
 
@@ -5614,11 +5635,7 @@ def run_visit_checkpoint(exposure_tables, stage, refcat=None, filtername=None,
             target if target is not None else _target_from_basepath(basepath))
 
         def _rt_actionable(c):
-            if REFERENCE_TIE_SOURCE_SUFFIX in str(c.get("source", "")):
-                return True
-            v = [c.get(k) for k in ("dra_onsky_mas", "ddec_onsky_mas")]
-            mag = np.hypot(*(np.nan if x is None else float(x) for x in v))
-            return not (mag < _rt_floor)
+            return roman_tie_correction_actionable(c, _rt_floor)
 
         roman_tie_subfloor = [c for c in corrections if not _rt_actionable(c)]
         if roman_tie_subfloor:
@@ -5634,7 +5651,7 @@ def run_visit_checkpoint(exposure_tables, stage, refcat=None, filtername=None,
                     if c.get("exposure") is not None else "the visit bulk")
             failures.append(
                 f"{c['visit']} {c['filtername']}: {what} is "
-                f"({c['dra_onsky_mas']:+.2f},{c['ddec_onsky_mas']:+.2f}) mas off "
+                f"({_onsky_mas(c, 'dra_onsky_mas'):+.2f},{_onsky_mas(c, 'ddec_onsky_mas'):+.2f}) mas off "
                 f"({c['source']}) on ROMTIE frames, which an offsets-table "
                 f"correction cannot move -- re-measure the Roman frame tie "
                 f"({refcat.get('reference_table')}) instead")
