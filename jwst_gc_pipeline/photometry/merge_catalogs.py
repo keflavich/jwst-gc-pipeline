@@ -75,6 +75,9 @@ from jwst_gc_pipeline.photometry.satstar_phase_selection import (
     satstar_frame_variant, satstar_phase_rank, satstar_phase_selection_signature,
     select_rejected_for_catalogs, select_satstar_phase_files)
 from jwst_gc_pipeline.mast_names import jw_prefix
+from jwst_gc_pipeline.photometry.satstar_merge_c0 import (
+    META_SOURCE as C0_META_SOURCE, c0_gates, c0_pair_mask, c0_spec,
+    measure_c0, record_c0, resolve_c0, reused_c0, scale_satstar_fluxes)
 from jwst_gc_pipeline.photometry.wingcal import (
     MIN_RATIO as WINGCAL_MIN_RATIO, interp_wingcal_ratio,
     passes_se_gate as wingcal_passes_se_gate,
@@ -5603,6 +5606,61 @@ def _rescale_derived_photometry(cat, idx, flux_ratio, rel_err):
             np.asarray(cat['emag_ab'], float)[idx])
 
 
+def _apply_merge_c0(cat, satstar_cat, filtername, idx_cat, idx_sat, radius,
+                    fallback, environ=None):
+    """Scale ``satstar_cat``'s fluxes by the band's C0 (satstar_merge_c0) and
+    record it in ``cat.meta``.
+
+    ``idx_cat``/``idx_sat`` are the one-to-one pairs before the faint guard.
+    A C0 that an earlier call recorded for this band in ``cat.meta`` (the
+    per-band call, seen again by the cross-band call) is reused unchanged, so
+    the rows that call wrote get the same flux again.
+    """
+    flux_err_colname = ('flux_err' if 'flux_err' in satstar_cat.colnames
+                        else 'flux_unc')
+    band = str(filtername).upper()
+    reused = reused_c0(cat.meta, filtername)
+    if reused is not None:
+        print(f"replace_saturated: {band} satstar flux scale C0 = "
+              f"{reused:.4f} reused from the catalog "
+              f"({cat.meta.get(C0_META_SOURCE, '?')} in the per-band merge)",
+              flush=True)
+        scale_satstar_fluxes(satstar_cat, reused, flux_err_colname)
+        return reused
+    min_pairs, max_se, rmask_max = c0_gates(environ)
+    cfcol = ('flux' if 'flux' in cat.colnames
+             else ('flux_fit' if 'flux_fit' in cat.colnames else None))
+    dm_sel = np.array([], float)
+    if (cfcol is not None and len(idx_cat)
+            and 'wingcal_rmask' in satstar_cat.colnames):
+        sep = cat['skycoord'][idx_cat].separation(
+            satstar_cat['skycoord_fit'][idx_sat]).to_value(u.arcsec)
+        already = (np.asarray(cat['replaced_saturated'], bool)[idx_cat]
+                   if 'replaced_saturated' in cat.colnames else None)
+        ok, dm = c0_pair_mask(
+            np.asarray(cat[cfcol], float)[idx_cat],
+            np.asarray(satstar_cat['flux_fit'], float)[idx_sat],
+            np.asarray(satstar_cat['wingcal_rmask'], float)[idx_sat],
+            sep, u.Quantity(radius, u.arcsec).value, already, rmask_max)
+        dm_sel = dm[ok]
+        if 'flags' in cat.colnames and ok.any():
+            _f0 = ok & (np.asarray(cat['flags'])[idx_cat] == 0)
+            if _f0.any():
+                print(f"replace_saturated: {band} C0 pairs with daophot "
+                      f"flags == 0: {int(_f0.sum())}/{int(ok.sum())}, median "
+                      f"m_sat - m_dao {np.median(dm[_f0]):+.4f} mag",
+                      flush=True)
+    measured, med, n, se = measure_c0(dm_sel)
+    factor, source = resolve_c0(measured, n, se, fallback, min_pairs, max_se)
+    print(f"replace_saturated: {band} satstar flux scale C0: {n} unmasked "
+          f"pair(s) (rmask <= {rmask_max:g} px), median m_sat - m_dao "
+          f"{med:+.4f} mag (SE {se:.4f}; gates n >= {min_pairs}, SE <= "
+          f"{max_se:g}); applied C0 = {factor:.4f} ({source})", flush=True)
+    record_c0(cat.meta, filtername, factor, measured, n, se, source)
+    scale_satstar_fluxes(satstar_cat, factor, flux_err_colname)
+    return factor
+
+
 def replace_saturated(cat, filtername, radius=None, target='brick',
                       fwhm_basepath=None,
                       basepath='/blue/adamginsburg/adamginsburg/jwst/brick/',
@@ -5845,6 +5903,15 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
             _lost_sat = idx_sat[~_keep1]
             idx_cat = idx_cat[_keep1]
             idx_sat = idx_sat[_keep1]
+
+    # OPT-IN FLUX SCALE C0 (satstar_merge_c0, REPLACE_SATURATED_C0): put this
+    # band's satstar fluxes on the daophot scale before the faint guard and
+    # every write below, from the merge's own pairs of stars the satstar fit
+    # did not mask.  Default off: c0_spec is None and nothing here runs.
+    _c0 = c0_spec(filtername)
+    if _c0 is not None:
+        _apply_merge_c0(cat, satstar_cat, filtername, idx_cat, idx_sat,
+                        radius, _c0['fallback'])
 
     # FAINT-REPLACEMENT GUARD (2026-07-10): a satstar flux must EXCEED the
     # daophot flux it overwrites.  A truly saturated core CLIPS the daophot
