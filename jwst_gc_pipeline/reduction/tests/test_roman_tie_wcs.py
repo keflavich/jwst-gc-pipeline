@@ -59,7 +59,7 @@ def _C(rot_arcsec=3.0, scale_ppm=20.0, shear_ppm=8.0, shift_mas=(4.0, -3.0)):
     return np.array([[1 + s, th + k, shift_mas[0] / 1e3], [-th + k, 1 + s, shift_mas[1] / 1e3]])
 
 
-def _table(tmp_path, fn, C, ra0, dec0, frame=STEM, fp_offset_mas=0.0, name='ties.ecsv'):
+def _table(tmp_path, fn, C, ra0, dec0, frame=STEM, fp_offset_mas=0.0, name='ties.ecsv', meta=None):
     w, shape = _wcs(fn)
     fx, fy = RT.fingerprint_pixels(shape)
     fra, fdec = RT.fingerprint(w, fx, fy)
@@ -67,7 +67,9 @@ def _table(tmp_path, fn, C, ra0, dec0, frame=STEM, fp_offset_mas=0.0, name='ties
     row = dict(frame=frame, ra0=ra0, dec0=dec0, c11=C[0, 0], c12=C[0, 1], c13=C[0, 2], c21=C[1, 0], c22=C[1, 1],
                c23=C[1, 2], n=1234, rsig_mas=2.5, fp_x=fx, fp_y=fy, fp_ra=fra, fp_dec=fdec)
     p = tmp_path / name
-    Table(rows=[row]).write(p, format='ascii.ecsv', overwrite=True)
+    t = Table(rows=[row])
+    t.meta.update(meta or {})
+    t.write(p, format='ascii.ecsv', overwrite=True)
     return str(p)
 
 
@@ -165,15 +167,98 @@ def test_refuses_a_different_row_on_a_tied_frame(tmp_path):
         RT.ensure_roman_frame_tie(fn, tab2, verbose=False)
 
 
-def test_no_row_is_a_noop(tmp_path):
+def test_no_row_refused_at_measurement_is_a_noop(tmp_path):
     fn = _synthetic_frame(tmp_path / f'{STEM}_destreak.fits')
     _, _, before = _grid_sky(fn)
     tab = _table(tmp_path, fn, _C(), float(np.median(before[0])), float(np.median(before[1])),
-                 frame='jw10678063001_02101_00001_nrca2')
+                 frame='jw10678063001_02101_00001_nrca2',
+                 meta=dict(refused=[dict(file='f212n_nrca1_o063_visit001_exp00001_m7.fits',
+                                         crf=f'{STEM}_destreak_o063_crf.fits', ok=False, error='no peak')]))
     assert RT.ensure_roman_frame_tie(fn, tab, verbose=False) is None
     assert RT.MARKER not in fits.getheader(fn, ('SCI', 1))
     _, _, after = _grid_sky(fn)
     assert np.array_equal(before[0], after[0])
+
+
+def test_no_row_not_refused_raises(tmp_path):
+    """A table that neither ties nor refused the frame does not cover it: loud, frame untouched."""
+    fn = _synthetic_frame(tmp_path / f'{STEM}_destreak.fits')
+    _, _, before = _grid_sky(fn)
+    tab = _table(tmp_path, fn, _C(), float(np.median(before[0])), float(np.median(before[1])),
+                 frame='jw10678063001_02101_00001_nrca2', meta=dict(refused=[]))
+    with pytest.raises(RuntimeError, match='does not cover this frame'):
+        RT.ensure_roman_frame_tie(fn, tab, verbose=False)
+    assert RT.MARKER not in fits.getheader(fn, ('SCI', 1))
+
+
+def test_table_of_another_filter_raises(tmp_path):
+    fn = _synthetic_frame(tmp_path / f'{STEM}_destreak.fits')
+    with fits.open(fn, mode='update') as h:
+        h[0].header['FILTER'], h[0].header['PUPIL'] = 'F212N', 'CLEAR'
+    _, _, s0 = _grid_sky(fn)
+    ra0, dec0 = float(np.median(s0[0])), float(np.median(s0[1]))
+    bad = _table(tmp_path, fn, _C(), ra0, dec0, name='f480m.ecsv', meta=dict(filter='f480m'))
+    with pytest.raises(RuntimeError, match='not the Roman-tie table filter'):
+        RT.ensure_roman_frame_tie(fn, bad, verbose=False)
+    good = _table(tmp_path, fn, _C(), ra0, dec0, name='f212n.ecsv', meta=dict(filter='F212N'))
+    assert RT.ensure_roman_frame_tie(fn, good, verbose=False) is not None
+
+
+def test_reference_sha1_is_stamped(tmp_path):
+    fn = _synthetic_frame(tmp_path / f'{STEM}_destreak.fits')
+    _, _, s0 = _grid_sky(fn)
+    tab = _table(tmp_path, fn, _C(), float(np.median(s0[0])), float(np.median(s0[1])),
+                 meta=dict(reference_sha1='93e9f874' + '0' * 32))
+    RT.ensure_roman_frame_tie(fn, tab, verbose=False)
+    assert fits.getheader(fn, ('SCI', 1))['ROMTIREF'] == '93e9f874' + '0' * 32
+
+
+def test_crash_after_gwcs_save_fails_loud(tmp_path, monkeypatch):
+    """A crash between the datamodel save (tied GWCS on disk) and the marker write leaves PENDING set,
+    so the next pass refuses the frame instead of re-running the pre-tie steps on a tied GWCS."""
+    fn = _synthetic_frame(tmp_path / f'{STEM}_destreak.fits')
+    _, _, s0 = _grid_sky(fn)
+    tab = _table(tmp_path, fn, _C(), float(np.median(s0[0])), float(np.median(s0[1])))
+
+    class Crash(Exception):
+        pass
+
+    def boom(*a, **k):
+        raise Crash('simulated crash after the GWCS save')
+    monkeypatch.setattr(RT, 'sync_header_to_gwcs', boom)
+    with pytest.raises(Crash):
+        RT.ensure_roman_frame_tie(fn, tab, verbose=False)
+    h = fits.getheader(fn, ('SCI', 1))
+    assert h.get(RT.PENDING) is True and RT.MARKER not in h
+    _, _, s1 = _grid_sky(fn)
+    assert RT._sep_mas(s1[0], s1[1], s0[0], s0[1]).min() > 1.0     # the tied GWCS did reach disk
+    with pytest.raises(RuntimeError, match='pending'):
+        RT.roman_tie_applied(fn)
+    with pytest.raises(RuntimeError, match='pending'):
+        RT.ensure_roman_frame_tie(fn, tab, verbose=False)
+
+
+def test_fingerprint_sees_an_anti_diagonal_shear(tmp_path):
+    """x' = x + k (x - y) fixes the main diagonal; the off-diagonal fiducials must see it."""
+    fn = _synthetic_frame(tmp_path / f'{STEM}_destreak.fits', n=2048)
+    w, shape = _wcs(fn)
+    fx, fy = RT.fingerprint_pixels(shape)
+    ra0, dec0 = RT.fingerprint(w, fx, fy)
+    k = 10e-6
+    ra1, dec1 = RT.fingerprint(w, fx + k * (fx - fy), fy)
+    dev = RT._sep_mas(ra1, dec1, ra0, dec0)
+    assert dev.max() > RT.FP_TOL_MAS
+    diag = np.isclose(fx, fy)
+    assert dev[diag].max() < 1e-6          # the diagonal points alone are blind to it
+
+
+def test_frame_tie_env_is_strict(monkeypatch):
+    for v, want in (('1', True), ('0', False), ('', False)):
+        monkeypatch.setenv('ROMAN_FRAME_TIE', v)
+        assert RT.roman_frame_tie_enabled() is want
+    monkeypatch.setenv('ROMAN_FRAME_TIE', 'true')
+    with pytest.raises(ValueError, match='ROMAN_FRAME_TIE'):
+        RT.roman_frame_tie_enabled()
 
 
 def test_pending_frame_is_refused(tmp_path):

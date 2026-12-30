@@ -29,10 +29,17 @@ def _write_reference(path, coords, mags):
     fits.BinTableHDU.from_columns(cols).writeto(path, overwrite=True)
 
 
-def _write_tie_table(basepath, filtername, ref_path, sha1='auto', mag_range=(-9.6, -6.0)):
+def _write_tie_table(basepath, filtername, ref_path, sha1='auto', mag_range=(-9.6, -6.0),
+                     frames=('jw10678064001_02101_00001_nrcb1',), refused=()):
     os.makedirs(os.path.join(basepath, 'offsets'), exist_ok=True)
-    t = Table(dict(frame=['jw10678064001_02101_00001_nrcb1'], c11=[1.0]))
-    t.meta.update(reference=str(ref_path), ref_mag_range=list(mag_range), ref_parity='even')
+    n = len(frames)
+    cols = dict(frame=list(frames), ra0=[266.4] * n, dec0=[-28.9] * n,
+                c11=[1.0] * n, c12=[0.0] * n, c13=[0.0] * n, c21=[0.0] * n, c22=[1.0] * n, c23=[0.0] * n,
+                fp_x=[[0.0, 1.0, 2.0]] * n, fp_y=[[0.0, 1.0, 2.0]] * n,
+                fp_ra=[[266.4] * 3] * n, fp_dec=[[-28.9] * 3] * n)
+    t = Table(cols)
+    t.meta.update(reference=str(ref_path), ref_mag_range=list(mag_range), ref_parity='even',
+                  refused=[dict(crf=f'{k}_destreak_o064_crf.fits', ok=False) for k in refused])
     if sha1 == 'auto':
         t.meta['reference_sha1'] = file_sha1(ref_path)
     elif sha1 is not None:
@@ -255,3 +262,96 @@ def test_crossfilter_anchor_uses_the_roman_list_and_refuses_two_lists(field, tmp
     cataloging._run_crossfilter_astrom_checkpoint(paths, field['basepath'], field['basepath'],
                                                   {'refcat': field['virac2']})
     assert seen['refcat'] is field['virac2']
+
+
+def test_m2_subfloor_exposure_residual_on_romtie_frames_is_recorded_not_failed(field, tmp_path):
+    """One exposure 3 mas off its visit: above the 2 mas consensus tolerance, below the gc-treasury
+    4 mas m2 floor.  Production passes it as sub-floor; the ROMTIE conversion must not fail it."""
+    _write_tie_table(field['basepath'], 'F212N', field['ref_path'])
+    roman = ac.load_roman_tie_reference(field['basepath'], 'F212N', sparse_refcat=field['virac2'])
+    tables = _tables(field, 0.0, 0.0)
+    t3 = _tables(field, 3.0, 0.0)[2]
+    tables[2] = t3
+    floored = ac.run_visit_checkpoint(tables, 'm2', refcat=roman, filtername='F212N', target='gc-treasury',
+                                      record_dir=str(tmp_path / 'floored'), context='romtie floor')
+    nofloor = ac.run_visit_checkpoint(tables, 'm2', refcat=roman, filtername='F212N', target=None,
+                                      record_dir=str(tmp_path / 'nofloor'), context='romtie no floor')
+    # without a floor the residual is a real ROMTIE failure (the control for the floored run)
+    assert nofloor['passed'] is False and any('ROMTIE frames' in f for f in nofloor['failures'])
+    assert floored['corrections'] == []
+    assert not [f for f in floored['failures'] if 'ROMTIE frames' in f]
+    sub = floored['roman_tie_subfloor_residuals']
+    assert len(sub) >= 1 and all(c.get('exposure') is not None for c in sub)
+
+
+def test_m2_bulk_on_romtie_frames_fails_even_under_the_floor(field, tmp_path):
+    _write_tie_table(field['basepath'], 'F212N', field['ref_path'])
+    roman = ac.load_roman_tie_reference(field['basepath'], 'F212N', sparse_refcat=field['virac2'])
+    rec = ac.run_visit_checkpoint(_tables(field, 3.0, 0.0), 'm2', refcat=roman, filtername='F212N',
+                                  target='gc-treasury', record_dir=str(tmp_path), context='romtie bulk')
+    assert rec['passed'] is False
+    assert any('the visit bulk' in f and 'ROMTIE frames' in f for f in rec['failures'])
+
+
+def _romtie_frame(path, key=None, rid=None, ref_sha1=None):
+    hdr = fits.Header()
+    if key is not None:
+        hdr['ROMTIE'] = True
+        hdr['ROMTIEID'] = rid
+        if ref_sha1 is not None:
+            hdr['ROMTIREF'] = ref_sha1
+    fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(np.zeros((2, 2)), header=hdr, name='SCI')]).writeto(path)
+    return str(path)
+
+
+def _cat_for(path, crf):
+    t = Table(dict(x=[1.0]))
+    t.write(path, overwrite=True)
+    with fits.open(path, mode='update') as h:
+        h[1].header['FILENAME'] = crf
+    return str(path)
+
+
+def test_frame_provenance(field, tmp_path):
+    from jwst_gc_pipeline.reduction.roman_tie_wcs import row_id
+    keys = ['jw10678064001_02101_00001_nrcb1', 'jw10678064001_02101_00001_nrcb2']
+    tab = _write_tie_table(field['basepath'], 'F212N', field['ref_path'], frames=keys,
+                           refused=['jw10678064001_02101_00001_nrcb3'])
+    roman = ac.load_roman_tie_reference(field['basepath'], 'F212N')
+    rows = {str(r['frame']): row_id(r) for r in Table.read(tab)}
+    sha = roman['reference_sha1']
+    d = tmp_path / 'pipe'
+    d.mkdir()
+
+    def crf(k, **kw):
+        return _romtie_frame(d / f'{k}_destreak_o064_crf.fits', **kw)
+
+    good = [_cat_for(tmp_path / 'c1.fits', crf(keys[0], key=keys[0], rid=rows[keys[0]], ref_sha1=sha)),
+            _cat_for(tmp_path / 'c2.fits', crf(keys[1], key=keys[1], rid=rows[keys[1]], ref_sha1=sha)),
+            _cat_for(tmp_path / 'c3.fits', crf('jw10678064001_02101_00001_nrcb3'))]     # refused: untied, OK
+    assert ac.roman_tie_frame_problems(good, roman) == []
+
+    (d / f'{keys[1]}_destreak_o064_crf.fits').unlink()
+    crf(keys[1], key=keys[1], rid=rows[keys[1]], ref_sha1='0' * 40)
+    assert any('reference sha1' in p for p in ac.roman_tie_frame_problems(good, roman))
+
+    (d / f'{keys[1]}_destreak_o064_crf.fits').unlink()
+    crf(keys[1], key=keys[1], rid='abcdefabcdef', ref_sha1=sha)
+    assert any('the table row is' in p for p in ac.roman_tie_frame_problems(good, roman))
+
+    (d / f'{keys[1]}_destreak_o064_crf.fits').unlink()
+    crf(keys[1])                                                   # has a row, never tied
+    assert any('carries no Roman tie' in p for p in ac.roman_tie_frame_problems(good, roman))
+
+    stray = _cat_for(tmp_path / 'c4.fits', crf('jw10678064001_02101_00001_nrcb4'))
+    assert any('not refused' in p for p in ac.roman_tie_frame_problems([stray], roman))
+
+
+def test_frame_provenance_failures_fail_the_checkpoint(field, tmp_path):
+    _write_tie_table(field['basepath'], 'F212N', field['ref_path'])
+    roman = ac.load_roman_tie_reference(field['basepath'], 'F212N', sparse_refcat=field['virac2'])
+    bad = dict(roman, romtie_frame_problems=['jw10678064001_02101_00001_nrcb1: carries no Roman tie'])
+    rec = ac.run_visit_checkpoint(_tables(field, 0.0, 0.0), 'm3', refcat=bad, filtername='F212N',
+                                  record_dir=str(tmp_path), context='prov')
+    assert rec['passed'] is False
+    assert any('Roman-tie frame provenance' in f for f in rec['failures'])

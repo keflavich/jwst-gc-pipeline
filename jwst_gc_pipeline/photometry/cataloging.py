@@ -10242,8 +10242,8 @@ def _measure_stage_checkpoint(fns, merge_label, module, filt, cut_bp, basepath,
     from astropy.table import vstack as _vstack
     from jwst_gc_pipeline.photometry.astrometry_checkpoint import (
         AstrometryRegressionError, attach_bulk_prior, load_roman_tie_reference,
-        resolve_tie_reference, roman_tie_reference_requested,
-        run_visit_checkpoint)
+        resolve_tie_reference, roman_tie_frame_problems,
+        roman_tie_reference_requested, run_visit_checkpoint)
 
     _chunk_re = _re.compile(r'_chunk\d+of\d+')
     groups = {}
@@ -10295,7 +10295,12 @@ def _measure_stage_checkpoint(fns, merge_label, module, filt, cut_bp, basepath,
         if _rkey not in refcat_cache:
             refcat_cache[_rkey] = load_roman_tie_reference(
                 basepath, filt, sparse_refcat=refcat)
-        tie_refcat = refcat_cache[_rkey]
+        # Per-call copy carrying THIS stage's frame-provenance check (the cached
+        # dict is shared across stages and modules): every frame must carry this
+        # table's row and reference sha1, or be one the measurement refused.
+        tie_refcat = dict(refcat_cache[_rkey],
+                          romtie_frame_problems=roman_tie_frame_problems(
+                              fns, refcat_cache[_rkey]))
         print(f"astrom checkpoint [{merge_label}] {filt}/{module}: reference = "
               f"Roman-tie list {tie_refcat['reference_path']} "
               f"(sha1 {tie_refcat['reference_sha1'][:12]}, {len(tie_refcat['all'])} "

@@ -266,3 +266,25 @@ def test_siblings_come_from_the_same_exposure_only(monkeypatch):
     ties = R._tie_frames(items, ref, rxi, reta, rb, tree, 0.1, 20.0, 50, 'linear')
     assert ties[2] is None
     assert '0 tied sibling detector(s) in the exposure' in items[2][3]['error']
+
+
+def test_corner_error_grows_when_pairs_bunch_in_one_corner():
+    """corner_err_mas / n_quad_min report extrapolation that cv_rsig cannot see."""
+    rng = np.random.default_rng(21)
+    rx, ry = rng.uniform(0, 60, 4000), rng.uniform(0, 60, 4000)
+    tree = cKDTree(np.c_[rx, ry])
+    # spread: every star of the frame has a counterpart
+    noise = 0.009 / np.sqrt(2)
+    fx, fy = rx + rng.normal(0, noise, rx.size), ry + rng.normal(0, noise, ry.size)
+    sel = rng.choice(rx.size, 300, replace=False)
+    _, spread, _ = R.tie_frame(fx[sel], fy[sel], rx, ry, tree, (0.0, 0.0))
+    # bunched: the frame still spans 0-60", but only stars in a 15" corner have counterparts
+    corner = np.flatnonzero((rx < 15) & (ry < 15))[:120]
+    far = rng.choice(np.flatnonzero((rx > 20) | (ry > 20)), 180, replace=False)
+    bx = np.r_[fx[corner], rng.uniform(0, 60, far.size)]
+    by = np.r_[fy[corner], rng.uniform(0, 60, far.size)]
+    bx[corner.size:] = np.where(bx[corner.size:] < 20, bx[corner.size:] + 25, bx[corner.size:])
+    _, bunched, _ = R.tie_frame(bx, by, rx, ry, tree, (0.0, 0.0))
+    assert spread['n_quad_min'] > 40 and bunched['n_quad_min'] == 0
+    assert np.isfinite(spread['corner_err_mas']) and spread['corner_err_mas'] < 2.0
+    assert bunched['corner_err_mas'] > 3 * spread['corner_err_mas']

@@ -4219,6 +4219,59 @@ def load_roman_tie_reference(basepath, filtername, sparse_refcat=None):
                 sparse_source=sparse_source)
 
 
+def roman_tie_frame_problems(catalog_paths, roman_ref):
+    """Frames of these per-frame catalogues that do not carry the tie being checked.
+
+    ``roman_ref``: a ``load_roman_tie_reference`` dict.  The checkpoint
+    measures ROMTIE frames against the list named by the tie table it resolves
+    NOW; that is only a check of the frames if they were tied from that same
+    table and list.  Each frame (the catalogue's ``FILENAME``) must either
+    carry ``ROMTIEID`` = its row's id in that table and ``ROMTIREF`` = the
+    list's sha1, or have no row because the measurement refused it (table meta
+    ``refused``; it keeps the offsets-table frame).  Returns a list of problem
+    strings, empty when every frame is consistent.
+    """
+    from astropy.io import fits
+    from jwst_gc_pipeline.reduction.roman_tie_wcs import (
+        MARKER, _refused_keys, frame_key, read_table, row_id)
+
+    t = read_table(roman_ref['reference_table'])
+    rows = {str(r['frame']): row_id(r) for r in t}
+    refused = _refused_keys(t)
+    want_sha = str(roman_ref['reference_sha1'])[:40]
+    problems, seen = [], set()
+    for p in sorted(catalog_paths):
+        crf = fits.getheader(p, 1).get('FILENAME')
+        if not crf:
+            problems.append(f"{os.path.basename(p)}: no FILENAME header, frame tie not verifiable")
+            continue
+        if crf in seen:
+            continue
+        seen.add(crf)
+        if not os.path.exists(crf):
+            problems.append(f"{os.path.basename(p)}: frame {crf} not found, frame tie not verifiable")
+            continue
+        key = frame_key(crf)
+        h = fits.getheader(crf, ('SCI', 1))
+        if key not in rows:
+            if h.get(MARKER):
+                problems.append(f"{key}: carries Roman tie {h.get('ROMTIEID')} but "
+                                f"{roman_ref['reference_table']} has no row for it")
+            elif key not in refused:
+                problems.append(f"{key}: no Roman tie and no row in {roman_ref['reference_table']} "
+                                f"(and not refused there)")
+            continue
+        if not h.get(MARKER):
+            problems.append(f"{key}: has a row in {roman_ref['reference_table']} but the frame "
+                            f"carries no Roman tie (was ROMAN_FRAME_TIE=1 set at reduction?)")
+        elif h.get('ROMTIEID') != rows[key]:
+            problems.append(f"{key}: carries Roman tie {h.get('ROMTIEID')}, the table row is {rows[key]}")
+        elif h.get('ROMTIREF') != want_sha:
+            problems.append(f"{key}: tied against reference sha1 {h.get('ROMTIREF')}, "
+                            f"checkpoint reference is {want_sha}")
+    return problems
+
+
 def _m2_reference_identity(record_dir, filtername, visit, obs_token=""):
     """(reference_kind, reference_sha1) of this visit's m2 reference tie, or None
     without an m2 record / tie.  A record that predates ``reference_kind`` is
@@ -5538,6 +5591,42 @@ def run_visit_checkpoint(exposure_tables, stage, refcat=None, filtername=None,
     # next regeneration refuse the frame.  An offset this checkpoint would
     # have corrected is therefore a FAILURE of the tie (re-measure it), and the
     # record carries no corrections.
+    #
+    # The field's m2 correction floor (m2_correction_floors; gc-treasury
+    # 4.0 mas) applies here as it would in cataloging: a per-exposure residual
+    # under the floor is the table-inexpressible per-detector class, recorded
+    # but not a failure.  Without this, the conversion below would fail at m2 a
+    # tile whose production run passes with the same residuals as sub-floor.
+    # The visit-consensus tie to the reference is always actionable (as in
+    # `_floor_actionable_corrections`), and a non-finite magnitude counts as
+    # actionable, so neither can pass by being floored.
+    if (refcat is not None and refcat.get("reference_kind") == REFERENCE_KIND_ROMAN_TIE
+            and refcat.get("romtie_frame_problems")):
+        _fp = refcat["romtie_frame_problems"]
+        for msg in _fp:
+            failures.append(f"Roman-tie frame provenance: {msg}")
+        print(f"ASTROM CHECKPOINT [{stage}] FAIL: {len(_fp)} frame(s) do not carry the Roman "
+              f"tie of {refcat.get('reference_table')}; first: {_fp[0]}", flush=True)
+    roman_tie_subfloor = None
+    if (correcting and corrections and refcat is not None
+            and refcat.get("reference_kind") == REFERENCE_KIND_ROMAN_TIE):
+        _rt_floor, _rt_floor_source = m2_correction_floor(
+            target if target is not None else _target_from_basepath(basepath))
+
+        def _rt_actionable(c):
+            if REFERENCE_TIE_SOURCE_SUFFIX in str(c.get("source", "")):
+                return True
+            v = [c.get(k) for k in ("dra_onsky_mas", "ddec_onsky_mas")]
+            mag = np.hypot(*(np.nan if x is None else float(x) for x in v))
+            return not (mag < _rt_floor)
+
+        roman_tie_subfloor = [c for c in corrections if not _rt_actionable(c)]
+        if roman_tie_subfloor:
+            print(f"ASTROM CHECKPOINT [{stage}]: {len(roman_tie_subfloor)} "
+                  f"per-exposure residual(s) on ROMTIE frames under the "
+                  f"{_rt_floor} mas correction floor ({_rt_floor_source}): "
+                  f"recorded, not failures", flush=True)
+        corrections = [c for c in corrections if _rt_actionable(c)]
     if (correcting and corrections and refcat is not None
             and refcat.get("reference_kind") == REFERENCE_KIND_ROMAN_TIE):
         for c in corrections:
@@ -5587,6 +5676,8 @@ def run_visit_checkpoint(exposure_tables, stage, refcat=None, filtername=None,
                       # now raises it automatically, which makes that worse.
                       correction_floor_mas=_floor_mas,
                       correction_floor_source=_floor_source))
+    if roman_tie_subfloor is not None:
+        record["roman_tie_subfloor_residuals"] = roman_tie_subfloor
     if record_dir:
         _write_record(record_dir, _record_name(stage, filtername, obs_token),
                       record)

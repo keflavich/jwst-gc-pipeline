@@ -23,11 +23,15 @@ each frame, keyed by its exposure+detector stem
   eta' = c21 xi + c22 eta + c23, gnomonic about (ra0, dec0), arcsec,
   xi east, eta north;
 * a FINGERPRINT of the WCS the map was measured on: the sky position
-  (``fp_ra``, ``fp_dec``) of three fiducial pixels (``fp_x``, ``fp_y``).
+  (``fp_ra``, ``fp_dec``) of five fiducial pixels (``fp_x``, ``fp_y``; centre and near each corner).
 
 :func:`ensure_roman_frame_tie` applies the row to the frame on disk:
 
-* no row for the frame: nothing happens (the frame keeps its production tie);
+* the table is for another filter (meta ``filter`` vs the frame's FILTER/PUPIL): refused;
+* no row for the frame, and the measurement refused it (meta ``refused``): nothing
+  happens (the frame keeps its offsets-table tie);
+* no row, and not refused: refused -- the table does not cover the frame, and a
+  mosaic of Roman-tied and untied frames would pass every check silently;
 * the frame already carries this row (``ROMTIEID``): nothing happens;
 * the frame carries a DIFFERENT row: refused.  The maps are measured on the
   pre-tie WCS, so a re-measured map belongs on a frame regenerated from _cal;
@@ -41,8 +45,10 @@ each frame, keyed by its exposure+detector stem
   tangent plane, so no axis or sign convention has to be assumed, and the
   result is verified on that grid (``VERIFY_TOL_MAS``) before anything is
   written.  The FITS SIP header is re-synced, and ``ROMTIE*`` keywords record
-  the row.  A pending flag set before the GWCS write and cleared with the
-  marker makes a mid-write crash fail loud instead of double-applying.
+  the row (``ROMTIREF`` = the reference list's sha1, which the roman_tie
+  checkpoint compares).  A pending flag written before the datamodel that
+  saves the GWCS is opened, and cleared with the marker, makes a mid-write
+  crash fail loud instead of double-applying.
 
 A frame that carries the tie is FINAL: ``fix_alignment`` skips its DVA,
 placement, filter-frame, roll and offsets-table steps (:func:`roman_tie_applied`),
@@ -74,7 +80,11 @@ MARKER = 'ROMTIE'
 PENDING = 'ROMTIEPD'
 FP_TOL_MAS = 0.1
 VERIFY_TOL_MAS = 0.02
-FP_FRACTIONS = ((0.5, 0.5), (0.1, 0.1), (0.9, 0.9))
+# Centre + four points near the corners.  Three points on the main diagonal (the first version) leave a
+# 2-parameter blind spot: a detector-plane shear that fixes the diagonal (x' = x + k (x - y)) moves the
+# anti-diagonal corners by 0.5-0.6 mas at k = 10 ppm with no fingerprint change.  The apply reads the
+# fiducials from the row (fp_x, fp_y), so a table written with three points still applies.
+FP_FRACTIONS = ((0.5, 0.5), (0.1, 0.1), (0.9, 0.9), (0.1, 0.9), (0.9, 0.1))
 COEFFS = ('c11', 'c12', 'c13', 'c21', 'c22', 'c23')
 KEY_RE = re.compile(r'(jw\d{11}_\d{5}_\d{5}_nrc[ab](?:[1-5]|long))', re.IGNORECASE)
 
@@ -175,7 +185,32 @@ def resolve_table_path(basepath, filtername):
 
 
 def roman_frame_tie_enabled():
-    return os.environ.get('ROMAN_FRAME_TIE', '0') == '1'
+    """``ROMAN_FRAME_TIE``: '1' on; unset, '' or '0' off; anything else raises (a 'true' must not read as off)."""
+    v = os.environ.get('ROMAN_FRAME_TIE', '').strip()
+    if v in ('', '0'):
+        return False
+    if v == '1':
+        return True
+    raise ValueError(f"ROMAN_FRAME_TIE={v!r}: use '1' (on) or '0'/unset (off)")
+
+
+def _refused_keys(t):
+    """Frame keys the measurement refused (table meta 'refused'); they keep the offsets-table frame."""
+    keys = set()
+    for f in t.meta.get('refused') or []:
+        for name in (f.get('crf'), f.get('file')):
+            if name:
+                try:
+                    keys.add(frame_key(name))
+                except ValueError:
+                    continue
+    return keys
+
+
+def _frame_filters(fn):
+    """Lower-case FILTER and PUPIL of a frame (primary header)."""
+    h0 = fits.getheader(fn, ext=0)
+    return {str(h0.get(k, '')).strip().lower() for k in ('FILTER', 'PUPIL')} - {''}
 
 
 def roman_tie_applied(fn):
@@ -191,11 +226,22 @@ def ensure_roman_frame_tie(fn, table_path, verbose=True):
     """Apply this frame's Roman-tie row (see module docstring).  Returns the row id applied, or None."""
     key = frame_key(fn)
     t = read_table(table_path)
+    tfilt = str(t.meta.get('filter') or '').strip().lower()
+    if tfilt:
+        ffilt = _frame_filters(fn)
+        if ffilt and tfilt not in ffilt:
+            raise RuntimeError(f'{fn}: frame filter {sorted(ffilt)} is not the Roman-tie table filter {tfilt!r} '
+                               f'({table_path}); ROMAN_FRAME_TIE_TABLE applies to one filter only')
     sel = np.flatnonzero(np.array([str(k) for k in t['frame']]) == key)
     if len(sel) == 0:
-        if verbose:
-            print(f'Roman frame tie: no row for {key} in {table_path}; {fn} keeps its production tie', flush=True)
-        return None
+        if key in _refused_keys(t):
+            if verbose:
+                print(f'Roman frame tie: {key} was REFUSED at measurement ({table_path} meta refused); '
+                      f'{fn} keeps the offsets-table frame', flush=True)
+            return None
+        raise RuntimeError(f'{fn}: no Roman-tie row for {key} in {table_path}, and the measurement did not refuse it '
+                           f'(not in meta refused): the table does not cover this frame. Re-measure with this '
+                           f"frame's catalogue, or unset ROMAN_FRAME_TIE for this run.")
     row = t[sel[0]]
     rid = row_id(row)
     hdr = fits.getheader(fn, ext=('SCI', 1))
@@ -211,9 +257,12 @@ def ensure_roman_frame_tie(fn, table_path, verbose=True):
                            f'map belongs on a frame regenerated from _cal (the map was measured on the pre-tie WCS)')
 
     from jwst.datamodels import ImageModel
-    fa = ImageModel(fn)
-    w0 = fa.meta.wcs
-    shape = fa.data.shape
+    # Read-only pass: fingerprint gate and tied GWCS, nothing written (a refusal leaves the frame as it was).
+    with ImageModel(fn) as fa:
+        w0 = fa.meta.wcs
+        shape = fa.data.shape
+        wi = fa.meta.wcsinfo
+        wcsinfo = {'v2_ref': wi.v2_ref, 'v3_ref': wi.v3_ref, 'roll_ref': wi.roll_ref}
     fp_ra, fp_dec = fingerprint(w0, np.ravel(row['fp_x']), np.ravel(row['fp_y']))
     fp_dev = float(np.max(_sep_mas(fp_ra, fp_dec, np.ravel(row['fp_ra']), np.ravel(row['fp_dec']))))
     if not fp_dev <= FP_TOL_MAS:
@@ -221,16 +270,17 @@ def ensure_roman_frame_tie(fn, table_path, verbose=True):
                            f'(> {FP_TOL_MAS} mas at the fiducial pixels). The frame changed after the measurement; '
                            f're-measure the tie on its current crf/catalogue.')
     C = np.array([[row['c11'], row['c12'], row['c13']], [row['c21'], row['c22'], row['c23']]], float)
-    wi = fa.meta.wcsinfo
-    w1, worst = tied_wcs(w0, {'v2_ref': wi.v2_ref, 'v3_ref': wi.v3_ref, 'roll_ref': wi.roll_ref}, C,
-                         float(row['ra0']), float(row['dec0']), shape)
+    w1, worst = tied_wcs(w0, wcsinfo, C, float(row['ra0']), float(row['dec0']), shape)
 
+    # PENDING goes on disk BEFORE the datamodel that writes the GWCS is opened: ImageModel.save rewrites
+    # the file from the header it read, so a flag written after the open would be erased by the save,
+    # and a crash between the save and the marker write below would leave a tied GWCS with no flag.
     with fits.open(fn, mode='update') as hdul:
         hdul['SCI'].header[PENDING] = (True, 'Roman frame tie apply in progress')
-    fa.meta.oldwcs = copy.copy(w0)
-    fa.meta.wcs = w1
-    fa.save(fn, overwrite=True)
-    fa.close()
+    with ImageModel(fn) as fa:
+        fa.meta.oldwcs = copy.copy(fa.meta.wcs)
+        fa.meta.wcs = w1
+        fa.save(fn, overwrite=True)
 
     x, y = _grid(shape, n=5)
     ra_b, dec_b = w0(x, y)
@@ -243,6 +293,9 @@ def ensure_roman_frame_tie(fn, table_path, verbose=True):
         h[MARKER] = (True, 'per-frame Roman F213 tie applied (#1468)')
         h['ROMTIEID'] = (rid, 'Roman-tie table row id')
         h['ROMTIETB'] = (os.path.basename(str(table_path))[:68], 'Roman-tie table')
+        if t.meta.get('reference_sha1'):
+            # lets a later check confirm the frames carry the reference the checkpoint compares against
+            h['ROMTIREF'] = (str(t.meta['reference_sha1'])[:40], 'Roman-tie reference sha1')
         h['ROMTIERA'] = (float(row['ra0']), '[deg] Roman-tie map tangent point RA')
         h['ROMTIEDE'] = (float(row['dec0']), '[deg] Roman-tie map tangent point Dec')
         for k in COEFFS:

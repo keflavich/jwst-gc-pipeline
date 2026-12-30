@@ -217,7 +217,22 @@ def tie_frame(xi, eta, ref_xi, ref_eta, ref_tree, bulk_arcsec, radii=(0.10, 0.06
         cv[name] = [float(_robust_sigma(res[:, 0])), float(_robust_sigma(res[:, 1]))]
     a, b = C[0, 0] - 1.0, C[0, 1]
     c, e = C[1, 0], C[1, 1] - 1.0
+    # Precision and coverage of the map over the frame (reported, not gated): the predicted 1-sigma
+    # error of the fitted map at the corners of the box spanned by ALL the frame's candidate stars
+    # (an over-estimate of the frame footprint for a rotated frame), and the fewest final pairs in
+    # one quadrant of that box.  cv_rsig cannot see extrapolation, because its held-out stars come
+    # from the same patch as the fit.
+    A = np.c_[xi[ii], eta[ii], np.ones(len(ii))]
+    ata_inv = np.linalg.inv(A.T @ A)
+    cx = np.array([np.nanmin(xi), np.nanmax(xi)])
+    cy = np.array([np.nanmin(eta), np.nanmax(eta)])
+    corners = np.array([[px, py, 1.0] for px in cx for py in cy])
+    lever = np.sqrt(np.einsum('ij,jk,ik->i', corners, ata_inv, corners))
+    corner_err = float(rsig * np.max(lever))
+    mx, my = 0.5 * cx.sum(), 0.5 * cy.sum()
+    quad = [int(np.sum(((xi[ii] >= mx) == qx) & ((eta[ii] >= my) == qy))) for qx in (False, True) for qy in (False, True)]
     info.update(n_used=int(len(ii)), rms_mas=[float(rx.std()), float(ry.std())],
+                corner_err_mas=corner_err, n_quad_min=int(min(quad)),
                 rsig_mas=[float(_robust_sigma(rx)), float(_robust_sigma(ry))],
                 err_shift_mas=[float(rx.std() / np.sqrt(len(ii))), float(ry.std() / np.sqrt(len(ii)))],
                 shift_mas=[float(shift[0] * 1e3), float(shift[1] * 1e3)],
@@ -518,11 +533,13 @@ def wcs_table_rows(tile, paths, ref, filt, tie_qmax=0.1, tie_qpct=20.0, keep_qma
                          n=int(info['n_used']), rsig_mas=float(max(info['rsig_mas'])),
                          shift_x_mas=info['shift_mas'][0], shift_y_mas=info['shift_mas'][1],
                          rot_arcsec=info['rot_arcsec'], scale_ppm=info['scale_ppm'],
+                         corner_err_mas=info['corner_err_mas'], n_quad_min=info['n_quad_min'],
                          fp_x=fpx, fp_y=fpy, fp_ra=fra, fp_dec=fdec,
                          catalog=os.path.basename(f['path']), crf=os.path.basename(f['crf']),
                          cat_vs_crf_mas=f['cat_vs_crf_mas'], bulk_source=flog['bulk_source'],
                          catalog_mtime=f['catalog_mtime']))
-        flog.update(ok=True, **{k: info[k] for k in ('n_used', 'rsig_mas', 'shift_mas', 'rot_arcsec', 'scale_ppm')})
+        flog.update(ok=True, **{k: info[k] for k in ('n_used', 'rsig_mas', 'shift_mas', 'rot_arcsec', 'scale_ppm',
+                                                      'corner_err_mas', 'n_quad_min')})
         flogs.append(flog)
     return rows, flogs
 
