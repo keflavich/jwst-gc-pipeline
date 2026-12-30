@@ -172,7 +172,7 @@ def test_on_scales_every_satstar_flux_of_the_band(tmp_path, monkeypatch,
                                np.asarray(off['flux_jy'])[rep] * factor,
                                rtol=1e-12)
     # the errors scale with the flux
-    ec = 'dflux' if fc == 'flux' else 'flux_err'
+    ec = 'dflux' if 'dflux' in on.colnames else 'flux_err'
     np.testing.assert_allclose(np.asarray(on[ec])[rep],
                                np.asarray(off[ec])[rep] * factor, rtol=1e-12)
     np.testing.assert_allclose(np.asarray(on['eflux_jy'])[rep],
