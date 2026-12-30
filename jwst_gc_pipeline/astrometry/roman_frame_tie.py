@@ -27,7 +27,9 @@ as a median of nearest-neighbour pairs (CLAUDE.md astrometry rule #1).  That pea
 only SEEDS the same-star fit: matching starts at 100 mas around it, well above
 the few-mas histogram bias against a dense reference and well below the ~1"
 nearest-neighbour spacing.  A fit whose residual scatter exceeds
-``max_rsig_mas`` (random pairs inside 40 mas scatter ~20 mas) is refused.
+``max_rsig_mas`` (random pairs inside 40 mas scatter ~20 mas) is refused.  A frame
+whose own histogram has no confirmed peak is seeded from the same-star shifts of the
+tied detectors of its exposure instead (``sibling_seed``), and must pass the same cut.
 
 Usage::
 
@@ -43,7 +45,9 @@ were made, pass ``--crf-dir <dir of the regenerated crf>``: the map must be meas
 will be applied on top of, or ``roman_tie_wcs`` refuses the frame (fingerprint check).
 """
 import argparse
+import datetime
 import glob
+import hashlib
 import json
 import os
 import re
@@ -59,7 +63,8 @@ from jwst_gc_pipeline.photometry.astrometry_offsets import measure_offset
 from jwst_gc_pipeline.reduction.roll_correction import _tangent, _untangent
 
 __all__ = ['tangent_arcsec', 'untangent_arcsec', 'parse_frame_name', 'fit_linear', 'apply_linear',
-           'measure_bulk', 'tie_frame', 'collate', 'run_tile', 'regenerated_crf', 'wcs_table_rows', 'main']
+           'measure_bulk', 'sibling_seed', 'tie_frame', 'collate', 'run_tile', 'regenerated_crf', 'wcs_table_rows',
+           'file_sha1', 'read_reference', 'main']
 
 RAD2AS = 206264.80624709636
 FRAME_RE = re.compile(r'^(?P<filt>f\d+[nmw])_(?P<det>nrc[ab](?:[1-5]|long))_(?P<tile>o\d{3})_visit(?P<visit>\d{3})_'
@@ -73,6 +78,16 @@ BULK_REF_MARGIN_ARCSEC = 65.0
 # 4.6 s for 600); 600 still gives peak contrast ~60 against the floor of 5
 BULK_NMAX = 600
 MAX_RSIG_MAS = 10.0
+# A frame whose OWN bulk histogram is refused (no confirmed peak; 33 of 3136 F212N frames over the
+# 66 Treasury tiles, contrast 7-9, all four nrcb detectors of o113 exposure 1) is seeded instead from
+# the same-star shifts of the other detectors of its exposure whose histogram-seeded tie succeeded.
+# Over those 66 tiles the tied F212N detectors of one exposure sit at most 10.5 mas (same module) /
+# 11 mas (whole exposure) from their median shift, so a median of >= SIBLING_MIN of them lands well
+# inside the first 100 mas match radius.  Siblings spread over more than SIBLING_SPREAD_MAS are not
+# one pointing and seed nothing.  A sibling-seeded fit must pass the same residual cut
+# (MAX_RSIG_MAS) as a histogram-seeded one: that cut, not the seed, is what certifies a same-star tie.
+SIBLING_MIN = 2
+SIBLING_SPREAD_MAS = 25.0
 
 
 class TieFrameError(RuntimeError):
@@ -261,6 +276,14 @@ def collate(expos, r):
     return {k: v[good] for k, v in out.items()}
 
 
+def file_sha1(path, chunk=1 << 22):
+    h = hashlib.sha1()
+    with open(path, 'rb') as fh:
+        for block in iter(lambda: fh.read(chunk), b''):
+            h.update(block)
+    return h.hexdigest()
+
+
 def read_reference(path, mag_min, mag_max, parity=None):
     with fits.open(path) as h:
         d = h[1].data
@@ -270,7 +293,8 @@ def read_reference(path, mag_min, mag_max, parity=None):
     s = np.isfinite(ra) & np.isfinite(dec) & (mag > mag_min) & (mag < mag_max)
     if parity is not None:
         s &= (idx % 2) == (0 if parity == 'even' else 1)
-    return dict(ra=ra[s], dec=dec[s], mag=mag[s], idx=idx[s], epoch=epoch, file=os.path.abspath(path))
+    return dict(ra=ra[s], dec=dec[s], mag=mag[s], idx=idx[s], epoch=epoch, file=os.path.abspath(path),
+                sha1=file_sha1(path))
 
 
 def read_frame(path, qmax):
@@ -285,19 +309,21 @@ def read_frame(path, qmax):
     return dict(ra=ra[s], dec=dec[s], m=-2.5 * np.log10(flux[s]), q=q[s], flags=flags[s])
 
 
-def _tie_one_frame(F, ref, rxi, reta, rb, tree, flog, tie_qmax, tie_qpct, min_n, model):
-    """Bulk (offset histogram) then same-star 6-parameter tie of one frame; updates ``flog``.
-
-    ``F``: frame dict with ra, dec, xi, eta, q, flags.  Returns (C, info) or raises TieFrameError.
-    """
-    # tie stars: clean fits.  Exposures with degraded PSFs (smear, o071 exp 6 / o072 exp 5-6) have few
-    # rows below the nominal qfit cut, so the cut rises to the frame's tie_qpct percentile.
+def _tie_candidates(F, flog, tie_qmax, tie_qpct, min_n):
+    """Indices of the frame's tie stars (clean fits below the qfit cut); updates ``flog``."""
+    # Exposures with degraded PSFs (smear, o071 exp 6 / o072 exp 5-6) have few rows below the nominal
+    # qfit cut, so the cut rises to the frame's tie_qpct percentile.
     clean = F['flags'] == 0
     qcut = max(tie_qmax, float(np.percentile(F['q'][clean], tie_qpct))) if clean.any() else tie_qmax
     cand = np.flatnonzero((F['q'] < qcut) & clean)
     flog.update(qcut=qcut, n_cand=int(len(cand)), q_median=float(np.median(F['q'])))
     if len(cand) < min_n:
         raise TieFrameError(f'only {len(cand)} tie candidates')
+    return cand
+
+
+def _frame_bulk(F, cand, ref, rxi, reta, flog):
+    """The frame's own density-immune bulk (offset histogram), (dxi, deta) in mas; updates ``flog``."""
     fx, fy = F['xi'][cand], F['eta'][cand]
     near = np.flatnonzero((rxi > fx.min() - BULK_REF_MARGIN_ARCSEC) & (rxi < fx.max() + BULK_REF_MARGIN_ARCSEC)
                           & (reta > fy.min() - BULK_REF_MARGIN_ARCSEC) & (reta < fy.max() + BULK_REF_MARGIN_ARCSEC))
@@ -307,9 +333,79 @@ def _tie_one_frame(F, ref, rxi, reta, rb, tree, flog, tie_qmax, tie_qpct, min_n,
     bulk = measure_bulk(F['ra'][sub], F['dec'][sub], ref['ra'][near], ref['dec'][near], context=flog['file'])
     flog.update(bulk_hist_mas=[float(bulk['dra']), float(bulk['ddec'])], bulk_contrast=float(bulk['contrast']),
                 bulk_window_arcsec=float(bulk['window_arcsec']), bulk_swept=bool(bulk['swept']))
-    C, info, _ = tie_frame(fx, fy, rxi[rb], reta[rb], tree, (bulk['dra'] / 1e3, bulk['ddec'] / 1e3),
-                           min_n=min_n, model=model)
-    return C, info
+    return np.array([bulk['dra'], bulk['ddec']], float)
+
+
+def sibling_seed(det, siblings, min_n=SIBLING_MIN, max_spread_mas=SIBLING_SPREAD_MAS):
+    """Bulk seed (mas) for a frame whose own histogram was refused, from tied detectors of its exposure.
+
+    ``siblings``: (det, shift_mas) of the OTHER detectors of the same exposure whose histogram-seeded
+    tie succeeded.  The detectors of ``det``'s own module are used when there are >= ``min_n`` of them
+    (a per-module offsets-table row moves a module as a whole), else every sibling of the exposure.
+    Returns (seed_mas, info); raises TieFrameError for too few siblings or a spread > ``max_spread_mas``.
+    """
+    same = [(d, s) for d, s in siblings if d[:4] == det[:4]]
+    use, scope = (same, 'module') if len(same) >= min_n else (list(siblings), 'exposure')
+    if len(use) < min_n:
+        raise TieFrameError(f'{len(use)} tied sibling detector(s) in the exposure, need {min_n}')
+    s = np.array([x[1] for x in use], float)
+    med = np.median(s, axis=0)
+    spread = float(np.max(np.hypot(*(s - med).T)))
+    if spread > max_spread_mas:
+        raise TieFrameError(f'the {len(use)} tied sibling detectors ({scope}) spread {spread:.1f} mas about their '
+                            f'median shift, > {max_spread_mas} mas: not one pointing')
+    return med, dict(bulk_source=f'siblings_{scope}', bulk_sibling_dets=[x[0] for x in use],
+                     bulk_sibling_spread_mas=spread, bulk_seed_sibling_mas=[float(med[0]), float(med[1])])
+
+
+def _tie_frames(frames, ref, rxi, reta, rb, tree, tie_qmax, tie_qpct, min_n, model, sibling_seeding=True):
+    """Tie every frame of one tile to the reference.
+
+    ``frames``: list of (exposure_key, det, F, flog), ``F`` a frame dict with ra, dec, xi, eta, q,
+    flags.  Pass 1 seeds each frame's same-star fit from its own bulk histogram.  Pass 2 seeds the
+    frames whose histogram was refused from their exposure's pass-1 ties (``sibling_seed``); only
+    histogram-seeded siblings count, so a seed never rests on another seed.  Returns a list of
+    (C, info), or None where the frame was refused (its ``flog`` then has ok=False and the error).
+    """
+    n = len(frames)
+    out, cands, refused_bulk = [None] * n, [None] * n, {}
+    for i, (_, _, F, flog) in enumerate(frames):
+        try:
+            cands[i] = _tie_candidates(F, flog, tie_qmax, tie_qpct, min_n)
+        except TieFrameError as err:
+            flog.update(ok=False, error=str(err))
+            continue
+        try:
+            seed = _frame_bulk(F, cands[i], ref, rxi, reta, flog)
+        except TieFrameError as err:
+            refused_bulk[i] = str(err)
+            continue
+        flog['bulk_source'] = 'histogram'
+        try:
+            C, info, _ = tie_frame(F['xi'][cands[i]], F['eta'][cands[i]], rxi[rb], reta[rb], tree, seed / 1e3,
+                                   min_n=min_n, model=model)
+        except TieFrameError as err:
+            flog.update(ok=False, error=str(err))
+            continue
+        out[i] = (C, info)
+    hist_tied = [j for j in range(n) if out[j] is not None]
+    for i, refusal in refused_bulk.items():
+        key, det, F, flog = frames[i]
+        flog['bulk_refused'] = refusal
+        if not sibling_seeding:
+            flog.update(ok=False, error=refusal)
+            continue
+        sibs = [(frames[j][1], out[j][1]['shift_mas']) for j in hist_tied if j != i and frames[j][0] == key]
+        try:
+            seed, sinfo = sibling_seed(det, sibs)
+            flog.update(**sinfo)
+            C, info, _ = tie_frame(F['xi'][cands[i]], F['eta'][cands[i]], rxi[rb], reta[rb], tree, seed / 1e3,
+                                   min_n=min_n, model=model)
+        except TieFrameError as err:
+            flog.update(ok=False, error=f'{refusal}; sibling seed: {err}')
+            continue
+        out[i] = (C, info)
+    return out
 
 
 def _reference_tree(ref, frames_xieta, ra0, dec0):
@@ -344,7 +440,8 @@ def regenerated_crf(crf_dir, crf, catalog=''):
     return hits[0]
 
 
-def wcs_table_rows(tile, paths, ref, filt, tie_qmax=0.1, tie_qpct=20.0, keep_qmax=1.0, min_n=50, crf_dir=None):
+def wcs_table_rows(tile, paths, ref, filt, tie_qmax=0.1, tie_qpct=20.0, keep_qmax=1.0, min_n=50, crf_dir=None,
+                   sibling_seeding=True):
     """Per-frame Roman maps for the IMAGE-level tie (``reduction.roman_tie_wcs``).
 
     Positions come from each frame's CURRENT crf GWCS (the catalogue's FILENAME) at the catalogue's
@@ -358,6 +455,9 @@ def wcs_table_rows(tile, paths, ref, filt, tie_qmax=0.1, tie_qpct=20.0, keep_qma
     offsets table, roll row, code) therefore needs the regenerated crf here: the pixel positions carry
     over (same detector pixels), the WCS does not.  ``cat_vs_crf_mas`` then reports how far the
     regenerated WCS moved the catalogue's stars.  A missing or ambiguous regenerated crf is an error.
+
+    ``sibling_seeding``: a frame whose own bulk histogram is refused is seeded from the tied detectors
+    of its exposure (:func:`sibling_seed`); each row's ``bulk_source`` says which seed it used.
     """
     from jwst.datamodels import ImageModel
     from jwst_gc_pipeline.reduction.roman_tie_wcs import fingerprint, fingerprint_pixels, frame_key
@@ -386,24 +486,30 @@ def wcs_table_rows(tile, paths, ref, filt, tie_qmax=0.1, tie_qpct=20.0, keep_qma
         ok = np.isfinite(rac[s]) & np.isfinite(decc[s])
         cat_dev = float(np.max(np.hypot((ra[ok] - rac[s][ok]) * np.cos(np.radians(dec[ok])), dec[ok] - decc[s][ok])) * 3.6e6) \
             if ok.any() else float('nan')
-        frames.append(dict(meta=meta, path=p, crf=crf, wcs=w, shape=shape, cat_vs_crf_mas=cat_dev,
+        # the per-frame catalogues are re-made in place by later cataloguing runs: record which file was read
+        cat_mtime = datetime.datetime.fromtimestamp(os.stat(p).st_mtime, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        frames.append(dict(meta=meta, path=p, crf=crf, wcs=w, shape=shape, cat_vs_crf_mas=cat_dev, catalog_mtime=cat_mtime,
                            F=dict(ra=ra, dec=dec, m=-2.5 * np.log10(flux[s]), q=q[s], flags=flags[s])))
     ra0 = float(np.median(np.concatenate([f['F']['ra'] for f in frames])))
     dec0 = float(np.median(np.concatenate([f['F']['dec'] for f in frames])))
     for f in frames:
         f['F']['xi'], f['F']['eta'] = tangent_arcsec(f['F']['ra'], f['F']['dec'], ra0, dec0)
     rxi, reta, rb, tree = _reference_tree(ref, [(f['F']['xi'], f['F']['eta']) for f in frames], ra0, dec0)
-    rows, flogs = [], []
+    items = []
     for f in frames:
         meta = f['meta']
         flog = dict(file=os.path.basename(f['path']), crf=os.path.basename(f['crf']), exp=meta['exp'], det=meta['det'],
-                    n_rows=int(len(f['F']['xi'])), cat_vs_crf_mas=f['cat_vs_crf_mas'])
-        try:
-            C, info = _tie_one_frame(f['F'], ref, rxi, reta, rb, tree, flog, tie_qmax, tie_qpct, min_n, 'linear')
-        except TieFrameError as err:
-            flog.update(ok=False, error=str(err))
+                    n_rows=int(len(f['F']['xi'])), cat_vs_crf_mas=f['cat_vs_crf_mas'], catalog_mtime=f['catalog_mtime'])
+        items.append(((meta['visit'], meta['exp']), meta['det'], f['F'], flog))
+    ties = _tie_frames(items, ref, rxi, reta, rb, tree, tie_qmax, tie_qpct, min_n, 'linear',
+                       sibling_seeding=sibling_seeding)
+    rows, flogs = [], []
+    for f, (_, _, _, flog), tie in zip(frames, items, ties):
+        meta = f['meta']
+        if tie is None:
             flogs.append(flog)
             continue
+        C, info = tie
         fpx, fpy = fingerprint_pixels(f['shape'])
         fra, fdec = fingerprint(f['wcs'], fpx, fpy)
         rows.append(dict(frame=frame_key(f['crf']), tile=tile, filter=filt, det=meta['det'], visit=meta['visit'],
@@ -414,39 +520,39 @@ def wcs_table_rows(tile, paths, ref, filt, tie_qmax=0.1, tie_qpct=20.0, keep_qma
                          rot_arcsec=info['rot_arcsec'], scale_ppm=info['scale_ppm'],
                          fp_x=fpx, fp_y=fpy, fp_ra=fra, fp_dec=fdec,
                          catalog=os.path.basename(f['path']), crf=os.path.basename(f['crf']),
-                         cat_vs_crf_mas=f['cat_vs_crf_mas']))
+                         cat_vs_crf_mas=f['cat_vs_crf_mas'], bulk_source=flog['bulk_source'],
+                         catalog_mtime=f['catalog_mtime']))
         flog.update(ok=True, **{k: info[k] for k in ('n_used', 'rsig_mas', 'shift_mas', 'rot_arcsec', 'scale_ppm')})
         flogs.append(flog)
     return rows, flogs
 
 
 def run_tile(tile, paths, ref, out_dir, tie_qmax=0.1, tie_qpct=20.0, keep_qmax=1.0, collate_r=0.03, min_n=50,
-             model='linear'):
+             model='linear', sibling_seeding=True):
     frames = []
     for p in sorted(paths):
         meta = parse_frame_name(os.path.basename(p))
         frames.append((meta, p, read_frame(p, keep_qmax)))
     ra0 = float(np.median(np.concatenate([f[2]['ra'] for f in frames])))
     dec0 = float(np.median(np.concatenate([f[2]['dec'] for f in frames])))
-    rxi, reta = tangent_arcsec(ref['ra'], ref['dec'], ra0, dec0)
-    box = np.zeros(len(rxi), bool)
-    log = dict(tile=tile, ra0=ra0, dec0=dec0, reference=ref['file'], ref_epoch=ref['epoch'],
-               model=model, tie_qmax=tie_qmax, tie_qpct=tie_qpct, keep_qmax=keep_qmax, collate_r_arcsec=collate_r, frames=[])
+    log = dict(tile=tile, ra0=ra0, dec0=dec0, reference=ref['file'], reference_sha1=ref.get('sha1'),
+               ref_epoch=ref['epoch'], model=model, tie_qmax=tie_qmax, tie_qpct=tie_qpct, keep_qmax=keep_qmax,
+               collate_r_arcsec=collate_r, sibling_seeding=sibling_seeding, frames=[])
     for meta, p, F in frames:
         F['xi'], F['eta'] = tangent_arcsec(F['ra'], F['dec'], ra0, dec0)
-        box |= ((rxi > F['xi'].min() - 1) & (rxi < F['xi'].max() + 1)
-                & (reta > F['eta'].min() - 1) & (reta < F['eta'].max() + 1))
-    rb = np.flatnonzero(box)
-    tree = cKDTree(np.c_[rxi[rb], reta[rb]])
+    rxi, reta, rb, tree = _reference_tree(ref, [(F['xi'], F['eta']) for _, _, F in frames], ra0, dec0)
+    items = [((meta['visit'], meta['exp']), meta['det'], F,
+              dict(file=os.path.basename(p), exp=meta['exp'], det=meta['det'], n_rows=int(len(F['xi']))))
+             for meta, p, F in frames]
+    ties = _tie_frames(items, ref, rxi, reta, rb, tree, tie_qmax, tie_qpct, min_n, model,
+                       sibling_seeding=sibling_seeding)
     by_exp = {}
-    for meta, p, F in frames:
-        flog = dict(file=os.path.basename(p), exp=meta['exp'], det=meta['det'], n_rows=int(len(F['xi'])))
-        try:
-            C, info = _tie_one_frame(F, ref, rxi, reta, rb, tree, flog, tie_qmax, tie_qpct, min_n, model)
+    for (meta, p, F), (_, _, _, flog), tie in zip(frames, items, ties):
+        if tie is not None:
+            C, info = tie
             flog.update(ok=True, C=C.tolist(), **info)
             X, Y = apply_linear(C, F['xi'], F['eta'])
-        except TieFrameError as err:
-            flog.update(ok=False, error=str(err))
+        else:
             X = Y = None
         log['frames'].append(flog)
         e = by_exp.setdefault(meta['exp'], {'raw': [], 'tied': []})
@@ -493,6 +599,9 @@ def main(argv=None):
     ap.add_argument('--collate-r', type=float, default=0.03, help='arcsec')
     ap.add_argument('--model', choices=['linear', 'shift'], default='linear',
                     help='per-frame map applied: 6-parameter linear, or translation only')
+    ap.add_argument('--no-sibling-seed', dest='sibling_seed', action='store_false',
+                    help='refuse a frame whose own bulk histogram is refused, instead of seeding it from the '
+                         'tied detectors of its exposure')
     a = ap.parse_args(argv)
     if (a.out_dir is None) == (a.wcs_table is None):
         ap.error('give exactly one of --out-dir (catalogue mode) or --wcs-table (image mode)')
@@ -519,12 +628,14 @@ def main(argv=None):
             print(f'{tile}: no frames', flush=True)
             continue
         if a.wcs_table is not None:
-            tr, tl = wcs_table_rows(tile, paths, ref, a.filter, tie_qmax=a.tie_qmax, crf_dir=a.crf_dir)
+            tr, tl = wcs_table_rows(tile, paths, ref, a.filter, tie_qmax=a.tie_qmax, crf_dir=a.crf_dir,
+                                    sibling_seeding=a.sibling_seed)
             rows += tr
             flogs += [dict(tile=tile, **f) for f in tl]
             print(f'{tile}: {len(tr)}/{len(tl)} frames tied', flush=True)
             continue
-        log = run_tile(tile, paths, ref, out_dir, tie_qmax=a.tie_qmax, collate_r=a.collate_r, model=a.model)
+        log = run_tile(tile, paths, ref, out_dir, tie_qmax=a.tie_qmax, collate_r=a.collate_r, model=a.model,
+                       sibling_seeding=a.sibling_seed)
         ok = [f for f in log['frames'] if f['ok']]
         rs = np.median([np.mean(f['rsig_mas']) for f in ok]) if ok else np.nan
         print(f"{tile}: {len(ok)}/{len(log['frames'])} frames tied, median per-star rsig {rs:.2f} mas, "
@@ -532,11 +643,16 @@ def main(argv=None):
     if a.wcs_table is not None:
         from astropy.table import Table
         t = Table(rows=rows)
-        t.meta.update(reference=ref['file'], ref_epoch=ref['epoch'], ref_mag_range=[a.ref_mag_min, a.ref_mag_max],
+        # reference + reference_sha1 + ref_mag_range are what the astrometry checkpoint re-reads to
+        # check ROMTIE frames against the SAME list (astrometry_checkpoint.load_roman_tie_reference)
+        t.meta.update(reference=ref['file'], reference_sha1=ref['sha1'], ref_epoch=ref['epoch'],
+                      ref_mag_range=[a.ref_mag_min, a.ref_mag_max], sibling_seeding=a.sibling_seed,
                       ref_parity=a.ref_parity, catalog_dir=os.path.realpath(a.catalog_dir), stage=a.stage,
                       crf_dir=os.path.realpath(a.crf_dir) if a.crf_dir else None,
                       filter=a.filter, tie_qmax=a.tie_qmax, map_convention="xi' = c11 xi + c12 eta + c13, "
                       "eta' = c21 xi + c22 eta + c23; arcsec, gnomonic about (ra0, dec0), xi east, eta north",
+                      catalog_mtime_range=([min(r['catalog_mtime'] for r in rows), max(r['catalog_mtime'] for r in rows)]
+                                           if rows else None),
                       refused=json.loads(json.dumps([f for f in flogs if not f.get('ok')], default=float)))
         t.write(a.wcs_table, format='ascii.ecsv', overwrite=False)
         print(f'{a.wcs_table}: {len(t)} frame maps, {sum(not f.get("ok") for f in flogs)} frames refused', flush=True)
