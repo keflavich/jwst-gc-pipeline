@@ -364,13 +364,13 @@ def test_bad_gate_value_raises():
 
 
 def test_measure_c0_median_and_se():
-    dm = np.array([-0.06, -0.05, -0.04, -0.05, -0.05])
+    dm = np.array([-0.08, -0.06, -0.05, -0.04, -0.02])
     factor, med, n, se = C0.measure_c0(dm)
     assert med == pytest.approx(-0.05)
     assert factor == pytest.approx(10 ** (0.4 * -0.05))
     assert n == 5
-    sigma = 1.4826 * np.median(np.abs(dm - np.median(dm)))
-    assert se == pytest.approx(1.2533 * sigma / np.sqrt(5))
+    # MAD = 0.01 mag: SE of the median = 1.2533 * 1.4826 * MAD / sqrt(n)
+    assert se == pytest.approx(1.2533 * 1.4826 * 0.01 / np.sqrt(5))
     assert np.isnan(C0.measure_c0(np.array([-0.05]))[3])
     assert C0.measure_c0(np.array([]))[2] == 0
 
