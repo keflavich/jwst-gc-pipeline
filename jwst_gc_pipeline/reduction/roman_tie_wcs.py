@@ -69,6 +69,7 @@ import numpy as np
 from astropy.io import fits
 from astropy.table import Table
 
+from jwst_gc_pipeline.inode_safety import open_fits_update
 from jwst_gc_pipeline.reduction.fits_wcs_sync import sync_header_to_gwcs
 from jwst_gc_pipeline.reduction.roll_correction import _tangent, _untangent
 
@@ -275,7 +276,8 @@ def ensure_roman_frame_tie(fn, table_path, verbose=True):
     # PENDING goes on disk BEFORE the datamodel that writes the GWCS is opened: ImageModel.save rewrites
     # the file from the header it read, so a flag written after the open would be erased by the save,
     # and a crash between the save and the marker write below would leave a tied GWCS with no flag.
-    with fits.open(fn, mode='update') as hdul:
+    # open_fits_update: a frame hard-linked into a release gets a private inode first (#1399)
+    with open_fits_update(fn) as hdul:
         hdul['SCI'].header[PENDING] = (True, 'Roman frame tie apply in progress')
     with ImageModel(fn) as fa:
         fa.meta.oldwcs = copy.copy(fa.meta.wcs)
