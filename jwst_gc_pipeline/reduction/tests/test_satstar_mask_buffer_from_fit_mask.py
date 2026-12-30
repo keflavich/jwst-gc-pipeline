@@ -27,6 +27,9 @@ DNU = dqflags.pixel['DO_NOT_USE']
 ENV = 'SATSTAR_MASK_BUFFER_FROM_FIT_MASK'
 FRAME = 'jw02221001001_07101_00001_nrca2_destreak_o001_crf.fits'
 RAMP = 'jw02221001001_07101_00001_nrca2_ramp.fits'
+#: the module function, bound at import: a spy set by an earlier _fit call
+#: in the same test must not be wrapped again
+_REAL_BUFFER = SSF.compute_adaptive_mask_buffer
 
 
 @pytest.fixture(autouse=True)
@@ -185,11 +188,10 @@ def _fit(monkeypatch, on, anchor=True, instrume='NIRCAM', filt='F150W',
         return data, lost.copy(), ring.copy(), None
 
     areas = []
-    real_buffer = SSF.compute_adaptive_mask_buffer
 
     def _buffer(area, **kw):
         areas.append(area)
-        return real_buffer(area, **kw)
+        return _REAL_BUFFER(area, **kw)
 
     monkeypatch.setattr(SSF, 'zeroframe_fit_anchor', _anchor)
     monkeypatch.setattr(SSF, 'compute_adaptive_mask_buffer', _buffer)
@@ -211,13 +213,10 @@ def test_switch_shrinks_the_masked_radius_on_an_anchor_frame(monkeypatch):
     """Off: the 9 px deep core is dilated by the buffer of the 249 px
     component (4 px).  On: by the 2 px floor, so the masked radius shrinks
     and more pixels enter the fit.  The PSF is exact, so both read the
-    injected flux.  (The buffer is sized once per source record; the first
-    is the star's.)"""
+    injected flux.  The buffer is sized once, for the one source."""
     off, areas_off, n_comp, n_core = _fit(monkeypatch, on=False)
     on, areas_on, _, _ = _fit(monkeypatch, on=True)
-    assert areas_off[0] == n_comp and areas_on[0] == n_core
-    assert len(areas_on) == len(areas_off)
-    assert all(a_on <= a_off for a_on, a_off in zip(areas_on, areas_off))
+    assert areas_off == [n_comp] and areas_on == [n_core]
     assert len(off) == len(on) == 1
     assert float(on['wingcal_rmask'][0]) < float(off['wingcal_rmask'][0])
     assert int(on['n_pixels_fit'][0]) > int(off['n_pixels_fit'][0])
@@ -231,8 +230,7 @@ def test_switch_changes_nothing_without_the_anchor(monkeypatch):
     rejects the star; the buffer input is what the switch could change.)"""
     off, areas_off, n_comp, _ = _fit(monkeypatch, on=False, anchor=False)
     on, areas_on, _, _ = _fit(monkeypatch, on=True, anchor=False)
-    assert areas_off[0] == n_comp
-    assert areas_on == areas_off
+    assert areas_off == areas_on == [n_comp]
     assert (off is None) == (on is None)
 
 
@@ -242,6 +240,5 @@ def test_switch_leaves_miri_alone(monkeypatch):
     kw = dict(instrume='MIRI', filt='F770W', detector='MIRIMAGE')
     off, areas_off, n_comp, _ = _fit(monkeypatch, on=False, **kw)
     on, areas_on, _, _ = _fit(monkeypatch, on=True, **kw)
-    assert areas_off[0] == n_comp
-    assert areas_on == areas_off
+    assert areas_off == areas_on == [n_comp]
     assert (off is None) == (on is None)
