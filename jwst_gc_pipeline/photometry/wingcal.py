@@ -107,6 +107,31 @@ HOLD_ENV = 'SATSTAR_WINGCAL_HOLD_R'
 HOLD_DEFAULT = ''
 
 
+#: A folder of pooled C(r) tables to apply as written, instead of pooling.
+#: The merge's pooled table is rebuilt whenever a calibrator file on the tree
+#: is newer than it (``merge_catalogs.load_pooled_wingcal``), so re-running
+#: some observations of a finished multi-observation tree rebuilds the shared
+#: per-phase table from their new calibrators: the rerun's catalogs get a C(r)
+#: no other observation has, and the shared table no longer holds the one the
+#: rest of the tree was calibrated with.  Seen on the #1512 repair of three
+#: 10678 tiles: the fleet's m7 table (one sha for all 68 tiles, written after a
+#: cross-tile barrier) would have been re-pooled, and the m12 table on disk is
+#: no longer the one the tile's December m12 merge applied (F480M C(3..6)
+#: about 6 % apart).  With this set, the merge reads
+#: ``<folder>/<band>_pooled_wingcal_<phase>.ecsv`` (the basename of
+#: ``merge_catalogs.pooled_wingcal_path``), copies of the frozen tables in
+#: ``catalogs/wingcal_applied/`` for instance, and neither pools the
+#: calibrator files nor reads or rewrites the shared table.  A phase whose
+#: file is missing raises rather than falling back to pooling.
+POOLED_DIR_ENV = 'SATSTAR_WINGCAL_POOLED_DIR'
+
+
+def pinned_pooled_dir(environ=None):
+    """The folder named by :data:`POOLED_DIR_ENV`, or ``None`` when unset/empty."""
+    env = os.environ if environ is None else environ
+    return (env.get(POOLED_DIR_ENV) or '').strip() or None
+
+
 def wingcal_hold_radius(filtername, environ=None):
     """The largest bucket radius [px] applied for ``filtername``, or None
     (every bucket).  Read from :data:`HOLD_ENV` (default

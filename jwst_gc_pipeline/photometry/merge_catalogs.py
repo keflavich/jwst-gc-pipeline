@@ -83,7 +83,8 @@ from jwst_gc_pipeline.photometry.wingcal import (
     relative_scatter_floor as wingcal_rel_floor, wingcal_max_se,
     METHOD_KEY as WINGCAL_METHOD_KEY, split_calibrators_by_method,
     wingcal_method_signature, HOLD_ENV as WINGCAL_HOLD_ENV,
-    hold_bucket_mask as wingcal_hold_bucket_mask, wingcal_hold_radius)
+    hold_bucket_mask as wingcal_hold_bucket_mask, wingcal_hold_radius,
+    POOLED_DIR_ENV as WINGCAL_POOLED_DIR_ENV, pinned_pooled_dir)
 from jwst_gc_pipeline.photometry.residual_background import (
     RESBKG_COLUMNS, combine_frames as combine_resbkg_frames)
 from jwst_gc_pipeline.scratch_basepath import apply_basepath_override
@@ -4284,6 +4285,33 @@ def build_pooled_wingcal(filtername, basepath='/blue/adamginsburg/adamginsburg/j
     return pooled
 
 
+def load_pinned_pooled_wingcal(pin_dir, pooled_fn, filtername):
+    """The pooled C(r) table pinned in ``pin_dir`` for the table ``pooled_fn``.
+
+    ``pooled_fn`` is the shared table's path (:func:`pooled_wingcal_path`);
+    the pinned file has the same basename.  Read as written: no calibrator
+    file is selected or pooled, and the shared table is neither read nor
+    rewritten.  A missing file raises: falling back to pooling would apply a
+    C(r) the run was set up not to apply, with nothing in the log but the
+    usual pooling lines.
+    """
+    fn = os.path.join(pin_dir, os.path.basename(pooled_fn))
+    if not os.path.isfile(fn):
+        raise FileNotFoundError(
+            f"{WINGCAL_POOLED_DIR_ENV}={pin_dir}: no pinned {filtername} table "
+            f"{os.path.basename(pooled_fn)} in it.  A pinned run does not fall "
+            f"back to pooling: put this phase's table in the folder, or unset "
+            f"{WINGCAL_POOLED_DIR_ENV} to pool the calibrator files.")
+    pooled = Table.read(fn, format='ascii.ecsv')
+    with open(fn, 'rb') as fh:
+        sha = hashlib.sha256(fh.read()).hexdigest()
+    print(f"load_pooled_wingcal: {filtername}: pinned table {fn} "
+          f"(sha256 {sha[:12]}, {WINGCAL_POOLED_DIR_ENV}); calibrator files "
+          f"not pooled, shared table {pooled_fn} not read or rewritten",
+          flush=True)
+    return pooled
+
+
 def load_pooled_wingcal(filtername, basepath, phase=None):
     """The pooled C(r) table, rebuilt when its inputs changed.
 
@@ -4301,10 +4329,17 @@ def load_pooled_wingcal(filtername, basepath, phase=None):
     exist but the selection leaves every one out (another method, or
     unreadable), or every pooled file is empty, there is no table: an older
     one on disk was built from files the current run does not accept.
+
+    With ``SATSTAR_WINGCAL_POOLED_DIR`` set, none of the above: the table
+    for this band and phase is read from that folder as written
+    (:func:`load_pinned_pooled_wingcal`).
     """
+    pooled_fn = pooled_wingcal_path(basepath, filtername, phase)
+    pin_dir = pinned_pooled_dir()
+    if pin_dir:
+        return load_pinned_pooled_wingcal(pin_dir, pooled_fn, filtername)
     files, report = select_wingcal_calibrator_files(filtername, basepath,
                                                     phase=phase)
-    pooled_fn = pooled_wingcal_path(basepath, filtername, phase)
     if not files:
         _split = report.get('method', {})
         _n_other = len(_split.get('other', ()))
