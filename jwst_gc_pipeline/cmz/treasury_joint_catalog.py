@@ -572,17 +572,17 @@ ONE_FRAME_GHOST_VALIDATION = dict(
         'source within 40 mas (F212N) or 50 mas (F480M) and 0.7 mag of it.  '
         'These tools use the same images, so a listed row is a PSF-like source '
         'in them, not necessarily a star.'),
-    tables=('the 2026 November m8_dedup tables with their m7 fits, not on later '
+    tables=('the 2026 December m8_dedup tables with their m7 fits, not on later '
             'versions of those tables'),
     tiles=['o065', 'o066', 'o071', 'o072', 'o073', 'o086', 'o112'],
     by_mag=dict(
-        f212n={'14-16': [37, 2], '16-18': [359, 31], '18-19': [711, 111],
-               '19-20': [1120, 298], '20-21': [1102, 486]},
-        f480m={'13-15': [127, 17], '15-16': [276, 16], '16-17': [867, 125],
-               '17-19': [2432, 691]}),
+        f212n={'14-16': [43, 4], '16-18': [397, 28], '18-19': [772, 110],
+               '19-20': [1168, 297], '20-21': [1216, 501]},
+        f480m={'13-15': [148, 13], '15-16': [345, 19], '16-17': [945, 126],
+               '17-19': [2561, 703]}),
     # rows of the same magnitudes, flagged or not: [all, flagged]
-    not_listed=dict(f212n=[60873, 2401], f480m=[41698, 2853]),
-    listed=dict(f212n=[2135937, 928], f480m=[865203, 849]),
+    not_listed=dict(f212n=[64468, 2656], f480m=[48670, 3138]),
+    listed=dict(f212n=[2142740, 940], f480m=[906776, 861]),
 )
 
 #: Numbers behind ``one_frame_ghost_<band>``: column prefix -> (key of

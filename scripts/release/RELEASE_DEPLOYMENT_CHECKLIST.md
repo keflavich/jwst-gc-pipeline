@@ -340,7 +340,7 @@ Before you trust a release that is meant to carry the flag, check that it is not
 The shares of flagged rows that other tools list, quoted in the README, are the
 constant `ONE_FRAME_GHOST_VALIDATION` in
 `jwst_gc_pipeline/cmz/treasury_joint_catalog.py`; no build measures them. They
-belong to the tables named in its `tables` entry (now: the 2026 November
+belong to the tables named in its `tables` entry (now: the 2026 December
 `m8_dedup` tables). Before the joint build of a release made from other tables,
 measure them again on the release's tile tables, with the peppar, CrowdPhot and
 jwst1pass joint catalogs of the release, and update the constant (`tables`,
