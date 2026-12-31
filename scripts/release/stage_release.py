@@ -1637,6 +1637,193 @@ def gate_by_instrument(field, items, run_gate):
     return kept, withheld, None
 
 
+# ---- MOSAIC SKY-REGISTRATION GATE (BLOCKING) ------------------------------------
+# Every product is measured, region by region, against the field's REFERENCE
+# catalog (VIRAC2+Gaia, or the Gaia seed catalog outside VIRAC2) -- the one
+# comparison that does not depend on the reduction being right.  Released
+# mosaics shipped 2-8" off the sky (cloudc v1.1 F182M, m4 v1.1 o003, wd1
+# v1.0/v1.1 visit 003) with every gate that compares a product to its own
+# derivatives green.  Method, tolerance and what is NOT covered:
+# `photometry/mosaic_sky_registration.py`.  The measurement is
+# `check_mosaic_sky_registration.py`, run ahead of staging as a SLURM job; the
+# records it stores are keyed on the products' sha256, and this gate reuses a
+# fresh one instead of recomputing.
+#
+# Alongside the sky check the script REPORTS, per science mosaic, whether the
+# input frames fit inside the mosaic's pixel grid (a mosaic laid out from a
+# stale S_REGION is missing an edge strip while its stars are all in the right
+# place; #1512).  It reports only, by default.  `MOSAIC_COVERAGE_LIMIT_PX=<px>`
+# in the environment (inherited by the script) makes an overhang above that many
+# mosaic pixels FAIL the product; whether that should be on by default is the
+# maintainer's decision.
+#
+# Override: `ALLOW_MOSAIC_SKY_FAIL=1` demotes THIS gate only, and
+# `ALLOW_MOSAIC_SKY_FAIL_REASON` carries the written justification.  The gate
+# still runs, so the measurement is on the record either way; the override and
+# its reason (or the lack of one, which is named) go to the manifest and are
+# printed beside the failure.
+MOSAIC_SKY_OVERRIDE_ENV = "ALLOW_MOSAIC_SKY_FAIL"
+
+
+def mosaic_sky_override_state(env=MOSAIC_SKY_OVERRIDE_ENV):
+    """What the operator did to this gate.  The reason is stored only with a
+    USED override (a ``_REASON`` left in the environment without the flag is a
+    justification for something that did not happen); the flag without a
+    reason is stored with an empty reason and named at the gate."""
+    used = os.environ.get(env, "").strip() == "1"
+    reason = os.environ.get(f"{env}_REASON", "").strip()
+    return {"env": env, "used": used, "reason": reason if used else "",
+            "reason_env": f"{env}_REASON"}
+
+
+def sky_gate_products(items):
+    """The sky-checkable products among manifest ``items``, as the dicts
+    ``check_mosaic_sky_registration.py --products-json`` reads.
+
+    Science / model / residual mosaics (residuals are listed so the gate
+    reports them NOT_CHECKABLE rather than their absence going unremarked), and
+    the per-filter vetted catalogs.  A science image carries the catalog it is
+    paired with (`same_run_pairs`); a catalog finds its observation from that
+    partner image, or failing that from any image of its own filter.
+    """
+    pairs, _ = same_run_pairs(items)
+    partner = {id(img): cat["src"] for _, img, cat in pairs}
+    # The exposures this release ships beside each mosaic are the frames its
+    # coverage is checked against; a mosaic with none shipped has them found
+    # the way the release finds them (`exposures_for_mosaic`).
+    frames_of = {}
+    for it in items:
+        if it.get("category") == exposure_bundle.EXPOSURE_CATEGORY and it.get("parent_src"):
+            frames_of.setdefault(it["parent_src"], []).append(it["src"])
+    out, hint = [], {}
+    images = [it for it in items if it.get("category") == "image"
+              and it.get("kind") in ("science", "model", "residual")]
+    for it in images:
+        mate = partner.get(id(it)) if it["kind"] == "science" else None
+        out.append({"path": it["src"], "kind": "image", "image_kind": it["kind"],
+                    "filter": it.get("filter"), "observation": it.get("observation"),
+                    "instrument": _instrument_of(it), "partner_catalog": mate,
+                    "frames": sorted(frames_of.get(it["src"], [])) or None,
+                    "asn_source": it.get("asn_source")})
+        if mate:
+            hint[mate] = it["src"]
+    for it in items:
+        if it.get("kind") != "catalog_per_filter_vetted":
+            continue
+        name = hint.get(it["src"])
+        if name is None:
+            same = [im for im in images if im.get("filter") == it.get("filter")
+                    and im.get("kind") == "science"
+                    and (not it.get("observation") or not im.get("observation")
+                         or im.get("observation") == it.get("observation"))]
+            name = same[0]["src"] if same else None
+        out.append({"path": it["src"], "kind": "catalog", "image_kind": None,
+                    "filter": it.get("filter"), "observation": it.get("observation"),
+                    "instrument": _instrument_of(it), "partner_catalog": None,
+                    "name_hint": name})
+    return out
+
+
+def run_mosaic_sky_gate(field, products):
+    """``(rc, summary)`` from ``check_mosaic_sky_registration.py`` on ``products``."""
+    gate = Path(__file__).with_name("check_mosaic_sky_registration.py")
+    with tempfile.TemporaryDirectory() as td:
+        pj, jo = Path(td) / "products.json", Path(td) / "out.json"
+        pj.write_text(json.dumps(products))
+        rc = subprocess.run([sys.executable, str(gate), "--field", field,
+                             "--products-json", str(pj),
+                             "--json-out", str(jo)]).returncode
+        try:
+            summary = json.loads(jo.read_text())["summary"]
+        except (OSError, ValueError, KeyError):
+            summary = None
+    return rc, summary
+
+
+def gate_mosaic_sky(field, items, run_gate, override=None):
+    """Run the mosaic sky-registration gate PER INSTRUMENT.
+
+    ``(kept_items, withheld, refusal, record)``.  ``run_gate(instrument,
+    products)`` returns ``(rc, summary)`` with the gate's exit codes: 0 pass, 1
+    measured fail, anything else could-not-verify.
+
+    The instruments are independent observations (see ``gate_by_instrument``),
+    so a MIRI product that cannot be tied to the sky withholds the MIRI
+    products and the release goes out with the reason recorded; a NIRCam
+    failure refuses the field.  Both a measured FAIL and a COULD-NOT-VERIFY
+    count: a band nothing could be measured in is not a verified band.
+
+    ``record`` is what the manifest stores under ``mosaic_sky_gate``; its
+    ``state`` is never ``"passed"`` unless every instrument's run exited 0.
+    """
+    override = override or mosaic_sky_override_state()
+    products = sky_gate_products(items)
+    record = {"state": None, "override": override, "per_instrument": {}}
+    if not products:
+        record["state"] = "not_applicable(no mosaics or per-filter catalogs shipped)"
+        print("\nMOSAIC SKY-REGISTRATION CHECK: NOT COVERED -- this release ships no "
+              "mosaic or per-filter catalog the check can measure; that is not a "
+              "verified sky registration.", flush=True)
+        return items, {}, None, record
+    withheld = {}
+    overridden = False
+    for instrument in sorted({p["instrument"] for p in products}):
+        mine = [p for p in products if p["instrument"] == instrument]
+        rc, summary = run_gate(instrument, mine)
+        record["per_instrument"][instrument] = {
+            "rc": rc, "summary": summary,
+            "verdict": {0: "PASS", 1: "FAIL"}.get(rc, "UNVERIFIED")}
+        if rc == 0:
+            continue
+        what = ("FAILED -- a region coherently tied more than the tolerance off the "
+                "reference catalog, or (only when MOSAIC_COVERAGE_LIMIT_PX is set) a "
+                "mosaic that does not cover its input frames; the per-product lines "
+                "above name them" if rc == 1 else
+                f"could NOT VERIFY the sky registration (rc={rc}): nothing "
+                f"measurable, too little of a product measured, or no reference "
+                f"catalog")
+        if summary:
+            named = (summary.get("failed") or []) + (summary.get("unverified") or [])
+            if named:
+                what += " [" + ", ".join(named[:6]) + (", ..." if len(named) > 6 else "") + "]"
+        if override["used"]:
+            overridden = True
+            record["per_instrument"][instrument]["overridden"] = True
+            why = override["reason"] or (
+                f"NO REASON GIVEN -- set {override['reason_env']} to say why this "
+                f"is being waived")
+            print(f"\nMOSAIC SKY-REGISTRATION CHECK: {instrument.upper()} {what}.\n"
+                  f"  OVERRIDDEN by {override['env']}=1; reason: {why}.\n  "
+                  f"Recorded in MANIFEST.json (`mosaic_sky_gate`).", flush=True)
+            continue
+        if instrument == "nircam":
+            record["state"] = "refused"
+            return items, {}, (
+                f"REFUSING TO STAGE '{field}': mosaic sky-registration gate {what}. "
+                f"The products are not on the sky the reference catalog defines; "
+                f"find the missing pointing correction, regenerate and re-run "
+                f"(see the per-region lines above, which name the regions). "
+                f"Override only with {override['env']}=1 AND "
+                f"{override['reason_env']}=<written justification>."), record
+        withheld[instrument] = what
+        print(f"\nWITHHOLDING {instrument.upper()} from '{field}': its sky-registration "
+              f"check {what}.\n  Those products are NOT staged; everything else ships. "
+              f"Recorded in MANIFEST.json as `withheld_instruments`.", flush=True)
+    kept = [it for it in items if _instrument_of(it) not in withheld]
+    if withheld:
+        print(f"  dropped {len(items) - len(kept)} {'/'.join(sorted(withheld))} "
+              f"item(s) from the manifest", flush=True)
+    if not kept:
+        record["state"] = "refused"
+        return kept, withheld, (
+            f"REFUSING TO STAGE '{field}': withholding {'/'.join(sorted(withheld))} "
+            f"leaves nothing to ship."), record
+    record["state"] = ("overridden" if overridden
+                       else f"withheld({'/'.join(sorted(withheld))})" if withheld
+                       else "passed")
+    return kept, withheld, None, record
+
+
 def _release_observations(field_cfg):
     """Every ``"<proposal>-<observation>"`` key this field's release covers,
     across ALL instruments -- so the reference-free overlap gate's scope is not
@@ -2435,7 +2622,7 @@ def _is_frozen_copy_of(dest, src_stat):
 
 def stage(items, field, version, release_root, mode, do_checksum,
           continuity_gate=None, allow_older=False, withheld_instruments=None,
-          copy_exposures=False):
+          copy_exposures=False, mosaic_sky_gate=None):
     """Stage ``items`` into the release tree.
 
     ``mode`` (``"copy"``/``"symlink"``) places the mosaics and catalogs.
@@ -2560,6 +2747,14 @@ def stage(items, field, version, release_root, mode, do_checksum,
         # "not_enforced/not_applicable" reason. A manifest with no waiver is thus
         # not ambiguous. None only for a stage() call outside the gated main path.
         "continuity_gate": continuity_gate,
+        # Outcome of the mosaic sky-registration gate (mosaics and per-filter
+        # catalogs measured region by region against the reference catalog):
+        # {"state": "passed" | "overridden" | "withheld(<inst>)" |
+        # "skipped(override)" | "not_applicable(...)", "override": {...},
+        # "per_instrument": {...}}.  A recorded override carries its reason,
+        # or an empty one that the gate named.  None only for a stage() call
+        # outside the gated main path.
+        "mosaic_sky_gate": mosaic_sky_gate,
         # Does this release ship the quality-filtered subset of the combined
         # table?  "shipped", "absent(...)" or "not_applicable(...)".  The cut is
         # written only by `merge_catalogs` at m7, so a field advanced to m8 ships
@@ -5495,6 +5690,8 @@ def main(argv=None):
     # a manifest with no waiver is not ambiguous (clean vs gate-skipped vs
     # overridden). Set to a definite value on every path.
     continuity_gate = "skipped(override)" if override else None
+    mosaic_sky_gate = ({"state": "skipped(override)",
+                        "override": mosaic_sky_override_state()} if override else None)
     # `withheld` is assigned by `gate_by_instrument` INSIDE the gate block, and
     # the block is what `override` skips -- so on the override path the name
     # was never bound and `main` raised UnboundLocalError at the `stage()`
@@ -5705,12 +5902,28 @@ def main(argv=None):
         else:
             continuity_gate = "not_applicable(images-only)"
 
+        # ---- MOSAIC SKY-REGISTRATION GATE: every product vs the reference catalog ---------
+        # Last of the gates because it is the slow one (minutes per large mosaic when
+        # no stored record is fresh); the cheap refusals above come first.  Run
+        # `check_mosaic_sky_registration.py --field <f> --scan` as a SLURM job ahead of
+        # staging and this reuses its records (keyed on the products' sha256).
+        print("\nMOSAIC SKY-REGISTRATION CHECK (every product vs the reference catalog, "
+              "per region):", flush=True)
+        items, sky_withheld, sky_refusal, mosaic_sky_gate = gate_mosaic_sky(
+            args.field, items,
+            lambda instrument, products: run_mosaic_sky_gate(args.field, products))
+        if sky_refusal:
+            print(f"\n{sky_refusal}", file=sys.stderr)
+            return 2
+        withheld = {**withheld, **sky_withheld}
+
     mode = "copy" if args.copy else "symlink"
     field_dir, rc = stage_or_refuse(
         items, args.field, args.version, args.release_root, mode,
         not args.no_checksum, continuity_gate=continuity_gate,
         allow_older=args.allow_older_version,
-        withheld_instruments=withheld or None, copy_exposures=copy_exposures)
+        withheld_instruments=withheld or None, copy_exposures=copy_exposures,
+        mosaic_sky_gate=mosaic_sky_gate)
     if rc:
         return rc
     # Broken out rather than reported as one total: "222 files (mode: copy)"

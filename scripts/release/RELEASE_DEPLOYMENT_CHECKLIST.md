@@ -131,6 +131,83 @@ or the `ALLOW_*` overrides without a written justification.
 
 ---
 
+## ⛔ 0e. Mosaic sky registration vs the reference catalog, per region (BLOCKING)
+
+**Every shipped mosaic and per-filter catalog must sit on the sky the field's
+reference catalog defines, in EVERY region, not on average.**  Released mosaics
+shipped 2-8" off the sky past every other gate (cloudc v1.1 F182M: 9 of 16
+regions 4.0" off VIRAC2 and Gaia, 7 of 16 7.9" off -- the two visits' pointing
+corrections were never applied; m4 v1.1 o003 2.05" off; wd1 v1.0/v1.1 visit 003,
+the eastern third of the mosaic, 2.9" off).  The gates in 0 and 0b compare a
+product to its own derivatives or to the exposures it was built from, so a
+shipped file that is wrong the same way as its inputs passes them.  This one
+compares the product to the REFERENCE.
+
+```
+python scripts/release/check_mosaic_sky_registration.py --field <f> --scan
+```
+
+- `jwst_gc_pipeline/photometry/mosaic_sky_registration.py` holds the method.
+  Stars are detected in each of 4x4 pixel regions of the mosaic and tied to the
+  field's reference catalog with the swept offset-histogram estimator (never a
+  nearest-neighbour median).  The reference is the one the m2 checkpoint uses:
+  the VIRAC2+Gaia refcat for GC fields, the Gaia refcat for fields outside
+  VIRAC2 (m4, wd1).  Three arms: `img_vs_ref` (BLOCKING), `img_vs_cat` (the image
+  against the catalog it ships with; blocks, but cannot clear an image the
+  reference fails), `cat_vs_ref` (a catalog against the reference; the whole
+  check for a catalog-only release).  `img_vs_gaia` is a diagnostic only -- Gaia
+  is the frame, never the blocking reference, in the GC.
+- **Tolerance 100 mas per region, fixed** (`DEFAULT_TOL_MAS`; equals
+  `REFERENCE_CROSSCHECK_GROSS_MAS`).  A correct mosaic reads 10-20 mas; the
+  failures above read 2000-8000 mas.  It is a gross gate, not a fine one: the
+  30 mas inter-frame limit (item 0) and the 5 mas cross-filter limit (item 0b)
+  remain the fine checks.  Do not widen it to make a field pass.
+- **Unmeasured regions never read as a pass.**  Regions with too few stars, no
+  tie, or too little valid area are listed by name.  A product with fewer than
+  75% of its valid area measured, or with nothing measured, is UNVERIFIED (exit
+  2) and refuses the field exactly as a measured FAIL does.  A catalog with no
+  usable positions, or a product with no reference catalog at all, is also
+  UNVERIFIED.  Residual images carry no stars; they are reported NOT CHECKABLE,
+  not passed.  Model images are checked.
+- **Coverage report, next to the sky check.**  A mosaic laid out from a stale
+  `S_REGION` (#1512) is cropped: corrected frames stick out past its pixel grid,
+  an edge strip is missing, and every star that IS there is at the right
+  position, so the sky check passes it.  For each science mosaic the script
+  projects the outer pixel centres of every input frame (through the frame
+  GWCS, never the SIP header) onto the mosaic's own i2d grid and reports the
+  maximum overhang in pixels and arcsec and the number of frames sticking out
+  by more than 5 px (`photometry/mosaic_coverage.py`).  Frames are the exposures
+  the release ships beside the mosaic, else the mosaic's `HDRTAB`/association
+  (`exposure_bundle.exposures_for_mosaic`); a mosaic whose frames cannot be
+  found is reported as such, not as zero overhang.  **Report only by default.**
+  `--coverage-limit-px N` (or `MOSAIC_COVERAGE_LIMIT_PX=N` in the environment
+  of `stage_release.py`) makes an overhang above N px FAIL the product and
+  unfindable or unreadable frames UNVERIFIED.  Whether it should block by
+  default is the maintainer's decision.
+- **Run it ahead of staging, as a SLURM job** (about 2-3 minutes per large mosaic
+  on 4 CPUs; `--account=astronomy-dept --qos=astronomy-dept-b`,
+  `--job-name=releasegate-mosaicsky-<field>`).  The records go to
+  `<data-dir>/mosaic_sky_records/`, keyed on the products' sha256, the
+  reference, the grid and the tolerance; `stage_release.py` reuses a fresh
+  record and recomputes any product that changed.
+- `stage_release.py` runs it BLOCKING after the cheap gates.  A NIRCam FAIL or
+  UNVERIFIED refuses the field; a MIRI one withholds the MIRI products
+  (`withheld_instruments` in the manifest).  The outcome is recorded in
+  `MANIFEST.json` under `mosaic_sky_gate`.
+- **Override** (this gate only): `ALLOW_MOSAIC_SKY_FAIL=1` together with
+  `ALLOW_MOSAIC_SKY_FAIL_REASON="<written justification>"`.  The gate still
+  runs; the failure is printed beside the reason (or beside "NO REASON GIVEN")
+  and both are stored in the manifest.  The two-factor
+  `--allow-registration-fail` + `ALLOW_REGISTRATION_FAIL=1` skip also skips it
+  and records `skipped(override)`.
+- **Not covered:** the coverage check for model and residual images (same grid
+  as their science mosaic, checked there); residual images; a field with no reference catalog (reported
+  UNVERIFIED, not passed); the `--joint-catalog` path (gc-treasury ships its
+  catalog separately; check it by hand with `--catalog`); a shift below the
+  tolerance or one confined to a region too small to hold stars.
+
+---
+
 ## 1. Absolute frame
 - Each mosaic ties to VIRAC2 (PM-propagated to obs epoch) bulk, per-tile, high
   contrast; per-visit (not just whole-mosaic). VIRAC2 & Gaia agree.
