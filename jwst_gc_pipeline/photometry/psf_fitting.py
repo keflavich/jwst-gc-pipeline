@@ -26,6 +26,10 @@ from scipy.spatial import cKDTree
 import photutils as _photutils
 from packaging.version import Version as _PUVersion
 from photutils.psf import PSFPhotometry, IterativePSFPhotometry, GriddedPSFModel
+try:
+    from photutils.psf import _components as _photutils_components
+except ImportError:  # photutils < 2.3 has no such module
+    _photutils_components = None
 
 # ---------------------------------------------------------------------------
 # Photutils 2.x <-> 3.x compatibility shims.
@@ -45,17 +49,56 @@ _LOCAL_BKG_KW = 'local_bkg_estimator' if _PHOTUTILS_GE_3 else 'localbkg_estimato
 _INCLUDE_LOCAL_BKG_KW = 'include_local_bkg' if _PHOTUTILS_GE_3 else 'include_localbkg'
 
 
+def clear_group_model_cache():
+    """Drop photutils' cached model classes for groups of two or more stars.
+
+    photutils 2.3 to 3.0 keeps one class per (group size, PSF model class name) in a
+    module-level weak-reference dict, and the class holds the PSF model it was
+    built with.  Until the garbage collector removes it, the next fit of a group
+    of that size renders the OLD PSF, whatever model it was given; single stars
+    use the right one.  A process that fits frames of two detectors or filters,
+    or a worker forked from one that has fitted, can therefore fit its pairs with
+    another frame's PSF, depending on when a collection happens to run.
+
+    Fixed upstream in photutils 3.1.0 (astropy/photutils#2384), which this
+    package cannot install yet (see pyproject.toml).  Does nothing where the
+    dict does not exist.
+    """
+    cache = getattr(_photutils_components, '_FLAT_MODEL_CACHE', None)
+    if cache is not None:
+        cache.clear()
+
+
+class _OwnGroupPSFMixin:
+    """Fit groups with this object's own PSF model (``clear_group_model_cache``)."""
+
+    def __call__(self, *args, **kwargs):
+        clear_group_model_cache()
+        try:
+            return super().__call__(*args, **kwargs)
+        finally:
+            clear_group_model_cache()
+
+
+class _PSFPhotometry(_OwnGroupPSFMixin, PSFPhotometry):
+    pass
+
+
+class _IterativePSFPhotometry(_OwnGroupPSFMixin, IterativePSFPhotometry):
+    pass
+
+
 def _make_psfphotometry(*, localbkg_estimator, **kwargs):
     """Construct a PSFPhotometry using whichever local-bkg kwarg the
     installed photutils accepts."""
-    return PSFPhotometry(**{_LOCAL_BKG_KW: localbkg_estimator}, **kwargs)
+    return _PSFPhotometry(**{_LOCAL_BKG_KW: localbkg_estimator}, **kwargs)
 
 
 def _make_iterative_psfphotometry(*, localbkg_estimator, **kwargs):
     """Construct an IterativePSFPhotometry using whichever local-bkg
     kwarg the installed photutils accepts."""
-    return IterativePSFPhotometry(**{_LOCAL_BKG_KW: localbkg_estimator},
-                                  **kwargs)
+    return _IterativePSFPhotometry(**{_LOCAL_BKG_KW: localbkg_estimator},
+                                   **kwargs)
 
 
 # ---------------------------------------------------------------------------
