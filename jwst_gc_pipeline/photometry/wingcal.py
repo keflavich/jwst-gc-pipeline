@@ -127,7 +127,17 @@ POOLED_DIR_ENV = 'SATSTAR_WINGCAL_POOLED_DIR'
 
 
 def pinned_pooled_dir(environ=None):
-    """The folder named by :data:`POOLED_DIR_ENV`, or ``None`` when unset/empty."""
+    """The folder named by :data:`POOLED_DIR_ENV`, or ``None`` when unset/empty.
+
+    The pin covers every pooled wing calibration of the run, in every band and
+    phase that reaches ``merge_catalogs.load_pooled_wingcal``.  The folder must
+    therefore hold ``<band>_pooled_wingcal_<phase>.ecsv`` for each of them
+    (lower-case band, e.g. ``f212n_pooled_wingcal_m7.ecsv``; phase token
+    ``m12`` for m1/m2/m12): a missing file raises
+    FileNotFoundError instead of pooling.  Leave the variable unset for runs
+    whose bands or phases have no pinned table, e.g. a MIRI band in a NIRCam
+    repair.
+    """
     env = os.environ if environ is None else environ
     return (env.get(POOLED_DIR_ENV) or '').strip() or None
 
