@@ -20,6 +20,7 @@ Defines two markers for tests that need something the machine may not have:
     failure that names something else.
 """
 import os
+import signal
 import socket
 import time
 import urllib.error
@@ -103,6 +104,47 @@ def crds_reachable():
         _crds_state['ok'] = False
     _crds_state['why'] = f'{seen} after {time.monotonic() - start:.2f} s'
     return _crds_state['ok']
+
+
+#: How long (s) a `crds`-marked test may take before it is given up inside crds.
+#: With an empty cache, as in CI, `TestCutoutMergedcatMosaicsAreWritten` fetches
+#: 228 small files one after the other: 20 s in all from a healthy server, but
+#: about an hour from one that needs 15 s for each.  Every request is then well
+#: within any timeout, and the 90-minute CI limit cancels the run with no failed
+#: test.  Only the total time can tell, and the probe above asks only once.
+CRDS_TEST_LIMIT = 300
+#: How often (s) to look again when the test was outside crds at the limit.
+CRDS_TEST_RECHECK = 5
+
+
+@pytest.fixture(autouse=True)
+def bounded_crds_time(request):
+    """Skip a `crds`-marked test that is still waiting in crds at the limit, and
+    the marked tests after it.  A test that is slow anywhere else runs on."""
+    if 'crds' not in request.keywords:
+        yield
+        return
+    if 'slow' in _crds_state:
+        pytest.skip(_crds_state['slow'])
+
+    def give_up(signum, frame):
+        while frame is not None:
+            if frame.f_globals.get('__name__', '').split('.')[0] == 'crds':
+                _crds_state['slow'] = (
+                    f'CRDS server too slow: {request.node.name} was still waiting '
+                    f'for {CRDS_URL} after {CRDS_TEST_LIMIT} s; that is not a '
+                    f'defect in this change')
+                # not an Exception, so the retry loops of crds let it through
+                pytest.skip(_crds_state['slow'])
+            frame = frame.f_back
+
+    before = signal.signal(signal.SIGALRM, give_up)
+    signal.setitimer(signal.ITIMER_REAL, CRDS_TEST_LIMIT, CRDS_TEST_RECHECK)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
 
 
 def pytest_configure(config):

@@ -96,6 +96,10 @@ include-package-data = true
 write_to = "jwst_gc_pipeline/version.py"
 
 [tool.pytest.ini_options]
+# A test that runs longer than this (s) prints the stack of every thread and goes
+# on, so that the log of a CI run cut at the 90-minute limit says where it stood
+# still.
+faulthandler_timeout = 600
 testpaths = [
   "jwst_gc_pipeline",
   "tests",

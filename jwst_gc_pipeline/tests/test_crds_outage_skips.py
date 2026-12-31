@@ -240,3 +240,68 @@ def test_the_probe_url_follows_CRDS_SERVER_URL(monkeypatch):
     finally:
         monkeypatch.delenv('CRDS_SERVER_URL', raising=False)
         importlib.reload(C)
+
+
+def run_with_the_real_conftest(tmp_path, suite):
+    """Output of pytest on `suite` in a new process, with a copy of the conftest
+    whose probe is fixed to "server up" and whose limit is 1 s."""
+    import os
+    import pathlib
+    import subprocess
+    import sys
+    source = pathlib.Path(C.__file__).read_text()
+    (tmp_path / 'conftest.py').write_text(
+        source + "\n_crds_state['ok'] = True\nCRDS_TEST_LIMIT = 1\nCRDS_TEST_RECHECK = 1\n")
+    (tmp_path / 'test_suite.py').write_text(suite)
+    (tmp_path / 'pytest.ini').write_text('[pytest]\n')
+    done = subprocess.run(
+        [sys.executable, '-m', 'pytest', '-v', '-rs', '-p', 'no:cacheprovider',
+         'test_suite.py'],
+        cwd=tmp_path, capture_output=True, text=True, timeout=300,
+        env={**os.environ, 'CRDS_SERVER_URL': 'http://127.0.0.1:9'})
+    return done.stdout + done.stderr
+
+
+SLOW_SUITE = '''
+import signal
+import time
+
+import pytest
+from crds.client.proxy import apply_with_retries
+
+def fetch(seconds):
+    time.sleep(seconds)   # stands for urllib, called by crds
+
+def many_small_files():
+    for _ in range(100):
+        apply_with_retries(fetch, 0.2)
+
+@pytest.mark.crds
+def test_marked_slow_elsewhere(): time.sleep(2.5)
+
+def test_unmarked_slow_in_crds(): apply_with_retries(fetch, 2.5)
+
+@pytest.mark.crds
+def test_marked_many_small_files():
+    time.sleep(1.5)
+    many_small_files()
+
+@pytest.mark.crds
+def test_marked_after_that(): assert False, 'must not run'
+
+def test_unmarked_after_that():
+    assert signal.getitimer(signal.ITIMER_REAL) == (0, 0)
+    assert signal.getsignal(signal.SIGALRM) == signal.SIG_DFL
+'''
+
+
+def test_only_a_marked_test_that_waits_in_crds_is_given_up(tmp_path):
+    """The CI stall: many short waits, none of which reaches a timeout.  The
+    slow part starts after the limit, so this needs the second look too."""
+    pytest.importorskip('crds.client.proxy')
+    out = run_with_the_real_conftest(tmp_path, SLOW_SUITE)
+    assert '3 passed, 2 skipped' in out, out
+    for name in ('test_marked_many_small_files', 'test_marked_after_that'):
+        assert f'test_suite.py::{name} SKIPPED' in out, out
+    assert ('CRDS server too slow: test_marked_many_small_files was still waiting '
+            'for http://127.0.0.1:9 after 1 s') in out
