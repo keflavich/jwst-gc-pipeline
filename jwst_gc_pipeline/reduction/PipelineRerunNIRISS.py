@@ -64,6 +64,8 @@ from jwst_gc_pipeline.config import apply_crds_environment
 from jwst_gc_pipeline.mast_names import jw_prefix, proposal_id_from_datamodel
 from jwst_gc_pipeline.inode_safety import copy_to_new_inode
 from jwst_gc_pipeline.reduction.crds_cache import open_crds_reference
+from jwst_gc_pipeline.reduction.s_region import (assert_mosaic_covers_frames,
+                                                 refresh_s_region)
 # Printed because the cache decides which reference files -- and so which
 # distortion and filter-offset solutions -- this run uses.
 print(f"CRDS: {apply_crds_environment()}")
@@ -512,6 +514,10 @@ def main(filtername, Observations=None, regionname='sgrc',
                       'good_bits': "SATURATED, JUMP_DET"}
 
     print(f"Running Image3 (skymatch={skymatch_params.get('skymethod')} subtract={skymatch_params.get('subtract')})")
+    # Image3 lays the mosaic grid out from the members' S_REGION (#1512).
+    member_frames = [os.path.join(output_dir, os.path.basename(m['expname']))
+                     for m in asn_data['products'][0]['members']]
+    refresh_s_region(member_frames, label=filtername)
     calwebb_image3.Image3Pipeline.call(
         asn_file_each,
         steps={'tweakreg': tweakreg_parameters,
@@ -535,6 +541,11 @@ def main(filtername, Observations=None, regionname='sgrc',
     from astropy.io import fits as _fits
     prod_name = asn_data['products'][0]['name']
     prod_crf = sorted(glob(os.path.join(output_dir, f'{prod_name}_*_o{field}_crf.fits')))
+    # The product-named crf carry the WCS tweakreg settled on, which is the one
+    # the mosaic was drizzled with; the members are the frames before that fit.
+    assert_mosaic_covers_frames(
+        os.path.join(output_dir, f'{prod_name}_i2d.fits'),
+        prod_crf or member_frames, label=filtername)
     if prod_crf:
         def _expstart(fn):
             h = _fits.getheader(fn)

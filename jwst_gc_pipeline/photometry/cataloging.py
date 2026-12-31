@@ -8122,12 +8122,33 @@ def _satstar_edge_only_rows(sc, runs, *, match_arcsec=0.1,
     return (nfit > 0) & (dmax <= edge_px)
 
 
+def _on_any_frame(coords, frames):
+    """Mask of the ``coords`` that fall on the pixel array of one of ``frames``.
+
+    Frame positions come from each frame's own WCS (:func:`frame_wcs`), so the
+    answer does not depend on the mosaic grid."""
+    from jwst_gc_pipeline.photometry.xexp_reconcile import footprint_candidates
+    ra, dec = coords.icrs.ra.deg, coords.icrs.dec.deg
+    on = np.zeros(len(ra), bool)
+    for frame in frames:
+        shape = _frame_sci_shape(frame)
+        if shape is None:
+            continue
+        ww = frame_wcs(frame)
+        near = np.flatnonzero(~on & footprint_candidates(ww, shape, ra, dec))
+        if len(near):
+            x, y = ww.world_to_pixel_values(ra[near], dec[near])
+            on[near] = ((x >= -0.5) & (x <= shape[1] - 0.5)
+                        & (y >= -0.5) & (y <= shape[0] - 0.5))
+    return on
+
+
 def _clean_offfov_dups_and_offfield(merged, filt, data_i2d_path, basepath, *,
                                     dedup_arcsec=1.0, fov_pad_psf=5.0,
                                     dedup_offfov_only=True,
                                     cofit_positions=None,
                                     cofit_match_arcsec=0.1,
-                                    cofit_runs=None):
+                                    cofit_runs=None, frames=None):
     """Post-merge cleanup of off-FOV satstar artifacts (per-filter merged catalog).
 
     A) Collapse ``replaced_saturated`` rows clustering within ``dedup_arcsec`` to a
@@ -8161,6 +8182,12 @@ def _clean_offfov_dups_and_offfield(merged, filt, data_i2d_path, basepath, *,
        locations, and are inserted as garbage (qfit up to 1e4, up to 56" out).
        replaced_saturated rows are KEPT (a real off-FOV star legitimately sits
        off-field -- but as ONE row after A).
+
+    "Off-FOV" and "off-field" mean outside the data i2d (plus the pad).  Given
+    ``frames``, the exposures behind the merge, a row must also lie on none of
+    them: a mosaic whose grid misses part of its frames (#1512) is then no
+    reason to drop or collapse the stars measured there.  With a mosaic that
+    covers its frames the extra condition changes nothing.
 
     Returns (cleaned_table, n_dedup_removed, n_offfield_removed).
     """
@@ -8204,6 +8231,15 @@ def _clean_offfov_dups_and_offfield(merged, filt, data_i2d_path, basepath, *,
             have_fov = True
         except Exception as ex:
             print(f"  off-field FOV mask skipped ({ex})", flush=True)
+    if frames and outside.any():
+        out_idx = np.flatnonzero(outside)
+        on_frame = _on_any_frame(sc[out_idx], frames)
+        if on_frame.any():
+            outside[out_idx[on_frame]] = False
+            print(f"  WARNING: {int(on_frame.sum())} row(s) outside "
+                  f"{os.path.basename(data_i2d_path)} lie on its input frames, so "
+                  f"the mosaic does not cover them (#1512); treated as in-field",
+                  flush=True)
 
     # ---- A: dedup replaced_saturated clusters to one representative ----
     # The 1.0" collapse is for an OFF-FOV bright star fit per-frame, whose
@@ -12914,7 +12950,10 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
                     dedup_arcsec=float(getattr(options, 'offfov_dedup_arcsec', 1.0)),
                     fov_pad_psf=float(getattr(options, 'offfield_fov_pad_psf', 5.0)),
                     dedup_offfov_only=_offfov_only,
-                    cofit_positions=_cofit, cofit_runs=_cofit_runs)
+                    cofit_positions=_cofit, cofit_runs=_cofit_runs,
+                    # A cutout mosaic is smaller than its frames on purpose.
+                    frames=(None if getattr(options, 'cutout_region', '')
+                            else frame_cache.get((module, filt))))
                 if _ndup or _noff:
                     print(f"manual [{phase}] {filt}/{module}: off-FOV cleanup "
                           f"removed {_ndup} duplicate satstar row(s) + {_noff} "

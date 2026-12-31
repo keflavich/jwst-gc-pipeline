@@ -439,8 +439,6 @@ def rotate_frame(fn, roll_arcsec, visit_pivot, *, visit_key='', table_sha='',
             sip_max, _sip_med = sync_header_to_gwcs(h, w1, shape,
                                                     label=os.path.basename(fn))
             h['SIPGWMAX'] = (sip_max, '[mas] max FITS/SIP vs GWCS disagreement')
-            if 'S_REGION' in h:
-                h['S_REGION'] = _rotate_s_region(h['S_REGION'], piv, roll_arcsec)
             _stamp(h, roll_arcsec, piv, table_sha, visit_key,
                    extra=(('ROLLSHRA', dra, '[deg] ref-point RA coord shift of the roll'),
                           ('ROLLSHDE', ddec, '[deg] ref-point Dec shift of the roll'),
