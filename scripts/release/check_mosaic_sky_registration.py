@@ -9,7 +9,7 @@ visit 003 (the eastern third of the mosaic) 2.9" off -- each with every gate
 green.  This gate measures the PRODUCT'S OWN SKY POSITIONS against the field's
 reference catalog (VIRAC2 + Gaia for the GC fields, the Gaia seed catalog
 outside VIRAC2), per region, with the sanctioned offset-histogram estimator,
-and against the catalog shipped beside the image.
+and (report only) against the catalog shipped beside the image.
 
 Method, tolerance (100 mas), what counts as "not measured" and what is NOT
 covered are documented in ``jwst_gc_pipeline/photometry/mosaic_sky_registration.py``.
@@ -19,7 +19,15 @@ Exit codes (as the other release gates):
     1  a measured FAIL: some region is coherently tied more than the tolerance
        off the reference
     2  COULD NOT VERIFY: nothing measurable, too little of the product measured,
-       or no reference catalog -- refused, not passed
+       no reference catalog, or an input that cannot be read as what it is
+       claimed to be (``unreadable: <ExceptionType>: <message>``) -- refused,
+       not passed
+    Exit 1 means a MEASURED fail and nothing else.  A product that cannot be
+    read is recorded UNVERIFIED and the run goes on to the next one; if the
+    script itself dies (a bug) the traceback also exits 1, which is why
+    ``--json-out`` is written on the way out with whatever completed
+    (``summary.aborted`` names the error and the products not reached) and
+    ``stage_release`` takes exit 1 as a FAIL only when that summary says FAIL.
 
 Usage::
 
@@ -132,6 +140,156 @@ def products_from_args(args):
     return out
 
 
+#: What one product's processing may raise that is a fact about the INPUT (a
+#: file that is not what it is claimed to be, an unreadable reference), as
+#: opposed to a bug in this script.  Caught per product; the run goes on.
+_CRASH_GUARD = (msr.SkyRegistrationError,) + msr.INPUT_ERRORS
+
+
+def _check_one(prod, args, field_dir, record_dir, cov_limit, ref_cache, loaded):
+    """The record for one product: reference, sky check, coverage.  Raises only
+    what ``_CRASH_GUARD`` names (the caller records those as UNVERIFIED)."""
+    path = prod["path"]
+    kind = prod["kind"]
+    name_for_obs = prod.get("name_hint") or path
+    proposal, obs = msr.proposal_obs_from_name(name_for_obs)
+    if obs is None and re.fullmatch(r"o\d{3}", str(prod.get("observation") or "")):
+        obs = prod["observation"][1:]
+    key = (proposal, obs)
+    if key not in ref_cache:
+        try:
+            ref_cache[key] = msr.resolve_reference(field_dir, proposal, obs,
+                                                   explicit=args.refcat)
+        except _CRASH_GUARD as err:
+            ref_cache[key] = dict(path=None, kind=None, reason=(
+                "the reference catalog could not be resolved -- "
+                + msr.describe_unreadable(err)))
+    rinfo = ref_cache[key]
+    reference = None
+    if rinfo["path"]:
+        if rinfo["path"] not in loaded:
+            try:
+                loaded[rinfo["path"]] = msr.load_reference(rinfo["path"])
+            except _CRASH_GUARD as err:
+                # `check_product` tries again for each product and records the
+                # reason on each (UNVERIFIED), so a bad reference never ends the run
+                loaded[rinfo["path"]] = None
+                print(f"  reference {rinfo['path']} cannot be read: {err}", flush=True)
+        reference = loaded[rinfo["path"]]
+    print(f"- {os.path.basename(path)}  [{kind}"
+          f"{'/' + prod['image_kind'] if prod.get('image_kind') else ''}]  "
+          f"reference: {rinfo['path'] or 'NONE (' + str(rinfo['reason']) + ')'}",
+          flush=True)
+    rec = msr.check_product(
+        path, kind, reference_info=rinfo, reference=reference,
+        partner_path=prod.get("partner_catalog"), image_kind=prod.get("image_kind"),
+        grid_n=args.grid, tol_mas=args.tol_mas, record_dir=record_dir,
+        reuse=not args.no_reuse)
+    rec["filter"] = prod.get("filter")
+    if (not args.no_coverage and kind == "image"
+            and rec["product"].get("image_kind") == "science"
+            and rec["product"].get("sha256")):
+        try:
+            frames, source, problem = frames_for_product(prod, field_dir)
+            rec["coverage"] = mc.coverage_record(
+                path, frames, source, problem=problem,
+                mosaic_sha=rec["product"]["sha256"], record_dir=record_dir,
+                reuse=not args.no_reuse)
+        except _CRASH_GUARD + (mc.GwcsReadError,) as err:
+            # the coverage report could not be made: say so (no frames measured),
+            # keep the sky verdict, and let the blocking limit, if set, refuse it
+            rec["coverage"] = mc.coverage_record(
+                path, [], "coverage not computed",
+                problem=f"coverage could not be computed: {msr.describe_unreadable(err)}")
+        mc.apply_coverage_gate(rec, cov_limit)
+    return rec
+
+
+def _build_summary(args, records, cov_limit, t0, aborted=None):
+    """The aggregate record over ``records`` (see ``--json-out``).  ``aborted``
+    (``dict(error, not_run)``) marks a run that ended early: the verdict is then
+    FAIL if a product measured FAIL, otherwise UNVERIFIED -- a run that did not
+    reach every product cannot pass."""
+    verdict, rc = msr.aggregate_verdict(records)
+    if aborted and verdict != msr.FAIL:
+        verdict, rc = msr.UNVERIFIED, 2
+    checked = [r for r in records if r["verdict"] != msr.NOT_CHECKABLE]
+    not_checkable = [r["label"] for r in records if r["verdict"] == msr.NOT_CHECKABLE]
+    covered = [r for r in records if r.get("coverage")]
+    worst_cov = max((r["coverage"]["max_overhang_px"] for r in covered
+                     if r["coverage"].get("max_overhang_px") is not None), default=None)
+    coverage_summary = dict(
+        limit_px=cov_limit, blocking=cov_limit is not None,
+        tol_px=mc.OVERHANG_COUNT_TOL_PX, n_images=len(covered),
+        n_images_with_overhang=sum(r["coverage"]["n_overhanging"] > 0 for r in covered),
+        n_frames=sum(r["coverage"]["n_frames"] for r in covered),
+        n_frames_overhanging=sum(r["coverage"]["n_overhanging"] for r in covered),
+        n_images_without_frames=sum(r["coverage"]["n_measured"] == 0 for r in covered),
+        max_overhang_px=worst_cov,
+        max_overhang_arcsec=max((r["coverage"]["max_overhang_arcsec"] for r in covered
+                                 if r["coverage"].get("max_overhang_arcsec") is not None),
+                                default=None),
+        per_image=[dict(image=r["label"], n_frames=r["coverage"]["n_frames"],
+                        n_overhanging=r["coverage"]["n_overhanging"],
+                        max_overhang_px=r["coverage"].get("max_overhang_px"),
+                        max_overhang_arcsec=r["coverage"].get("max_overhang_arcsec"),
+                        verdict=r["coverage"]["verdict"]) for r in covered])
+    summary = dict(
+        coverage=coverage_summary,
+        field=args.field, verdict=verdict, exit_code=rc, tol_mas=args.tol_mas,
+        grid_n=args.grid, method_version=msr.METHOD_VERSION,
+        n_products=len(records), n_checked=len(checked),
+        n_pass=sum(r["verdict"] == msr.PASS for r in records),
+        n_fail=sum(r["verdict"] == msr.FAIL for r in records),
+        n_unverified=sum(r["verdict"] == msr.UNVERIFIED for r in records),
+        n_not_checkable=len(not_checkable),
+        n_reused=sum(bool(r.get("reused")) for r in records),
+        failed=[r["label"] for r in records if r["verdict"] == msr.FAIL],
+        unverified=[r["label"] for r in records if r["verdict"] == msr.UNVERIFIED],
+        # WHICH regions (with their reason) or what else made each product
+        # UNVERIFIED, so a waiver is never set blind
+        unverified_detail=[dict(label=r["label"], reasons=r.get("reasons", []),
+                                unmeasured_regions=r.get("unmeasured_regions", []))
+                           for r in records if r["verdict"] == msr.UNVERIFIED],
+        unverified_text=msr.describe_unverified(records),
+        # report-only arms (img_vs_cat, img_vs_gaia) that read FAIL: named, never gated
+        report_only_fail=[dict(label=r["label"], arms=sorted(
+            n for n, a in r.get("arms", {}).items()
+            if not a["blocking"] and a["verdict"] == msr.FAIL))
+            for r in records if any(not a["blocking"] and a["verdict"] == msr.FAIL
+                                    for a in r.get("arms", {}).values())],
+        elapsed_s=round(time.time() - t0, 1),
+        generated=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+    if aborted:
+        summary["aborted"] = aborted
+        summary["unverified_text"] = (
+            (summary["unverified_text"] + "\n" if summary["unverified_text"] else "")
+            + f"run ended early ({aborted['error']}); not reached: "
+            + (", ".join(os.path.basename(str(p)) for p in aborted["not_run"][:6])
+               + (", ..." if len(aborted["not_run"]) > 6 else "")
+               if aborted["not_run"] else "(none)"))
+    return summary
+
+
+def _early_summary(args, message):
+    """The summary of a run that stopped before checking anything."""
+    return dict(field=args.field, verdict=msr.UNVERIFIED, exit_code=2,
+                tol_mas=args.tol_mas, grid_n=args.grid, method_version=msr.METHOD_VERSION,
+                n_products=0, n_checked=0, n_pass=0, n_fail=0, n_unverified=0,
+                n_not_checkable=0, n_reused=0, failed=[], unverified=[],
+                unverified_detail=[], unverified_text=message, coverage=None,
+                generated=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+
+
+def _write_json_out(path, summary, records):
+    """``--json-out``: ``{summary, products}``.  Written on EVERY exit path so
+    ``stage_release`` can tell a measured result from a crashed run."""
+    if not path:
+        return
+    with open(path, "w") as fh:
+        json.dump(msr._jsonable(dict(summary=summary, products=records)), fh, indent=1)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -176,7 +334,9 @@ def main(argv=None):
         cov_limit = (args.coverage_limit_px if args.coverage_limit_px is not None
                      else mc.limit_from_env())
     except ValueError as err:
-        print(f"MOSAIC SKY GATE: COULD NOT VERIFY {args.field} -- {err}", flush=True)
+        msg = f"MOSAIC SKY GATE: COULD NOT VERIFY {args.field} -- {err}"
+        print(msg, flush=True)
+        _write_json_out(args.json_out, _early_summary(args, msg), [])
         return 2
 
     t0 = time.time()
@@ -195,9 +355,11 @@ def main(argv=None):
                     if (p.get("instrument") or _instrument_of_path(
                         p["path"], p.get("filter"))) == args.instrument]
     if not products:
-        print("MOSAIC SKY GATE: COULD NOT VERIFY %s -- no products given or found "
-              "(use --scan, --image, --catalog or --products-json). A gate that "
-              "checks nothing is not a passing gate." % args.field, flush=True)
+        msg = ("MOSAIC SKY GATE: COULD NOT VERIFY %s -- no products given or found "
+               "(use --scan, --image, --catalog or --products-json). A gate that "
+               "checks nothing is not a passing gate." % args.field)
+        print(msg, flush=True)
+        _write_json_out(args.json_out, _early_summary(args, msg), [])
         return 2
 
     print(f"MOSAIC SKY GATE: {args.field}: {len(products)} product(s), tolerance "
@@ -207,96 +369,54 @@ def main(argv=None):
     ref_cache = {}
     loaded = {}
     records = []
-    for prod in products:
-        path = prod["path"]
-        name_for_obs = prod.get("name_hint") or path
-        proposal, obs = msr.proposal_obs_from_name(name_for_obs)
-        if obs is None and re.fullmatch(r"o\d{3}", str(prod.get("observation") or "")):
-            obs = prod["observation"][1:]
-        key = (proposal, obs)
-        if key not in ref_cache:
-            ref_cache[key] = msr.resolve_reference(field_dir, proposal, obs,
-                                                   explicit=args.refcat)
-        rinfo = ref_cache[key]
-        reference = None
-        if rinfo["path"]:
-            if rinfo["path"] not in loaded:
-                loaded[rinfo["path"]] = msr.load_reference(rinfo["path"])
-            reference = loaded[rinfo["path"]]
-        print(f"- {os.path.basename(path)}  [{prod['kind']}"
-              f"{'/' + prod['image_kind'] if prod.get('image_kind') else ''}]  "
-              f"reference: {rinfo['path'] or 'NONE (' + str(rinfo['reason']) + ')'}",
-              flush=True)
-        rec = msr.check_product(
-            path, prod["kind"], reference_info=rinfo, reference=reference,
-            partner_path=prod.get("partner_catalog"), image_kind=prod.get("image_kind"),
-            grid_n=args.grid, tol_mas=args.tol_mas, record_dir=record_dir,
-            reuse=not args.no_reuse)
-        rec["filter"] = prod.get("filter")
-        if (not args.no_coverage and prod["kind"] == "image"
-                and rec["product"].get("image_kind") == "science"
-                and rec["product"].get("sha256")):
-            frames, source, problem = frames_for_product(prod, field_dir)
-            rec["coverage"] = mc.coverage_record(
-                path, frames, source, problem=problem,
-                mosaic_sha=rec["product"]["sha256"], record_dir=record_dir,
-                reuse=not args.no_reuse)
-            mc.apply_coverage_gate(rec, cov_limit)
-        records.append(rec)
-        for line in msr.format_record(rec):
-            print(line, flush=True)
-        for line in mc.format_coverage(rec.get("coverage")):
-            print(line, flush=True)
+    # The JSON is written on the way out whatever happens below, so an error in
+    # the LAST product cannot take the earlier products' results with it.
+    done = False
+    try:
+        for prod in products:
+            try:
+                rec = _check_one(prod, args, field_dir, record_dir, cov_limit,
+                                 ref_cache, loaded)
+            except _CRASH_GUARD as err:
+                # A product that cannot be processed at all (a malformed entry,
+                # an unreadable reference, ...): UNVERIFIED with the exception
+                # named, and the run goes on.  Never a traceback that exits 1.
+                path = prod.get("path", "?") if isinstance(prod, dict) else "?"
+                kind = prod.get("kind", "?") if isinstance(prod, dict) else "?"
+                rec = msr.unverified_record(
+                    path, kind, msr.describe_unreadable(err),
+                    image_kind=prod.get("image_kind") if isinstance(prod, dict) else None,
+                    grid_n=args.grid, tol_mas=args.tol_mas)
+                rec["filter"] = prod.get("filter") if isinstance(prod, dict) else None
+            records.append(rec)
+            for line in msr.format_record(rec):
+                print(line, flush=True)
+            for line in mc.format_coverage(rec.get("coverage")):
+                print(line, flush=True)
+        done = True
+    finally:
+        if not done:
+            # an unexpected error (a bug, not an input problem) is about to
+            # propagate; keep what completed, and say what was not reached
+            err = sys.exc_info()[1]
+            _write_json_out(
+                args.json_out,
+                _build_summary(args, records, cov_limit, t0, aborted=dict(
+                    error=f"{type(err).__name__}: {err}" if err else "unknown",
+                    not_run=[p.get("path") if isinstance(p, dict) else str(p)
+                             for p in products[len(records):]])),
+                records)
 
-    verdict, rc = msr.aggregate_verdict(records)
-    checked = [r for r in records if r["verdict"] != msr.NOT_CHECKABLE]
+    summary = _build_summary(args, records, cov_limit, t0)
+    verdict, rc = summary["verdict"], summary["exit_code"]
     not_checkable = [r["label"] for r in records if r["verdict"] == msr.NOT_CHECKABLE]
     if not_checkable:
         print(f"\nNOT CHECKABLE ({len(not_checkable)}): residual images carry no stars; "
               f"they are neither passed nor failed here: " + ", ".join(not_checkable),
               flush=True)
     covered = [r for r in records if r.get("coverage")]
-    worst_cov = max((r["coverage"]["max_overhang_px"] for r in covered
-                     if r["coverage"].get("max_overhang_px") is not None), default=None)
-    coverage_summary = dict(
-        limit_px=cov_limit, blocking=cov_limit is not None,
-        tol_px=mc.OVERHANG_COUNT_TOL_PX, n_images=len(covered),
-        n_images_with_overhang=sum(r["coverage"]["n_overhanging"] > 0 for r in covered),
-        n_frames=sum(r["coverage"]["n_frames"] for r in covered),
-        n_frames_overhanging=sum(r["coverage"]["n_overhanging"] for r in covered),
-        n_images_without_frames=sum(r["coverage"]["n_measured"] == 0 for r in covered),
-        max_overhang_px=worst_cov,
-        max_overhang_arcsec=max((r["coverage"]["max_overhang_arcsec"] for r in covered
-                                 if r["coverage"].get("max_overhang_arcsec") is not None),
-                                default=None),
-        per_image=[dict(image=r["label"], n_frames=r["coverage"]["n_frames"],
-                        n_overhanging=r["coverage"]["n_overhanging"],
-                        max_overhang_px=r["coverage"].get("max_overhang_px"),
-                        max_overhang_arcsec=r["coverage"].get("max_overhang_arcsec"),
-                        verdict=r["coverage"]["verdict"]) for r in covered])
-    summary = dict(
-        coverage=coverage_summary,
-        field=args.field, verdict=verdict, exit_code=rc, tol_mas=args.tol_mas,
-        grid_n=args.grid, method_version=msr.METHOD_VERSION,
-        n_products=len(records), n_checked=len(checked),
-        n_pass=sum(r["verdict"] == msr.PASS for r in records),
-        n_fail=sum(r["verdict"] == msr.FAIL for r in records),
-        n_unverified=sum(r["verdict"] == msr.UNVERIFIED for r in records),
-        n_not_checkable=len(not_checkable),
-        n_reused=sum(bool(r.get("reused")) for r in records),
-        failed=[r["label"] for r in records if r["verdict"] == msr.FAIL],
-        unverified=[r["label"] for r in records if r["verdict"] == msr.UNVERIFIED],
-        # WHICH regions (with their reason) or what else made each product
-        # UNVERIFIED, so a waiver is never set blind
-        unverified_detail=[dict(label=r["label"], reasons=r.get("reasons", []),
-                                unmeasured_regions=r.get("unmeasured_regions", []))
-                           for r in records if r["verdict"] == msr.UNVERIFIED],
-        unverified_text=msr.describe_unverified(records),
-        elapsed_s=round(time.time() - t0, 1),
-        generated=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
-    if args.json_out:
-        with open(args.json_out, "w") as fh:
-            json.dump(msr._jsonable(dict(summary=summary, products=records)), fh, indent=1)
+    coverage_summary = summary["coverage"]
+    _write_json_out(args.json_out, summary, records)
     if covered:
         cs = coverage_summary
         print(f"\nMOSAIC COVERAGE ({'BLOCKING at %g px' % cov_limit if cs['blocking'] else 'report only'}): "
@@ -308,6 +428,15 @@ def main(argv=None):
                  else "")
               + (f"; {cs['n_images_without_frames']} mosaic(s) had no measurable frames"
                  if cs["n_images_without_frames"] else "") + ".", flush=True)
+    if summary["report_only_fail"]:
+        ro = summary["report_only_fail"]
+        print(f"\nREPORT ONLY (not blocking): {len(ro)} product(s) read FAIL in a "
+              f"report-only arm -- " + "; ".join(
+                  f"{d['label']} ({', '.join(d['arms'])})" for d in ro[:6])
+              + (f"; ... and {len(ro) - 6} more" if len(ro) > 6 else "")
+              + ". `img_vs_cat` is the image against the catalog it ships with; it "
+              "does not decide the verdict (see mosaic_sky_registration.REPORT_ONLY_ARMS).",
+              flush=True)
     sky_failed = [r for r in records if r["verdict"] == msr.FAIL and any(
         a["blocking"] and a["verdict"] == msr.FAIL for a in r.get("arms", {}).values())]
     cov_failed = [r for r in records if r.get("coverage", {}).get("verdict") == mc.FAIL]

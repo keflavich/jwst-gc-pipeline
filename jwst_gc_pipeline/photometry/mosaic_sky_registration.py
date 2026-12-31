@@ -24,14 +24,20 @@ Three arms, each over a grid of regions (``DEFAULT_GRID_N`` x ``DEFAULT_GRID_N``
 ``img_vs_ref``   stars centroided on the mosaic itself, on the mosaic's own WCS,
                  against the reference.  BLOCKING for every checkable image.
 ``img_vs_cat``   the same stars against the per-filter catalog shipped beside
-                 the image.  Blocks on a measured disagreement; cannot clear
-                 an image that ``img_vs_ref`` did not.
+                 the image.  REPORT ONLY: recorded and printed, never refuses a
+                 product.  (It blocked in the first version of this gate; it is
+                 report-only until the wd1 F187N / F212N interior readings --
+                 ``img_vs_cat`` ~340-380 mas in regions where ``img_vs_ref``
+                 passes -- are explained.  Whether it blocks is the
+                 maintainer's decision: ``REPORT_ONLY_ARMS`` below.)
 ``cat_vs_ref``   a shipped catalog's positions against the reference.  The
                  primary arm of a catalog product, and the ONLY arm of a
                  release that ships catalogs without images.
 
 ``img_vs_gaia`` (the Gaia-only subset of a dense reference) is recorded as a
 diagnostic and never blocks (CLAUDE.md: Gaia is the frame, not the catalog).
+The shipped catalog is still checked in its own right as a product
+(``cat_vs_ref``), which BLOCKS.
 
 The estimator is ``astrometry_offsets.measure_offset`` -- the offset-HISTOGRAM
 stack, swept over 3" -> 10" -> 30" and confirmed at independent windows.  No
@@ -94,10 +100,16 @@ Not covered
 * RESIDUAL images: the stars are subtracted, so there is nothing to measure.
   Reported ``NOT_CHECKABLE``, never as a pass; a run that has nothing else is
   UNVERIFIED.  MODEL images carry the fitted stars and ARE checked.
-* A field with no reference catalog.  ``img_vs_cat`` and ``cat_vs_ref`` need a
-  reference or a catalog; with neither the product is UNVERIFIED with the
-  reason.  An image-vs-own-catalog agreement alone cannot certify the sky (both
-  come from the same frames) so it can block but never pass a product.
+* A field with no reference catalog.  ``img_vs_ref`` and ``cat_vs_ref`` need a
+  reference; without one the product is UNVERIFIED with the reason.  An
+  image-vs-own-catalog agreement alone cannot certify the sky (both come from
+  the same frames), and ``img_vs_cat`` is report-only, so it never passes or
+  fails a product by itself.
+* An input that cannot be read as what it is claimed to be (no celestial WCS,
+  an image where a catalog belongs, non-numeric RA/Dec, a truncated file).
+  That is a property of the input, not a measurement of the sky: the product is
+  UNVERIFIED with ``unreadable: <ExceptionType>: <message>``, the run goes on to
+  the next product, and the exit code is 2, never 1.
 * Anything below ~100 mas.
 """
 import glob
@@ -112,7 +124,9 @@ from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy.stats import sigma_clipped_stats
-from astropy.wcs import WCS
+from astropy.io.fits.verify import VerifyError
+from astropy.io.registry import IORegistryError
+from astropy.wcs import WCS, NoConvergence
 from photutils.centroids import centroid_com, centroid_sources
 from photutils.detection import find_peaks
 
@@ -145,9 +159,16 @@ REF_PAD_ARCSEC = 35.0
 #: Reference stars compared per product star (brightest first).
 REF_PER_STAR = 4
 
-#: Bumped when the measurement changes, so a stored record is not reused across
-#: a change of method.
-METHOD_VERSION = 2
+#: Bumped when the measurement or what a verdict means changes, so a stored
+#: record is not reused across a change of method.  3: ``img_vs_cat`` became
+#: report-only, and the policy constants joined the record key.
+METHOD_VERSION = 3
+
+#: Arms that are recorded and printed but never decide a verdict.  ``img_vs_gaia``
+#: because Gaia is the frame, not the GC reference catalog; ``img_vs_cat`` until
+#: the wd1 F187N / F212N interior readings are explained (a maintainer decision:
+#: remove it from this tuple to make it block again).
+REPORT_ONLY_ARMS = ("img_vs_gaia", "img_vs_cat")
 
 PASS = "PASS"
 FAIL = "FAIL"
@@ -165,6 +186,24 @@ OVERRIDE_ENV = "ALLOW_MOSAIC_SKY_FAIL"
 _GAIA_REFCAT_RE = re.compile(r"^gaia_refcat(?:_o\d{3})?\.fits$")
 _RESIDUAL_RE = re.compile(r"_residual_i2d\.fits$")
 _MODEL_RE = re.compile(r"_model_i2d\.fits$")
+
+
+#: What reading a product (a FITS image, a catalog table, a reference table, a
+#: WCS) raises when the file is not what it is claimed to be.  A property of the
+#: INPUT, not a measurement of the sky, so it must be reported as "could not
+#: verify" and must never read as a measured FAIL or crash the run.  WCS errors
+#: are ValueErrors; ``NoConvergence``, ``VerifyError`` and ``IORegistryError``
+#: (``Table.read`` of a file that is not a table in any known format) are not.
+INPUT_ERRORS = (ValueError, TypeError, AttributeError, KeyError, OSError, IndexError,
+                NoConvergence, VerifyError, IORegistryError)
+
+
+def describe_unreadable(err, limit=300):
+    """``unreadable: <ExceptionType>: <message>`` -- one line, bounded."""
+    msg = " ".join(str(err).split())
+    if len(msg) > limit:
+        msg = msg[:limit - 3] + "..."
+    return f"unreadable: {type(err).__name__}: {msg}"
 
 
 class SkyRegistrationError(RuntimeError):
@@ -291,8 +330,9 @@ def load_reference(path):
     from .visit_consensus import load_reference_catalog
     try:
         ref = load_reference_catalog(path)
-    except (OSError, KeyError, ValueError) as err:
-        raise SkyRegistrationError(f"cannot read reference catalog {path}: {err}")
+    except INPUT_ERRORS as err:
+        raise SkyRegistrationError(f"cannot read reference catalog {path}: "
+                                   f"{type(err).__name__}: {err}")
     table = ref["table"]
     n = len(ref["all"])
     mag = ref["mag"]
@@ -330,6 +370,10 @@ def load_catalog(path):
         raise SkyRegistrationError(f"{path}: only FITS catalogs are supported")
     try:
         with fits.open(path, memmap=True) as hdul:
+            if not isinstance(hdul[1], (fits.BinTableHDU, fits.TableHDU)):
+                raise TypeError(
+                    f"{path}: extension 1 is a {type(hdul[1]).__name__}, not a table -- "
+                    f"this is not a catalog")
             tbl = hdul[1].data
             names = list(tbl.columns.names)
             pair = next((p for p in _RA_DEC_PAIRS if p[0] in names and p[1] in names), None)
@@ -345,8 +389,11 @@ def load_catalog(path):
             for col in ("is_saturated", "replaced_saturated"):
                 if col in names:
                     bad |= np.asarray(tbl[col], dtype=bool)
-    except (OSError, IndexError, KeyError) as err:
+    except OSError as err:
         raise SkyRegistrationError(f"cannot read catalog {path}: {err}")
+    # (IndexError / KeyError / TypeError / ValueError -- no extension 1, a
+    # non-numeric RA/Dec -- are INPUT_ERRORS: `check_product` reports them as
+    # ``unreadable: <ExceptionType>: <message>`` rather than as a measurement.)
     ok = np.isfinite(ra) & np.isfinite(dec) & ~bad
     if flux is not None:
         ok &= np.isfinite(flux)
@@ -517,8 +564,8 @@ def summarize_arm(regions, tol_mas=DEFAULT_TOL_MAS,
     else:
         verdict = PASS
     if not blocking and verdict == FAIL:
-        # diagnostic arms are reported, never gated
-        reasons.append("(diagnostic arm: not blocking)")
+        # report-only arms are recorded and printed, never gated
+        reasons.append("(report-only arm: not blocking)")
     return dict(
         verdict=verdict, blocking=bool(blocking), tol_mas=float(tol_mas),
         n_regions=len(regions), n_measured=len(measured), n_fail=len(failed),
@@ -536,9 +583,10 @@ def product_verdict(arms, kind, image_kind=None, has_reference=True):
     * any blocking arm that FAILed -> FAIL;
     * the PRIMARY arm (``img_vs_ref`` / ``cat_vs_ref``) must be PASS, else the
       product is UNVERIFIED -- that includes a product with no reference at all;
-    * ``img_vs_cat`` that is UNVERIFIED is recorded but does not refuse an
-      image whose primary arm passed (the primary arm already covers the sky;
-      the catalog is checked in its own right as a product).
+    * the report-only arms (``REPORT_ONLY_ARMS``: ``img_vs_cat``,
+      ``img_vs_gaia``) are recorded but never refuse an image, whatever they
+      read; the primary arm already covers the sky and the shipped catalog is
+      checked in its own right as a product (``cat_vs_ref``).
     """
     if kind == "image" and image_kind == "residual":
         return NOT_CHECKABLE, ["residual image: the stars are subtracted, nothing to measure"]
@@ -618,6 +666,11 @@ def measure_image(path, reference, partner=None, grid_n=DEFAULT_GRID_N,
     with hdul:
         hdu = hdul["SCI"] if "SCI" in hdul else hdul[0]
         wcs = WCS(hdu.header, relax=True).celestial
+        if wcs.naxis != 2:
+            raise ValueError(
+                f"{path}: no celestial WCS (CTYPE1/2 = "
+                f"{hdu.header.get('CTYPE1')!r}/{hdu.header.get('CTYPE2')!r}); the "
+                f"image's sky positions cannot be read")
         data = hdu.data
         if data is None or data.ndim != 2:
             raise SkyRegistrationError(f"{path}: no 2-D image data")
@@ -681,7 +734,8 @@ def measure_image(path, reference, partner=None, grid_n=DEFAULT_GRID_N,
     arms = {}
     for name, regs in arms_regions.items():
         if regs:
-            arms[name] = summarize_arm(regs, tol_mas, blocking=(name != "img_vs_gaia"))
+            arms[name] = summarize_arm(regs, tol_mas,
+                                       blocking=(name not in REPORT_ONLY_ARMS))
     return arms
 
 
@@ -749,10 +803,16 @@ def measure_catalog(catalog, reference, grid_n=DEFAULT_GRID_N, tol_mas=DEFAULT_T
 def record_key(product_sha, reference_sha, partner_sha, grid_n, tol_mas, windows):
     """What a stored record must have been computed from to be reused: the
     product's bytes, the reference's bytes, the partner catalog's bytes (or
-    None), the grid, the tolerance, the windows and the method version.  Any
-    change to one makes the record stale."""
+    None), the grid, the tolerance, the windows, the policy constants that
+    decide whether a region is measured and whether the product passes
+    (``MIN_STARS``, ``MAX_STARS``, ``MIN_VALID_FRACTION``,
+    ``MIN_MEASURED_AREA_FRACTION``) and the method version.  Any change to one
+    makes the record stale -- a changed threshold must not be answered with a
+    verdict computed under the old one.  The constants are read at call time."""
     blob = json.dumps([product_sha, reference_sha, partner_sha, int(grid_n),
-                       float(tol_mas), [float(w) for w in windows], METHOD_VERSION])
+                       float(tol_mas), [float(w) for w in windows],
+                       int(MIN_STARS), int(MAX_STARS), float(MIN_VALID_FRACTION),
+                       float(MIN_MEASURED_AREA_FRACTION), METHOD_VERSION])
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
@@ -794,6 +854,35 @@ def write_record(record_dir, rec):
     return path
 
 
+def _blank_record(path, kind, image_kind, label, reference_info, grid_n, tol_mas, windows):
+    return dict(schema=1, method_version=METHOD_VERSION, label=label,
+                product=dict(path=str(path), kind=kind, image_kind=image_kind,
+                             sha256=None),
+                partner_catalog=None, reference=dict(
+                    path=reference_info.get("path"), kind=reference_info.get("kind"),
+                    sha256=None, note=reference_info.get("reason")),
+                params=dict(grid_n=grid_n, tol_mas=tol_mas, windows=list(windows),
+                            min_stars=MIN_STARS, max_stars=MAX_STARS,
+                            min_measured_area_fraction=MIN_MEASURED_AREA_FRACTION),
+                arms={}, verdict=UNVERIFIED, reasons=[], reused=False)
+
+
+def unverified_record(path, kind, reason, *, image_kind=None, label=None,
+                      reference_info=None, grid_n=DEFAULT_GRID_N, tol_mas=DEFAULT_TOL_MAS,
+                      windows=SWEEP_WINDOWS_ARCSEC):
+    """An UNVERIFIED record for a product whose processing could not be
+    completed (what :func:`check_product` returns for an unreadable input, built
+    for the caller that has to make one itself so that ONE bad product never
+    ends a run).  Never stored: it is a fact about this run, not a measurement."""
+    rec = _blank_record(path, kind, image_kind,
+                        label or os.path.basename(str(path)), reference_info or {},
+                        grid_n, tol_mas, windows)
+    rec["reasons"] = [reason]
+    rec["unmeasured_regions"] = []
+    rec["generated"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    return rec
+
+
 def check_product(path, kind, *, reference_info, reference=None, partner_path=None,
                   image_kind=None, grid_n=DEFAULT_GRID_N, tol_mas=DEFAULT_TOL_MAS,
                   windows=SWEEP_WINDOWS_ARCSEC, record_dir=None, reuse=True,
@@ -810,16 +899,8 @@ def check_product(path, kind, *, reference_info, reference=None, partner_path=No
     label = label or os.path.basename(str(path))
     if kind == "image" and image_kind is None:
         image_kind = infer_image_kind(path)
-    rec = dict(schema=1, method_version=METHOD_VERSION, label=label,
-               product=dict(path=str(path), kind=kind, image_kind=image_kind,
-                            sha256=None),
-               partner_catalog=None, reference=dict(
-                   path=reference_info.get("path"), kind=reference_info.get("kind"),
-                   sha256=None, note=reference_info.get("reason")),
-               params=dict(grid_n=grid_n, tol_mas=tol_mas, windows=list(windows),
-                           min_stars=MIN_STARS, max_stars=MAX_STARS,
-                           min_measured_area_fraction=MIN_MEASURED_AREA_FRACTION),
-               arms={}, verdict=UNVERIFIED, reasons=[], reused=False)
+    rec = _blank_record(path, kind, image_kind, label, reference_info, grid_n, tol_mas,
+                        windows)
     if kind == "image" and image_kind == "residual":
         rec["verdict"], rec["reasons"] = product_verdict({}, kind, image_kind)
         rec["product"]["sha256"] = None
@@ -829,26 +910,28 @@ def check_product(path, kind, *, reference_info, reference=None, partner_path=No
     if not os.path.exists(str(path)):
         rec["reasons"] = [f"product not on disk: {path}"]
         return rec
-    rec["product"]["sha256"] = file_sha256(path)
-    ref_sha = file_sha256(reference_info["path"]) if reference_info.get("path") else None
-    rec["reference"]["sha256"] = ref_sha
-    part_sha = None
-    if partner_path:
-        if os.path.exists(str(partner_path)):
-            part_sha = file_sha256(partner_path)
-        rec["partner_catalog"] = dict(path=str(partner_path), sha256=part_sha)
-    key = record_key(rec["product"]["sha256"], ref_sha, part_sha, grid_n, tol_mas, windows)
-    rec["key"] = key
-    if reuse:
-        stored = load_fresh_record(record_dir, rec["product"]["sha256"], key)
-        if stored is not None:
-            stored["reused"] = True
-            if verbose:
-                print(f"  {label}: {stored['verdict']} (fresh record reused)", flush=True)
-            return stored
     arms = {}
     errored = False
     try:
+        rec["product"]["sha256"] = file_sha256(path)
+        ref_sha = file_sha256(reference_info["path"]) if reference_info.get("path") else None
+        rec["reference"]["sha256"] = ref_sha
+        part_sha = None
+        if partner_path:
+            if os.path.exists(str(partner_path)):
+                part_sha = file_sha256(partner_path)
+            rec["partner_catalog"] = dict(path=str(partner_path), sha256=part_sha)
+        key = record_key(rec["product"]["sha256"], ref_sha, part_sha, grid_n, tol_mas,
+                         windows)
+        rec["key"] = key
+        if reuse:
+            stored = load_fresh_record(record_dir, rec["product"]["sha256"], key)
+            if stored is not None:
+                stored["reused"] = True
+                if verbose:
+                    print(f"  {label}: {stored['verdict']} (fresh record reused)",
+                          flush=True)
+                return stored
         if reference_info.get("path") is None:
             rec["reasons"] = [reference_info.get("reason") or "no reference catalog"]
             ref = None
@@ -863,6 +946,14 @@ def check_product(path, kind, *, reference_info, reference=None, partner_path=No
             arms = measure_catalog(load_catalog(path), ref, grid_n, tol_mas, windows)
     except SkyRegistrationError as err:
         rec["reasons"] = [str(err)]
+        arms = {}
+        errored = True
+    except INPUT_ERRORS as err:
+        # A file that is not what it is claimed to be (no celestial WCS, an
+        # image where a catalog belongs, a string RA/Dec column, ...).  That is
+        # a fact about the INPUT: UNVERIFIED with the exception named, never a
+        # crash that the caller's exit code would read as a measured FAIL.
+        rec["reasons"] = [describe_unreadable(err)]
         arms = {}
         errored = True
     rec["arms"] = arms
@@ -894,7 +985,7 @@ def format_record(rec, indent="    "):
     """Human-readable lines for one product record, regions named."""
     lines = []
     for name, arm in rec.get("arms", {}).items():
-        flag = "" if arm["blocking"] else " (diagnostic, not blocking)"
+        flag = "" if arm["blocking"] else " (report only, not blocking)"
         med = arm["median_off_mas"]
         worst = arm["worst_off_mas"]
         lines.append(

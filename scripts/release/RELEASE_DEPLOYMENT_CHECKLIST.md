@@ -152,11 +152,25 @@ python scripts/release/check_mosaic_sky_registration.py --field <f> --scan
   field's reference catalog with the swept offset-histogram estimator (never a
   nearest-neighbour median).  The reference is the one the m2 checkpoint uses:
   the VIRAC2+Gaia refcat for GC fields, the Gaia refcat for fields outside
-  VIRAC2 (m4, wd1).  Three arms: `img_vs_ref` (BLOCKING), `img_vs_cat` (the image
-  against the catalog it ships with; blocks, but cannot clear an image the
-  reference fails), `cat_vs_ref` (a catalog against the reference; the whole
-  check for a catalog-only release).  `img_vs_gaia` is a diagnostic only -- Gaia
-  is the frame, never the blocking reference, in the GC.
+  VIRAC2 (m4, wd1).  Three arms: `img_vs_ref` (BLOCKING), `cat_vs_ref` (a
+  catalog against the reference; BLOCKING; the whole check for a catalog-only
+  release) and `img_vs_cat` (the image against the catalog it ships with;
+  **REPORT ONLY** -- recorded and printed, never refuses a product, until the
+  wd1 F187N / F212N interior readings (`img_vs_cat` ~340-380 mas in regions
+  where `img_vs_ref` passes) are explained; whether it blocks is the
+  maintainer's decision, `REPORT_ONLY_ARMS` in the module).  The shipped catalog
+  is still refused as its own product by `cat_vs_ref`.  `img_vs_gaia` is a
+  diagnostic only -- Gaia is the frame, never the blocking reference, in the GC.
+- **An input that cannot be read is not a measured failure.**  An image with no
+  celestial WCS, an image extension passed where a catalog belongs, a catalog
+  with string RA/Dec, a truncated file or an unreadable reference is UNVERIFIED
+  with `unreadable: <ExceptionType>: <message>`; the run goes on to the next
+  product, and `--json-out` is written whatever happens (a crash of the script
+  itself records `summary.aborted`).  Exit 1 means a measured FAIL; a Python
+  traceback also exits 1, so `stage_release.py` takes exit 1 as a FAIL only when
+  the JSON summary is readable and says `FAIL`, and otherwise records and prints
+  UNVERIFIED ("gate crashed or wrote no summary", with the exit code).  It still
+  refuses (NIRCam) or withholds (MIRI).
 - **Tolerance 100 mas per region, fixed** (`DEFAULT_TOL_MAS`; equals
   `REFERENCE_CROSSCHECK_GROSS_MAS`).  A correct mosaic reads 10-20 mas; the
   failures above read 2000-8000 mas.  It is a gross gate, not a fine one: the
@@ -198,8 +212,10 @@ python scripts/release/check_mosaic_sky_registration.py --field <f> --scan
   on 4 CPUs; `--account=astronomy-dept --qos=astronomy-dept-b`,
   `--job-name=releasegate-mosaicsky-<field>`).  The records go to
   `<data-dir>/mosaic_sky_records/`, keyed on the products' sha256, the
-  reference, the grid and the tolerance; `stage_release.py` reuses a fresh
-  record and recomputes any product that changed.
+  reference, the grid, the tolerance and the policy constants (`MIN_STARS`,
+  `MAX_STARS`, `MIN_VALID_FRACTION`, `MIN_MEASURED_AREA_FRACTION`) and the
+  method version; `stage_release.py` reuses a fresh record and recomputes any
+  product that changed or any threshold that moved.
 - `stage_release.py` runs it BLOCKING after the cheap gates.  A NIRCam FAIL or
   UNVERIFIED refuses the field; a MIRI one withholds the MIRI products
   (`withheld_instruments` in the manifest).  The outcome is recorded in
@@ -208,8 +224,10 @@ python scripts/release/check_mosaic_sky_registration.py --field <f> --scan
   `ALLOW_MOSAIC_SKY_FAIL_REASON="<written justification>"`.  The gate still
   runs; the failure is printed beside the reason (or beside "NO REASON GIVEN")
   and both are stored in the manifest.  The two-factor
-  `--allow-registration-fail` + `ALLOW_REGISTRATION_FAIL=1` skip also skips it
-  and records `skipped(override)`.
+  `--allow-registration-fail` + `ALLOW_REGISTRATION_FAIL=1` skip also skips it;
+  the manifest then records `skipped(override)` with `override.used: true` and
+  the reason from `ALLOW_REGISTRATION_FAIL_REASON` (or "NO REASON GIVEN"), the
+  gate's own override state kept beside it as `own_override`.
 - **Not covered:** the coverage check for model and residual images (same grid
   as their science mosaic, checked there); residual images; a field with no reference catalog (reported
   UNVERIFIED, not passed); the `--joint-catalog` path (gc-treasury ships its

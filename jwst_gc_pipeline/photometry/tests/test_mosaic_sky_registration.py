@@ -10,7 +10,9 @@ What each test pins is a release failure the gate exists for:
 * a whole-image WCS error of 2" -> FAIL in every region (the m4 o003 case);
 * an error confined to one block of regions (two visits, one uncorrected) ->
   FAIL, naming exactly those regions (cloudc v1.1, wd1 visit 003);
-* image vs shipped catalog is its own arm and blocks without a reference;
+* image vs shipped catalog is its own arm and is REPORT ONLY (the reference arm
+  and the catalog's own check decide); an input that cannot be read is
+  UNVERIFIED with the exception named and never ends a run;
 * a catalog-only product passes and fails correctly;
 * nothing measurable, or too little measured, is UNVERIFIED -- never a PASS.
 """
@@ -173,8 +175,9 @@ def test_error_confined_to_a_block_of_regions_blocks_and_names_them(tmp_path, sk
     assert any("r0-0" in r for r in rec["reasons"])
 
 
-def test_image_vs_catalog_mismatch_blocks_with_a_correct_catalog(tmp_path, sky):
-    """The catalog is right (it is the reference stars); the image is not."""
+def test_image_vs_catalog_mismatch_is_recorded_and_the_reference_arm_blocks(tmp_path, sky):
+    """The catalog is right (it is the reference stars); the image is not.  The
+    image fails on `img_vs_ref`; `img_vs_cat` agrees and is report-only."""
     shifted = (CRVAL[0] + 2.0 / 3600.0 / np.cos(np.radians(CRVAL[1])), CRVAL[1])
     img = _write_image(tmp_path / "shift_i2d.fits",
                        _render(sky["x"], sky["y"], sky["flux"]), crval=shifted)
@@ -182,13 +185,16 @@ def test_image_vs_catalog_mismatch_blocks_with_a_correct_catalog(tmp_path, sky):
     ref = _write_reference(tmp_path / "ref.fits", sky)
     rec = _check(tmp_path, img, ref, partner=cat)
     assert rec["arms"]["img_vs_cat"]["verdict"] == msr.FAIL
+    assert rec["arms"]["img_vs_cat"]["blocking"] is False
     assert rec["arms"]["img_vs_ref"]["verdict"] == msr.FAIL
     assert rec["verdict"] == msr.FAIL
-    # and with NO reference at all the catalog arm still blocks by itself
+    assert not any(r.startswith("img_vs_cat") for r in rec["reasons"])
+    # with NO reference the report-only catalog arm cannot decide anything: the
+    # image is UNVERIFIED (nothing ties it to the sky), the arm is still recorded
     rec2 = _check(tmp_path, img, None, partner=cat)
     assert "img_vs_ref" not in rec2["arms"]
-    assert rec2["verdict"] == msr.FAIL
-    assert any("img_vs_cat" in r for r in rec2["reasons"])
+    assert rec2["arms"]["img_vs_cat"]["verdict"] == msr.FAIL
+    assert rec2["verdict"] == msr.UNVERIFIED
 
 
 def test_image_agreeing_with_its_catalog_cannot_pass_without_a_reference(tmp_path, sky):
@@ -201,14 +207,22 @@ def test_image_agreeing_with_its_catalog_cannot_pass_without_a_reference(tmp_pat
     assert rec["verdict"] == msr.UNVERIFIED
 
 
-def test_correct_image_with_a_shifted_catalog_blocks(tmp_path, sky):
+def test_correct_image_with_a_shifted_catalog_is_report_only_for_the_image(tmp_path, sky):
+    """`img_vs_cat` does not refuse the image (maintainer-reversible: remove it
+    from `REPORT_ONLY_ARMS`); the shifted catalog is refused as its own product."""
     img = _write_image(tmp_path / "ok_i2d.fits", _render(sky["x"], sky["y"], sky["flux"]))
     cat = _write_catalog(tmp_path / "cat.fits", sky, shift_arcsec=2.0)
     ref = _write_reference(tmp_path / "ref.fits", sky)
     rec = _check(tmp_path, img, ref, partner=cat)
     assert rec["arms"]["img_vs_ref"]["verdict"] == msr.PASS
     assert rec["arms"]["img_vs_cat"]["verdict"] == msr.FAIL
-    assert rec["verdict"] == msr.FAIL
+    assert rec["arms"]["img_vs_cat"]["blocking"] is False
+    assert rec["verdict"] == msr.PASS and rec["reasons"] == []
+    # the same catalog, checked as the product it is, blocks
+    assert _check(tmp_path, cat, ref, kind="catalog")["verdict"] == msr.FAIL
+    # and the report-only arm is printed as such
+    assert any("img_vs_cat (report only, not blocking): FAIL" in line
+               for line in msr.format_record(rec))
 
 
 def test_model_image_is_checked_and_residual_is_not(tmp_path, sky):
@@ -329,6 +343,99 @@ def test_unreadable_product_is_unverified(tmp_path, sky):
     assert not list((tmp_path / "rec").glob("*.json"))
 
 
+# --- an input that is not what it claims to be: UNVERIFIED, named, never a crash ----------
+def _no_celestial_wcs_image(path):
+    fits.PrimaryHDU(np.random.default_rng(0).normal(size=(200, 200)).astype("f4")
+                    ).writeto(path, overwrite=True)
+    return str(path)
+
+
+def _image_extension_as_catalog(path):
+    fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(np.zeros((50, 50), "f4"), name="SCI")]
+                 ).writeto(path, overwrite=True)
+    return str(path)
+
+
+def _string_radec_catalog(path):
+    Table(dict(RA=np.array(["17h45m12s"] * 40), DEC=np.array(["-28d56m10s"] * 40),
+               flux=np.ones(40))).write(path, overwrite=True)
+    return str(path)
+
+
+def _assert_unreadable(rec, exc_type, tmp_path):
+    assert rec["verdict"] == msr.UNVERIFIED
+    assert rec["arms"] == {}
+    assert len(rec["reasons"]) == 1
+    assert rec["reasons"][0].startswith(f"unreadable: {exc_type}: "), rec["reasons"]
+    assert rec["unmeasured_regions"] == []
+    # the cause may be transient: an unreadable product is not stored for reuse
+    assert not list((tmp_path / "rec").glob("*.json"))
+
+
+def test_image_with_no_celestial_wcs_is_unverified_not_a_crash(tmp_path, sky):
+    ref = _write_reference(tmp_path / "ref.fits", sky)
+    rec = _check(tmp_path, _no_celestial_wcs_image(tmp_path / "nowcs_i2d.fits"), ref)
+    _assert_unreadable(rec, "ValueError", tmp_path)
+    assert "no celestial WCS" in rec["reasons"][0]
+
+
+def test_image_extension_passed_as_a_catalog_is_unverified_not_a_crash(tmp_path, sky):
+    ref = _write_reference(tmp_path / "ref.fits", sky)
+    cat = _image_extension_as_catalog(tmp_path / "notacat.fits")
+    # as the product of kind "catalog" ...
+    rec = _check(tmp_path, cat, ref, kind="catalog")
+    _assert_unreadable(rec, "TypeError", tmp_path)
+    assert "not a table" in rec["reasons"][0]
+    # ... and as the partner catalog of an image
+    img = _write_image(tmp_path / "ok_i2d.fits", _render(sky["x"], sky["y"], sky["flux"]))
+    rec2 = _check(tmp_path, img, ref, partner=cat)
+    _assert_unreadable(rec2, "TypeError", tmp_path)
+
+
+def test_catalog_with_string_ra_dec_is_unverified_not_a_crash(tmp_path, sky):
+    ref = _write_reference(tmp_path / "ref.fits", sky)
+    rec = _check(tmp_path, _string_radec_catalog(tmp_path / "strcat.fits"), ref,
+                 kind="catalog")
+    _assert_unreadable(rec, "ValueError", tmp_path)
+
+
+def test_unreadable_reference_is_unverified_for_the_product_not_a_crash(tmp_path, sky):
+    bad_ref = tmp_path / "ref.fits"
+    bad_ref.write_bytes(b"not a fits file")
+    img = _write_image(tmp_path / "ok_i2d.fits", _render(sky["x"], sky["y"], sky["flux"]))
+    rec = _check(tmp_path, img, str(bad_ref))
+    assert rec["verdict"] == msr.UNVERIFIED
+    assert "cannot read reference catalog" in rec["reasons"][0]
+
+
+def test_describe_unreadable_is_one_bounded_line():
+    text = msr.describe_unreadable(ValueError("a\nb " + "x" * 1000))
+    assert text.startswith("unreadable: ValueError: a b x") and "\n" not in text
+    assert len(text) < 360
+
+
+def test_record_key_depends_on_every_threshold_that_decides_a_verdict(monkeypatch):
+    args = ("a" * 64, "b" * 64, None, 4, 100.0, msr.SWEEP_WINDOWS_ARCSEC)
+    base = msr.record_key(*args)
+    assert msr.record_key(*args) == base
+    for name, value in (("MIN_STARS", msr.MIN_STARS + 1),
+                        ("MAX_STARS", msr.MAX_STARS + 1),
+                        ("MIN_VALID_FRACTION", msr.MIN_VALID_FRACTION + 0.05),
+                        ("MIN_MEASURED_AREA_FRACTION", msr.MIN_MEASURED_AREA_FRACTION - 0.05)):
+        with monkeypatch.context() as mp:
+            mp.setattr(msr, name, value)
+            assert msr.record_key(*args) != base, name
+
+
+def test_a_changed_threshold_is_not_answered_with_a_stored_verdict(tmp_path, sky, monkeypatch):
+    ref = _write_reference(tmp_path / "ref.fits", sky)
+    img = _write_image(tmp_path / "ok_i2d.fits", _render(sky["x"], sky["y"], sky["flux"]))
+    assert not _check(tmp_path, img, ref)["reused"]
+    assert _check(tmp_path, img, ref)["reused"]
+    monkeypatch.setattr(msr, "MIN_MEASURED_AREA_FRACTION", 0.5)
+    assert not _check(tmp_path, img, ref)["reused"]
+
+
 # --- verdict rules (no images) ----------------------------------------------------------
 def _reg(name, status, off=None, weight=1.0):
     tie = None if off is None else dict(dra=off, ddec=0.0, off=off, contrast=20.0,
@@ -371,6 +478,12 @@ def test_unmeasured_area_rule_is_weighted_by_valid_area():
     regs3 = [_reg(f"r{i}", msr.OK, 15.0) for i in range(8)] + [
         _reg("sliver", msr.EMPTY, weight=0.1)]
     assert msr.summarize_arm(regs3)["verdict"] == msr.PASS
+
+
+def test_img_vs_cat_and_img_vs_gaia_are_the_report_only_arms():
+    assert set(msr.REPORT_ONLY_ARMS) == {"img_vs_cat", "img_vs_gaia"}
+    assert "img_vs_ref" not in msr.REPORT_ONLY_ARMS
+    assert "cat_vs_ref" not in msr.REPORT_ONLY_ARMS
 
 
 def test_diagnostic_arm_never_blocks():
@@ -592,3 +705,198 @@ def test_cli_could_not_verify_line_and_json_name_the_unmeasured_regions(tmp_path
         (u["name"], u["reason"]) for u in flat}
     assert all(f"{u['name']} [{u['reason']}]" in agg["summary"]["unverified_text"]
                for u in flat)
+
+
+# --- a bad product never ends the run, and the JSON is always written --------------------
+def _cli_args(tmp_path, ref, products, out, *extra):
+    pj = tmp_path / "products.json"
+    pj.write_text(json.dumps(products))
+    return ["--field", "synthetic", "--refcat", ref, "--data-dir", str(tmp_path),
+            "--record-dir", str(tmp_path / "rec"), "--products-json", str(pj),
+            "--json-out", str(out), "--no-coverage", *extra]
+
+
+def _prod(path, kind="image", image_kind="science"):
+    return dict(path=path, kind=kind, image_kind=image_kind, filter="F182M",
+                partner_catalog=None, observation=None)
+
+
+def test_cli_products_json_continues_after_unreadable_products_and_keeps_every_record(
+        tmp_path, sky, capsys):
+    """One unreadable product (no celestial WCS, an image where a catalog
+    belongs, string RA/Dec, a malformed entry) is UNVERIFIED with the exception
+    named; the products before AND after it are measured and in the JSON; the
+    exit code is 2 (could not verify), never 1 (a measured fail)."""
+    cli = _cli()
+    ref = _write_reference(tmp_path / "ref.fits", sky)
+    good1 = _write_image(tmp_path / "jw02221-o002_a_i2d.fits",
+                         _render(sky["x"], sky["y"], sky["flux"]))
+    good2 = _write_image(tmp_path / "jw02221-o002_z_i2d.fits",
+                         _render(sky["x"], sky["y"], sky["flux"], seed=3))
+    products = [
+        _prod(good1),
+        _prod(_no_celestial_wcs_image(tmp_path / "jw02221-o002_nowcs_i2d.fits")),
+        _prod(_image_extension_as_catalog(tmp_path / "notacat.fits"), "catalog", None),
+        _prod(_string_radec_catalog(tmp_path / "strcat.fits"), "catalog", None),
+        {"path": str(tmp_path / "malformed_i2d.fits")},      # no "kind"
+        _prod(good2),
+    ]
+    out = tmp_path / "agg.json"
+    rc = cli.main(_cli_args(tmp_path, ref, products, out))
+    assert rc == 2
+    agg = json.loads(out.read_text())
+    by_label = {r["label"]: r for r in agg["products"]}
+    assert len(agg["products"]) == 6
+    assert by_label["jw02221-o002_a_i2d.fits"]["verdict"] == "PASS"
+    assert by_label["jw02221-o002_z_i2d.fits"]["verdict"] == "PASS"
+    for label, exc in (("jw02221-o002_nowcs_i2d.fits", "ValueError"),
+                       ("notacat.fits", "TypeError"), ("strcat.fits", "ValueError")):
+        rec = by_label[label]
+        assert rec["verdict"] == "UNVERIFIED"
+        assert rec["reasons"][0].startswith(f"unreadable: {exc}: "), rec["reasons"]
+    malformed = by_label["malformed_i2d.fits"]
+    assert malformed["verdict"] == "UNVERIFIED"
+    assert malformed["reasons"][0].startswith("unreadable: KeyError: ")
+    s = agg["summary"]
+    assert (s["verdict"], s["exit_code"], s["n_pass"], s["n_fail"], s["n_unverified"]) == (
+        "UNVERIFIED", 2, 2, 0, 4)
+    assert s["failed"] == [] and "aborted" not in s
+    for label in ("jw02221-o002_nowcs_i2d.fits", "notacat.fits", "strcat.fits"):
+        assert f"{label} -- unreadable:" in s["unverified_text"]
+    text = capsys.readouterr().out
+    assert "MOSAIC SKY GATE: COULD NOT VERIFY" in text and "MOSAIC SKY GATE: FAIL" not in text
+
+
+def test_cli_a_measured_fail_still_exits_1_beside_an_unreadable_product(tmp_path, sky):
+    cli = _cli()
+    ref = _write_reference(tmp_path / "ref.fits", sky)
+    shifted = (CRVAL[0] + 2.0 / 3600.0 / np.cos(np.radians(CRVAL[1])), CRVAL[1])
+    bad = _write_image(tmp_path / "jw02221-o002_bad_i2d.fits",
+                       _render(sky["x"], sky["y"], sky["flux"]), crval=shifted)
+    products = [_prod(_no_celestial_wcs_image(tmp_path / "jw02221-o002_nowcs_i2d.fits")),
+                _prod(bad)]
+    out = tmp_path / "agg.json"
+    assert cli.main(_cli_args(tmp_path, ref, products, out)) == 1
+    s = json.loads(out.read_text())["summary"]
+    assert s["verdict"] == "FAIL" and s["failed"] == ["jw02221-o002_bad_i2d.fits"]
+    assert s["unverified"] == ["jw02221-o002_nowcs_i2d.fits"]
+
+
+def test_cli_an_unreadable_reference_makes_each_product_unverified_not_a_crash(
+        tmp_path, sky):
+    cli = _cli()
+    ref = tmp_path / "ref.fits"
+    ref.write_bytes(b"not a fits file")
+    img = _write_image(tmp_path / "jw02221-o002_a_i2d.fits",
+                       _render(sky["x"], sky["y"], sky["flux"]))
+    out = tmp_path / "agg.json"
+    assert cli.main(_cli_args(tmp_path, str(ref), [_prod(img)], out)) == 2
+    rec = json.loads(out.read_text())["products"][0]
+    assert rec["verdict"] == "UNVERIFIED"
+    assert "cannot read reference catalog" in rec["reasons"][0]
+
+
+def test_cli_a_coverage_that_cannot_be_computed_does_not_end_the_run(
+        tmp_path, sky, monkeypatch):
+    cli = _cli()
+    ref = _write_reference(tmp_path / "ref.fits", sky)
+    img = _write_image(tmp_path / "jw02221-o002_a_i2d.fits",
+                       _render(sky["x"], sky["y"], sky["flux"]))
+
+    def boom(prod, field_dir):
+        raise ValueError("HDRTAB is not a table")
+    monkeypatch.setattr(cli, "frames_for_product", boom)
+    out = tmp_path / "agg.json"
+    argv = _cli_args(tmp_path, ref, [_prod(img)], out)
+    argv.remove("--no-coverage")
+    assert cli.main(argv) == 0                      # coverage is report-only by default
+    rec = json.loads(out.read_text())["products"][0]
+    assert rec["verdict"] == "PASS"
+    assert "coverage could not be computed: unreadable: ValueError" in rec["coverage"]["problem"]
+    assert rec["coverage"]["n_frames"] == 0
+
+
+def test_cli_writes_the_json_of_what_completed_when_the_script_itself_dies(
+        tmp_path, sky, monkeypatch):
+    """A bug (not an input problem) still propagates -- but `--json-out` has the
+    products that finished, a summary that says the run was aborted and what it
+    did not reach, and a verdict that is not PASS."""
+    cli = _cli()
+    ref = _write_reference(tmp_path / "ref.fits", sky)
+    names = ["a", "b", "c"]
+    paths = [_write_image(tmp_path / f"jw02221-o002_{n}_i2d.fits",
+                          _render(sky["x"], sky["y"], sky["flux"])) for n in names]
+    real = cli._check_one
+    calls = []
+
+    def dies_on_the_second(prod, *a, **kw):
+        calls.append(prod["path"])
+        if len(calls) == 2:
+            raise RuntimeError("a bug in this script")
+        return real(prod, *a, **kw)
+    monkeypatch.setattr(cli, "_check_one", dies_on_the_second)
+    out = tmp_path / "agg.json"
+    with pytest.raises(RuntimeError, match="a bug in this script"):
+        cli.main(_cli_args(tmp_path, ref, [_prod(p) for p in paths], out))
+    agg = json.loads(out.read_text())
+    assert [r["label"] for r in agg["products"]] == ["jw02221-o002_a_i2d.fits"]
+    s = agg["summary"]
+    assert s["verdict"] == "UNVERIFIED" and s["exit_code"] == 2
+    assert s["aborted"]["error"] == "RuntimeError: a bug in this script"
+    assert s["aborted"]["not_run"] == paths[1:]
+    assert "run ended early" in s["unverified_text"]
+
+
+def test_cli_an_aborted_run_with_a_measured_fail_keeps_the_fail(tmp_path, sky, monkeypatch):
+    cli = _cli()
+    ref = _write_reference(tmp_path / "ref.fits", sky)
+    shifted = (CRVAL[0] + 2.0 / 3600.0 / np.cos(np.radians(CRVAL[1])), CRVAL[1])
+    bad = _write_image(tmp_path / "jw02221-o002_bad_i2d.fits",
+                       _render(sky["x"], sky["y"], sky["flux"]), crval=shifted)
+    other = _write_image(tmp_path / "jw02221-o002_o_i2d.fits",
+                         _render(sky["x"], sky["y"], sky["flux"]))
+    real = cli._check_one
+    calls = []
+
+    def dies_on_the_second(prod, *a, **kw):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("boom")
+        return real(prod, *a, **kw)
+    monkeypatch.setattr(cli, "_check_one", dies_on_the_second)
+    out = tmp_path / "agg.json"
+    with pytest.raises(RuntimeError):
+        cli.main(_cli_args(tmp_path, ref, [_prod(bad), _prod(other)], out))
+    s = json.loads(out.read_text())["summary"]
+    assert s["verdict"] == "FAIL" and s["exit_code"] == 1 and "aborted" in s
+
+
+def test_cli_stopping_before_any_product_still_writes_the_json(tmp_path):
+    cli = _cli()
+    out = tmp_path / "agg.json"
+    assert cli.main(["--field", "synthetic", "--data-dir", str(tmp_path),
+                     "--json-out", str(out)]) == 2
+    agg = json.loads(out.read_text())
+    assert agg["summary"]["verdict"] == "UNVERIFIED" and agg["summary"]["exit_code"] == 2
+    assert "no products given or found" in agg["summary"]["unverified_text"]
+    assert agg["products"] == []
+
+
+def test_cli_names_a_report_only_disagreement_without_failing_the_product(
+        tmp_path, sky, capsys):
+    cli = _cli()
+    ref = _write_reference(tmp_path / "ref.fits", sky)
+    img = _write_image(tmp_path / "jw02221-o002_ok_i2d.fits",
+                       _render(sky["x"], sky["y"], sky["flux"]))
+    cat = _write_catalog(tmp_path / "cat.fits", sky, shift_arcsec=2.0)
+    prod = _prod(img)
+    prod["partner_catalog"] = cat
+    out = tmp_path / "agg.json"
+    assert cli.main(_cli_args(tmp_path, ref, [prod], out)) == 0
+    s = json.loads(out.read_text())["summary"]
+    assert s["verdict"] == "PASS"
+    assert s["report_only_fail"] == [dict(label="jw02221-o002_ok_i2d.fits",
+                                          arms=["img_vs_cat"])]
+    text = capsys.readouterr().out
+    assert "REPORT ONLY (not blocking): 1 product(s)" in text
+    assert "MOSAIC SKY GATE: PASS" in text

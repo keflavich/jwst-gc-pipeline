@@ -1676,6 +1676,26 @@ def mosaic_sky_override_state(env=MOSAIC_SKY_OVERRIDE_ENV):
             "reason_env": f"{env}_REASON"}
 
 
+def skipped_by_master_override_record():
+    """The ``mosaic_sky_gate`` record when the master registration override
+    (``--allow-registration-fail`` + ``ALLOW_REGISTRATION_FAIL=1``) skipped the
+    gate.  That override is what actually bypassed the gate, so it is recorded
+    as USED, with the reason it was given (``ALLOW_REGISTRATION_FAIL_REASON``,
+    else a named absence -- never silently blank).  The gate's own override
+    (``ALLOW_MOSAIC_SKY_FAIL``) was not consulted, and its state is kept beside
+    it as ``own_override`` so a reader can tell the two apart."""
+    own = mosaic_sky_override_state()
+    reason = os.environ.get("ALLOW_REGISTRATION_FAIL_REASON", "").strip()
+    return {"state": "skipped(override)",
+            "override": {"env": "ALLOW_REGISTRATION_FAIL", "used": True,
+                         "reason": reason or ("NO REASON GIVEN -- set "
+                                              "ALLOW_REGISTRATION_FAIL_REASON to say why "
+                                              "the registration gates were skipped"),
+                         "reason_env": "ALLOW_REGISTRATION_FAIL_REASON",
+                         "flag": "--allow-registration-fail"},
+            "own_override": own}
+
+
 def sky_gate_products(items):
     """The sky-checkable products among manifest ``items``, as the dicts
     ``check_mosaic_sky_registration.py --products-json`` reads.
@@ -1725,7 +1745,14 @@ def sky_gate_products(items):
 
 
 def run_mosaic_sky_gate(field, products):
-    """``(rc, summary)`` from ``check_mosaic_sky_registration.py`` on ``products``."""
+    """``(rc, summary)`` from ``check_mosaic_sky_registration.py`` on ``products``.
+
+    RAW: ``rc`` is the subprocess's exit code and ``summary`` the ``summary`` of
+    its ``--json-out`` (None when the file is missing or unreadable).  Neither
+    is a verdict by itself -- a Python traceback also exits 1, which is the code
+    of a measured FAIL.  :func:`sky_gate_outcome` (used by
+    :func:`gate_mosaic_sky`) decides what the pair means.
+    """
     gate = Path(__file__).with_name("check_mosaic_sky_registration.py")
     with tempfile.TemporaryDirectory() as td:
         pj, jo = Path(td) / "products.json", Path(td) / "out.json"
@@ -1740,12 +1767,35 @@ def run_mosaic_sky_gate(field, products):
     return rc, summary
 
 
+def sky_gate_outcome(rc, summary):
+    """``(verdict, crashed)`` for one instrument's gate run.
+
+    ``PASS`` only on exit 0.  ``FAIL`` only when the gate exited 1 AND its
+    summary is readable AND says ``FAIL`` -- exit 1 alone is not a measurement:
+    an uncaught Python exception also exits 1, and calling that a FAIL would
+    tell the operator a region was tied off the sky when nothing was measured.
+    Anything else is ``UNVERIFIED``; ``crashed`` is True when there is no
+    readable summary to say what happened (or exit 1 with a summary that does
+    not say FAIL), so the message can say the gate crashed rather than that it
+    could not verify a product.
+    """
+    if rc == 0:
+        return "PASS", False
+    said = (summary or {}).get("verdict")
+    if rc == 1 and said == "FAIL":
+        return "FAIL", False
+    crashed = summary is None or rc == 1
+    return "UNVERIFIED", crashed
+
+
 def gate_mosaic_sky(field, items, run_gate, override=None):
     """Run the mosaic sky-registration gate PER INSTRUMENT.
 
     ``(kept_items, withheld, refusal, record)``.  ``run_gate(instrument,
     products)`` returns ``(rc, summary)`` with the gate's exit codes: 0 pass, 1
-    measured fail, anything else could-not-verify.
+    measured fail, 2 could-not-verify.  The exit code alone is not trusted for
+    a FAIL (see :func:`sky_gate_outcome`): rc 1 without a readable summary that
+    says FAIL is a crashed gate, recorded and reported as UNVERIFIED.
 
     The instruments are independent observations (see ``gate_by_instrument``),
     so a MIRI product that cannot be tied to the sky withholds the MIRI
@@ -1770,18 +1820,30 @@ def gate_mosaic_sky(field, items, run_gate, override=None):
     for instrument in sorted({p["instrument"] for p in products}):
         mine = [p for p in products if p["instrument"] == instrument]
         rc, summary = run_gate(instrument, mine)
+        verdict, crashed = sky_gate_outcome(rc, summary)
         record["per_instrument"][instrument] = {
-            "rc": rc, "summary": summary,
-            "verdict": {0: "PASS", 1: "FAIL"}.get(rc, "UNVERIFIED")}
-        if rc == 0:
+            "rc": rc, "summary": summary, "verdict": verdict}
+        if crashed:
+            record["per_instrument"][instrument]["crashed"] = True
+        if verdict == "PASS":
             continue
-        what = ("FAILED -- a region coherently tied more than the tolerance off the "
-                "reference catalog, or (only when MOSAIC_COVERAGE_LIMIT_PX is set) a "
-                "mosaic that does not cover its input frames; the per-product lines "
-                "above name them" if rc == 1 else
-                f"could NOT VERIFY the sky registration (rc={rc}): nothing "
-                f"measurable, too little of a product measured, or no reference "
-                f"catalog")
+        if verdict == "FAIL":
+            what = ("FAILED -- a region coherently tied more than the tolerance off "
+                    "the reference catalog, or (only when MOSAIC_COVERAGE_LIMIT_PX is "
+                    "set) a mosaic that does not cover its input frames; the "
+                    "per-product lines above name them")
+        elif crashed:
+            what = (f"could NOT VERIFY the sky registration: the gate crashed or wrote "
+                    f"no summary (rc={rc}), so nothing is known about the sky "
+                    f"registration -- this is NOT a measured failure; read the gate's "
+                    f"own output above for the traceback")
+            aborted = (summary or {}).get("aborted")
+            if aborted:
+                what += f" (it stopped on: {aborted.get('error')})"
+        else:
+            what = (f"could NOT VERIFY the sky registration (rc={rc}): nothing "
+                    f"measurable, too little of a product measured, or no reference "
+                    f"catalog")
         if summary:
             named = (summary.get("failed") or []) + (summary.get("unverified") or [])
             if named:
@@ -1789,7 +1851,7 @@ def gate_mosaic_sky(field, items, run_gate, override=None):
             # which regions (and why each was not measured) made a product
             # UNVERIFIED: the override must not be set without seeing them
             unverified_text = summary.get("unverified_text")
-            if rc != 1 and unverified_text:
+            if verdict != "FAIL" and unverified_text:
                 what += (".\n  Not verified -- product, then its unmeasured regions "
                          "[reason]:\n" + "\n".join(
                              f"    {line}" for line in unverified_text.splitlines()))
@@ -5697,8 +5759,7 @@ def main(argv=None):
     # a manifest with no waiver is not ambiguous (clean vs gate-skipped vs
     # overridden). Set to a definite value on every path.
     continuity_gate = "skipped(override)" if override else None
-    mosaic_sky_gate = ({"state": "skipped(override)",
-                        "override": mosaic_sky_override_state()} if override else None)
+    mosaic_sky_gate = (skipped_by_master_override_record() if override else None)
     # `withheld` is assigned by `gate_by_instrument` INSIDE the gate block, and
     # the block is what `override` skips -- so on the override path the name
     # was never bound and `main` raised UnboundLocalError at the `stage()`
@@ -5707,6 +5768,11 @@ def main(argv=None):
     # ALLOW_REGISTRATION_FAIL=1 died here.  Nothing is withheld when no gate
     # ran, so an empty mapping is the honest value.
     withheld = {}
+    if override:
+        print("\nMOSAIC SKY-REGISTRATION CHECK: SKIPPED by --allow-registration-fail + "
+              "ALLOW_REGISTRATION_FAIL=1; reason: "
+              + mosaic_sky_gate["override"]["reason"] + ". Recorded in MANIFEST.json "
+              "(`mosaic_sky_gate`, override.used).", flush=True)
     if not override:
         gate = Path(__file__).with_name("registration_failsafes.py")
         gate_cmd = [sys.executable, str(gate), "--field", args.field, "--scan"]

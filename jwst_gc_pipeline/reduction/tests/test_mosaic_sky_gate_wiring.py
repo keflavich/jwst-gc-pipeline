@@ -42,6 +42,11 @@ def _catalog(filt, obs="o002"):
             "dest": f"catalogs/{filt}_vetted.fits", "size_bytes": 1}
 
 
+def _fail(*names):
+    """What the gate script writes when it MEASURED a failure (exit 1)."""
+    return {"verdict": "FAIL", "failed": list(names or ["F182M r0-0 (3990 mas)"])}
+
+
 def _run(rc_by_instrument, summary=None):
     calls = []
 
@@ -73,8 +78,8 @@ def test_a_catalog_is_given_the_image_it_ships_beside_for_its_proposal_and_obser
 
 
 def test_the_image_carries_the_catalog_it_must_agree_with():
-    """Image vs shipped catalog is the second blocking arm; without the pairing
-    a mosaic and a catalog from different runs would each pass alone."""
+    """Image vs shipped catalog is the report-only `img_vs_cat` arm; without the
+    pairing it cannot be computed (the catalog is still checked as a product)."""
     items = [_image("F182M"), _catalog("F182M")]
     image = next(p for p in sr.sky_gate_products(items) if p["kind"] == "image")
     assert image["partner_catalog"] == "/x/F182M_vetted.fits"
@@ -131,7 +136,7 @@ def test_a_clean_field_stages_and_records_passed():
 
 def test_a_nircam_fail_refuses_the_field_and_names_the_override(capsys):
     items = [_image("F182M"), _image("F770W")]
-    run, _ = _run({"nircam": 1}, {"failed": ["F182M r0-0 (3990 mas)"]})
+    run, _ = _run({"nircam": 1}, _fail("F182M r0-0 (3990 mas)"))
     kept, withheld, refusal, record = sr.gate_mosaic_sky("cloudc", items, run)
     assert refusal and "REFUSING TO STAGE 'cloudc'" in refusal
     assert "F182M r0-0 (3990 mas)" in refusal
@@ -151,7 +156,7 @@ def test_a_nircam_gate_that_could_not_verify_also_refuses(rc):
 
 def test_a_failing_miri_product_withholds_miri_and_ships_nircam():
     items = [_image("F182M"), _image("F770W")]
-    run, _ = _run({"miri": 1})
+    run, _ = _run({"miri": 1}, _fail("F770W r0-0 (2900 mas)"))
     kept, withheld, refusal, record = sr.gate_mosaic_sky("cloudc", items, run)
     assert refusal is None
     assert [it["filter"] for it in kept] == ["F182M"]
@@ -189,7 +194,7 @@ def test_an_override_ships_the_field_but_records_the_reason_and_prints_it(
         monkeypatch, capsys):
     monkeypatch.setenv(_ENV, "1")
     monkeypatch.setenv(f"{_ENV}_REASON", "o004 has no VIRAC2 stars; checked by hand")
-    run, _ = _run({"nircam": 1}, {"failed": ["F182M r0-0 (3990 mas)"]})
+    run, _ = _run({"nircam": 1}, _fail("F182M r0-0 (3990 mas)"))
     kept, _, refusal, record = sr.gate_mosaic_sky("cloudc", [_image("F182M")], run)
     assert refusal is None and len(kept) == 1
     assert record["state"] == "overridden"
@@ -202,7 +207,7 @@ def test_an_override_ships_the_field_but_records_the_reason_and_prints_it(
 
 def test_an_override_with_no_reason_is_named_as_having_none(monkeypatch, capsys):
     monkeypatch.setenv(_ENV, "1")
-    run, _ = _run({"nircam": 1})
+    run, _ = _run({"nircam": 1}, _fail())
     _, _, refusal, record = sr.gate_mosaic_sky("cloudc", [_image("F182M")], run)
     assert refusal is None
     assert record["override"]["reason"] == ""
@@ -213,9 +218,131 @@ def test_the_gate_still_runs_when_overridden(monkeypatch):
     """The override demotes the verdict, not the measurement: the failure must
     be on the record."""
     monkeypatch.setenv(_ENV, "1")
-    run, calls = _run({"nircam": 1})
+    run, calls = _run({"nircam": 1}, _fail())
     sr.gate_mosaic_sky("cloudc", [_image("F182M")], run)
     assert [c[0] for c in calls] == ["nircam"]
+
+
+# ---- exit 1 is a FAIL only when the gate says it measured one ----------------------
+
+_TRACEBACK_SCRIPT = ("import sys\n"
+                     "raise ValueError('could not convert string to float')\n")
+
+
+def _real_run(tmp_path, monkeypatch, script):
+    """`run_mosaic_sky_gate` against a stand-in gate script."""
+    (tmp_path / "check_mosaic_sky_registration.py").write_text(script)
+    monkeypatch.setattr(sr, "__file__", str(tmp_path / "stage_release.py"))
+    return lambda instrument, products: sr.run_mosaic_sky_gate("cloudc", products)
+
+
+def test_a_gate_that_dies_with_a_traceback_exits_1_but_is_not_a_measured_fail(
+        tmp_path, monkeypatch):
+    """A Python traceback exits 1 -- the code of a measured FAIL.  With no
+    summary to say a region was tied off the sky, it is UNVERIFIED ("gate
+    crashed or wrote no summary"), still refuses, and says what happened."""
+    run = _real_run(tmp_path, monkeypatch, _TRACEBACK_SCRIPT)
+    rc, summary = run("nircam", [{"path": "/x/a.fits"}])
+    assert rc == 1 and summary is None                  # the raw facts
+    _, _, refusal, record = sr.gate_mosaic_sky("cloudc", [_image("F182M")], run)
+    assert refusal and "REFUSING TO STAGE" in refusal
+    assert "crashed or wrote no summary (rc=1)" in refusal
+    assert "FAILED" not in refusal and "coherently tied" not in refusal
+    entry = record["per_instrument"]["nircam"]
+    assert entry["verdict"] == "UNVERIFIED" and entry["rc"] == 1
+    assert entry["crashed"] is True and entry["summary"] is None
+    assert record["state"] == "refused"
+
+
+def test_a_crashed_miri_gate_withholds_miri_and_says_it_crashed(tmp_path, monkeypatch):
+    run = _real_run(tmp_path, monkeypatch, _TRACEBACK_SCRIPT)
+    ok = lambda instrument, products: (                  # noqa: E731
+        (0, {"verdict": "PASS"}) if instrument == "nircam" else run(instrument, products))
+    _, withheld, refusal, record = sr.gate_mosaic_sky(
+        "cloudc", [_image("F182M"), _image("F770W")], ok)
+    assert refusal is None
+    assert "crashed or wrote no summary (rc=1)" in withheld["miri"]
+    assert "FAILED" not in withheld["miri"]
+    assert record["per_instrument"]["miri"]["verdict"] == "UNVERIFIED"
+
+
+def test_exit_1_with_a_summary_that_does_not_say_fail_is_unverified():
+    """The aborted-run summary (`aborted`, verdict UNVERIFIED) with the
+    traceback's exit 1: crashed, with what it stopped on."""
+    summary = {"verdict": "UNVERIFIED", "failed": [], "unverified": [],
+               "aborted": {"error": "RuntimeError: boom", "not_run": ["b_i2d.fits"]},
+               "unverified_text": "run ended early (RuntimeError: boom); not reached: b_i2d.fits"}
+    run, _ = _run({"nircam": 1}, summary)
+    _, _, refusal, record = sr.gate_mosaic_sky("cloudc", [_image("F182M")], run)
+    assert refusal and "crashed or wrote no summary (rc=1)" in refusal
+    assert "RuntimeError: boom" in refusal and "FAILED" not in refusal
+    assert record["per_instrument"]["nircam"]["verdict"] == "UNVERIFIED"
+
+
+def test_exit_1_with_a_summary_that_says_fail_is_still_a_fail():
+    run, _ = _run({"nircam": 1}, _fail("F182M r0-0 (3990 mas)"))
+    _, _, refusal, record = sr.gate_mosaic_sky("cloudc", [_image("F182M")], run)
+    assert "FAILED" in refusal and "crashed" not in refusal
+    entry = record["per_instrument"]["nircam"]
+    assert entry["verdict"] == "FAIL" and "crashed" not in entry
+
+
+def test_a_measured_could_not_verify_is_not_called_a_crash():
+    summary = {"verdict": "UNVERIFIED", "failed": [], "unverified": ["a_i2d.fits"],
+               "unverified_text": "a_i2d.fits -- img_vs_ref: r0-0 [thin]"}
+    run, _ = _run({"nircam": 2}, summary)
+    _, _, refusal, record = sr.gate_mosaic_sky("cloudc", [_image("F182M")], run)
+    assert "could NOT VERIFY" in refusal and "crashed" not in refusal
+    assert "r0-0 [thin]" in refusal
+    assert "crashed" not in record["per_instrument"]["nircam"]
+
+
+@pytest.mark.parametrize("rc, summary, verdict, crashed", [
+    (0, None, "PASS", False),
+    (0, {"verdict": "PASS"}, "PASS", False),
+    (1, {"verdict": "FAIL"}, "FAIL", False),
+    (1, None, "UNVERIFIED", True),
+    (1, {"verdict": "UNVERIFIED"}, "UNVERIFIED", True),
+    (1, {"verdict": "PASS"}, "UNVERIFIED", True),
+    (1, {}, "UNVERIFIED", True),
+    (2, {"verdict": "UNVERIFIED"}, "UNVERIFIED", False),
+    (2, None, "UNVERIFIED", True),
+    (3, None, "UNVERIFIED", True),
+    (127, None, "UNVERIFIED", True),
+])
+def test_sky_gate_outcome(rc, summary, verdict, crashed):
+    assert sr.sky_gate_outcome(rc, summary) == (verdict, crashed)
+
+
+# ---- the master override ---------------------------------------------------------------
+
+def test_the_master_override_records_that_it_skipped_the_gate_and_why(monkeypatch):
+    """`--allow-registration-fail` + `ALLOW_REGISTRATION_FAIL=1` is what skips
+    this gate; the record says the override was USED, with the reason it was
+    given -- not `used: False` beside `state: skipped(override)`."""
+    monkeypatch.setenv("ALLOW_REGISTRATION_FAIL_REASON", "o004 has no VIRAC2 stars")
+    rec = sr.skipped_by_master_override_record()
+    assert rec["state"] == "skipped(override)"
+    assert rec["override"]["used"] is True
+    assert rec["override"]["env"] == "ALLOW_REGISTRATION_FAIL"
+    assert rec["override"]["reason"] == "o004 has no VIRAC2 stars"
+    # the gate's own override was not what skipped it, and is kept apart
+    assert rec["own_override"]["env"] == _ENV and rec["own_override"]["used"] is False
+
+
+def test_the_master_override_with_no_reason_names_the_absence(monkeypatch):
+    monkeypatch.delenv("ALLOW_REGISTRATION_FAIL_REASON", raising=False)
+    rec = sr.skipped_by_master_override_record()
+    assert rec["override"]["used"] is True
+    assert "NO REASON GIVEN" in rec["override"]["reason"]
+    assert "ALLOW_REGISTRATION_FAIL_REASON" in rec["override"]["reason"]
+
+
+def test_main_records_the_master_override_through_the_helper():
+    src = _SR_PATH.read_text()
+    main = src[src.index("\ndef main("):]
+    assert "mosaic_sky_gate = (skipped_by_master_override_record() if override else None)" in main
+    assert '"override": mosaic_sky_override_state()} if override' not in main
 
 
 # ---- manifest + main() wiring ----------------------------------------------------
@@ -273,8 +400,10 @@ def test_a_gate_script_that_crashes_without_output_is_unverified_not_pass(
     rc, summary = sr.run_mosaic_sky_gate("cloudc", [{"path": "/x/a.fits"}])
     assert rc == 3 and summary is None
     run = lambda instrument, products: (rc, summary)           # noqa: E731
-    _, _, refusal, _ = sr.gate_mosaic_sky("cloudc", [_image("F182M")], run)
+    _, _, refusal, record = sr.gate_mosaic_sky("cloudc", [_image("F182M")], run)
     assert refusal and "could NOT VERIFY" in refusal
+    assert "crashed or wrote no summary (rc=3)" in refusal
+    assert record["per_instrument"]["nircam"]["crashed"] is True
 
 
 def test_an_unverified_refusal_names_the_unmeasured_regions_beside_the_override(capsys):
@@ -306,7 +435,8 @@ def test_a_withheld_miri_unverified_names_the_regions_too(capsys):
 
 
 def test_a_measured_fail_does_not_print_the_unverified_block():
-    summary = {"failed": ["x_i2d.fits"], "unverified_text": "x -- r0-0 [thin]"}
+    summary = {"verdict": "FAIL", "failed": ["x_i2d.fits"],
+               "unverified_text": "x -- r0-0 [thin]"}
     run, _ = _run({"nircam": 1}, summary)
     _, _, refusal, _ = sr.gate_mosaic_sky("cloudc", [_image("F182M")], run)
     assert "Not verified" not in refusal
