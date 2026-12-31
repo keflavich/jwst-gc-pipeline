@@ -736,6 +736,220 @@ def test_the_lock_claim_is_exclusive(tmp_path, monkeypatch, capsys):
     assert 'taken while we waited' in capsys.readouterr().err
 
 
+# ---- the lock is only ever removed by the run that holds it (#953) ----
+#
+# Judging a held lock calls `squeue` (up to 30 s).  A builder job that starts
+# inside that call claims the lock; the publisher then removed the file it had
+# judged, which by then held the builder's fresh claim, and after the publisher
+# released no lock stood while the builder was still writing.  A second
+# builder could then claim it: two builders on one tree.
+
+_OLD_HOLDER = '1 2026-12-31T04:00:00 --auto job=5\n'
+_BUILDER = '4242 2026-12-31T13:00:00 --auto job=77\n'
+
+
+def _claim_during_judging(lock, monkeypatch):
+    """Job 5 is gone, and while the publisher asks `squeue` about it a new
+    builder (job 77, running) claims the lock."""
+    def fake(job_id):
+        if str(job_id) == '5':
+            lock.write_text(_BUILDER)
+            return 'gone'
+        return 'alive'
+    monkeypatch.setattr(ph, 'job_liveness', fake)
+
+
+@pytest.mark.parametrize('expected, written, result', [
+    ('a\n', 'a\n', 'removed'),
+    ('a\n', 'b\n', 'changed'),
+    (None, 'b\n', 'changed'),
+    ('a\n', None, 'gone'),
+    (None, None, 'gone'),
+])
+def test_remove_lock_if_unchanged(tmp_path, expected, written, result):
+    lock = tmp_path / '.auto.lock'
+    if written is not None:
+        lock.write_text(written)
+    assert ph.remove_lock_if_unchanged(str(lock), expected) == result
+    assert lock.exists() == (result == 'changed')
+
+
+def test_a_builder_lock_claimed_while_the_old_one_is_judged_survives(
+        tmp_path, monkeypatch, capsys):
+    """The publisher's `os.remove` after `lock_staleness` deleted this claim.
+
+    The old lock IS stale (its job is gone); the file the publisher would
+    remove is no longer that lock.  It must judge the new holder instead, and
+    here that holder is running, so the layer is skipped and the lock is kept.
+    """
+    lock = _old_lock(tmp_path, monkeypatch, 3 * 3600, _OLD_HOLDER)
+    _claim_during_judging(lock, monkeypatch)
+    with ph.build_lock(str(tmp_path / 'zz_layer'), 'publishing zz',
+                       wait_s=0) as held:
+        assert held is False, 'the new builder holds the lock'
+        assert lock.read_text() == _BUILDER
+    assert lock.read_text() == _BUILDER, 'release must not take it either'
+    assert 'changed while it was being judged' in capsys.readouterr().err
+
+
+def test_a_lock_replaced_while_judged_is_rejudged_and_can_then_be_taken(
+        tmp_path, monkeypatch):
+    """Re-judging is not just refusing: if the new holder is itself stale the
+    publisher takes it, and the claim in the file is the publisher's own."""
+    lock = _old_lock(tmp_path, monkeypatch, 3 * 3600, _OLD_HOLDER)
+    state = {'n': 0}
+
+    def fake(job_id):
+        state['n'] += 1
+        if state['n'] == 1:
+            lock.write_text(_BUILDER)
+            os.utime(lock, (0, ph.time.time() - 3 * 3600))
+        return 'gone'                      # both holders' jobs have left
+
+    monkeypatch.setattr(ph, 'job_liveness', fake)
+    with ph.build_lock(str(tmp_path / 'zz_layer'), 'publishing zz') as held:
+        assert held
+        assert state['n'] == 2, 'the replacement was judged on its own'
+        assert lock.read_text().split()[0] == str(os.getpid())
+
+
+def test_the_lock_text_is_read_before_its_age(tmp_path, monkeypatch):
+    """A builder that replaces the lock between the two reads must leave a
+    YOUNG age with the old text, not the old age with the new text: a fresh
+    lock must never be judged on a stale lock's age."""
+    lock = _old_lock(tmp_path, monkeypatch, 11 * 3600,
+                     '1 2026-12-31T04:00:00 --auto\n')     # no job: age rule
+    fresh = '4242 2026-12-31T13:00:00 --auto\n'
+    real = ph.os.path.getmtime
+    done = []
+
+    def getmtime(p):
+        mtime = real(p)
+        if str(p) == str(lock) and not done:
+            done.append(1)
+            lock.write_text(fresh)         # claimed right after the mtime read
+        return mtime
+
+    monkeypatch.setattr(ph.os.path, 'getmtime', getmtime)
+    with ph.build_lock(str(tmp_path / 'zz_layer'), 'publishing zz',
+                       wait_s=0) as held:
+        assert held is False
+    assert lock.read_text() == fresh
+
+
+def test_a_lock_released_between_the_look_and_its_age_is_not_a_crash(
+        tmp_path, monkeypatch):
+    """The builder finishing in the microseconds between `exists` and the
+    mtime read raised FileNotFoundError out of the publish."""
+    lock = _old_lock(tmp_path, monkeypatch, 60, _BUILDER)
+    real = ph.os.path.getmtime
+    done = []
+
+    def getmtime(p):
+        if str(p) == str(lock) and not done:
+            done.append(1)
+            lock.unlink()
+        return real(p)
+
+    monkeypatch.setattr(ph.os.path, 'getmtime', getmtime)
+    with ph.build_lock(str(tmp_path / 'zz_layer'), 'publishing zz') as held:
+        assert held
+
+
+def test_the_verdict_is_about_the_text_it_was_given_not_the_file(
+        tmp_path, monkeypatch):
+    """`build_lock` compares the text it read before removing, so the verdict
+    has to be about that text; a re-read in `lock_staleness` could judge a
+    different lock than the one that is then removed."""
+    lock = tmp_path / '.auto.lock'
+    lock.write_text('1 2026-12-31T04:00:00 --auto job=9\n')
+    asked = []
+    monkeypatch.setattr(ph, 'job_liveness',
+                        lambda j: asked.append(j) or 'alive')
+    ph.lock_staleness(str(lock), 60, '1 2026-12-31T04:00:00 --auto job=5\n')
+    ph.lock_staleness(str(lock), 60, None)         # unreadable: age rule only
+    ph.lock_staleness(str(lock), 60)               # no text given: read it
+    assert asked == ['5', '9']
+
+
+def test_a_stale_lock_nobody_replaced_is_still_taken_and_replaced_by_ours(
+        tmp_path, monkeypatch):
+    lock = _old_lock(tmp_path, monkeypatch, 3 * 3600, _OLD_HOLDER)
+    monkeypatch.setattr(ph, 'job_liveness', lambda j: 'gone')
+    with ph.build_lock(str(tmp_path / 'zz_layer'), 'publishing zz') as held:
+        assert held
+        text = lock.read_text()
+        assert text != _OLD_HOLDER
+        assert text.split()[0] == str(os.getpid())
+    assert not lock.exists()
+
+
+def test_release_leaves_a_lock_another_run_holds(tmp_path, monkeypatch,
+                                                 capsys):
+    """Whatever took the lock from the publisher mid-publish -- an operator,
+    a builder past a wrong verdict -- must keep it: removing it leaves no lock
+    while that run is still writing."""
+    monkeypatch.setattr(ph, 'BUILD_ROOT', str(tmp_path))
+    lock = tmp_path / '.auto.lock'
+    with ph.build_lock(str(tmp_path / 'zz_layer'), 'publishing zz') as held:
+        assert held
+        lock.unlink()
+        lock.write_text(_BUILDER)
+    assert lock.read_text() == _BUILDER
+    err = capsys.readouterr().err
+    assert 'not releasing' in err and 'job 77' in err
+
+
+def test_release_leaves_the_lock_when_the_body_raises_too(tmp_path,
+                                                          monkeypatch):
+    monkeypatch.setattr(ph, 'BUILD_ROOT', str(tmp_path))
+    lock = tmp_path / '.auto.lock'
+    with pytest.raises(RuntimeError, match='rsync blew up'):
+        with ph.build_lock(str(tmp_path / 'zz_layer'), 'publishing zz'):
+            lock.unlink()
+            lock.write_text(_BUILDER)
+            raise RuntimeError('rsync blew up')
+    assert lock.read_text() == _BUILDER
+
+
+def test_release_when_the_lock_is_already_gone_says_so(tmp_path, monkeypatch,
+                                                      capsys):
+    monkeypatch.setattr(ph, 'BUILD_ROOT', str(tmp_path))
+    lock = tmp_path / '.auto.lock'
+    with ph.build_lock(str(tmp_path / 'zz_layer'), 'publishing zz') as held:
+        assert held
+        lock.unlink()
+    assert not lock.exists()
+    assert 'already gone' in capsys.readouterr().err
+
+
+def test_release_removes_the_publishers_own_lock_after_its_heartbeat(
+        tmp_path, monkeypatch):
+    """The heartbeat rewrites the mtime and not the content, so the claim
+    still matches however many beats there were."""
+    monkeypatch.setattr(ph, 'BUILD_ROOT', str(tmp_path))
+    monkeypatch.setattr(ph, 'HEARTBEAT_S', 0.05)
+    monkeypatch.setenv('SLURM_JOB_ID', '45045170')
+    lock = tmp_path / '.auto.lock'
+    with ph.build_lock(str(tmp_path / 'zz_layer'), 'publishing zz') as held:
+        assert held
+        claim = lock.read_text()
+        os.utime(lock, (0, 0))
+        assert _mtime_advances(lock, 0)
+        assert lock.read_text() == claim
+    assert not lock.exists()
+
+
+def test_release_lock_returns_whether_it_removed_ours(tmp_path):
+    lock = tmp_path / '.auto.lock'
+    claim = ph.claim_lock(str(lock), 'publishing zz')
+    assert ph.release_lock(str(lock), claim) is True
+    assert not lock.exists()
+    lock.write_text(_BUILDER)
+    assert ph.release_lock(str(lock), claim) is False
+    assert lock.read_text() == _BUILDER
+
+
 def test_a_layers_wait_is_deducted_from_the_runs_budget(tmp_path, monkeypatch):
     """The wait is one budget for the RUN.
 

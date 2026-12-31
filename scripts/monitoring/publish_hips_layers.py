@@ -295,6 +295,16 @@ def _read_remote(host, path):
 # starve the schedule.  This side adds a trailing `job=<SLURM_JOB_ID>` token
 # and a heartbeat; a three-field line from an older holder still parses, and
 # is judged by file age alone.
+#
+# Neither removal is unconditional.  Judging a held lock calls `squeue` (up to
+# `SQUEUE_TIMEOUT_S`), and a builder job that starts inside that call claims
+# the lock; an `os.remove` after the verdict deleted that fresh claim, and
+# after this side released no lock stood while the builder was still writing,
+# so a second builder could claim it (#953).  So a stale takeover removes the
+# file only while it still holds the text that was judged
+# (`remove_lock_if_unchanged`), and the release only while it still holds this
+# run's own claim (`release_lock`).  The heartbeat rewrites the mtime and not
+# the content, so comparing content is stable across it.
 LOCK_FILE = '.auto.lock'
 #: A publish is minutes-to-an-hour; a rebuild is hours.  Waiting longer than
 #: this means the next scheduled publish will do the job anyway.  It is the
@@ -370,7 +380,19 @@ def job_liveness(job_id):
     return 'unknown'
 
 
-def lock_staleness(path, age):
+_UNREAD = object()
+
+
+def read_lock(path):
+    """The lock file's text, or None if it is missing or unreadable."""
+    try:
+        with open(path, errors='replace') as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def lock_staleness(path, age, text=_UNREAD):
     """``(stale, why)`` for the lock at ``path`` that is ``age`` seconds old.
 
     A lock naming a SLURM job is judged by that job first: a listed job holds
@@ -379,11 +401,15 @@ def lock_staleness(path, age):
     builder killed at its wall without lowering the age threshold.  A lock
     with no job id, or a `squeue` that cannot answer, falls back to
     `LOCK_STALE_S`.
+
+    ``text`` is the lock's contents as the caller read them (None if they
+    could not be read).  `build_lock` passes it so the verdict is about the
+    very text it will then compare before removing the file; left out, the
+    file is read here.
     """
-    try:
-        job = holder_job_id(open(path).read())
-    except OSError:
-        job = None
+    if text is _UNREAD:
+        text = read_lock(path)
+    job = holder_job_id(text) if text is not None else None
     state = job_liveness(job) if job else 'unknown'
     if state == 'alive':
         if age > max(LOCK_STALE_S, LOCK_JOB_ALIVE_MAX_S):
@@ -396,6 +422,85 @@ def lock_staleness(path, age):
     if age > LOCK_STALE_S:
         return True, f'{age / 3600:.1f} h old'
     return False, 'held'
+
+
+def claim_lock(path, what):
+    """Create the lock file and return the claim line, or raise
+    FileExistsError if someone beat us.
+
+    O_CREAT|O_EXCL rather than exists() then open(): the check-then-create
+    version lets two processes that arrive together both proceed, which is the
+    failure the lock exists to prevent.
+
+    The line is `<pid> <YYYY-mm-ddTHH:MM:SS> <what>[ job=<SLURM_JOB_ID>]`; the
+    `job=` token is left off outside SLURM.  The returned line is this run's
+    proof of ownership: `release_lock` removes the file only while it still
+    holds exactly this text.
+    """
+    job = os.environ.get('SLURM_JOB_ID')
+    tail = f' job={job}' if job and job.isdigit() else ''
+    line = (f"{os.getpid()} {time.strftime('%Y-%m-%dT%H:%M:%S')} "
+            f"{what}{tail}\n")
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    try:
+        os.write(fd, line.encode())
+    finally:
+        os.close(fd)
+    return line
+
+
+def remove_lock_if_unchanged(path, expected):
+    """Remove the lock at ``path`` only while it still holds ``expected``.
+
+    Returns ``"removed"``, ``"gone"`` (nothing there) or ``"changed"`` (it
+    holds something else, and is left alone).  ``expected=None`` means the
+    lock could not be read when it was judged, and matches only a lock that
+    still cannot be.
+
+    Read-then-unlink, so it narrows the race rather than closing it: a second
+    run that read the same stale lock, whose claim lands between this read and
+    this unlink, still loses it.  That needs two takers inside the same few
+    microseconds, where the window this replaces was a whole `squeue` call.
+    Plain files give no atomic compare-and-remove; closing it would take a
+    `flock` or a rename-aside plus verify.
+    """
+    current = read_lock(path)
+    if current is None and not os.path.exists(path):
+        return 'gone'
+    if current != expected:
+        return 'changed'
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        return 'gone'
+    return 'removed'
+
+
+def release_lock(path, claim):
+    """Release the lock this run claimed as ``claim``; never anyone else's.
+
+    If the file no longer holds this run's claim it is left in place and the
+    warning says whose it is.  Returns whether this run's lock was removed.
+    """
+    state = remove_lock_if_unchanged(path, claim)
+    if state == 'removed':
+        return True
+    ours = claim.strip()
+    if state == 'gone':
+        print(f'  WARNING: {path} was already gone at release; this run\'s '
+              f'claim was `{ours}`', file=sys.stderr)
+        return False
+    now = read_lock(path)
+    if now is None:
+        print(f'  WARNING: not releasing {path}: it no longer holds this '
+              f'run\'s claim (`{ours}`) and cannot be read; leaving it in '
+              f'place', file=sys.stderr)
+        return False
+    print(f'  WARNING: not releasing {path}: it no longer holds this run\'s '
+          f'claim (`{ours}`); it belongs to another run (`{now.strip()}`, '
+          f'job {holder_job_id(now) or "unknown"}); leaving it in place',
+          file=sys.stderr)
+    return False
 
 
 @contextlib.contextmanager
@@ -477,20 +582,28 @@ def build_lock(src, what, wait_s=None, budget=None, poll=30, dry=False):
         wait_s = LOCK_WAIT_S if budget is None else budget.remaining
     waited = 0
     while os.path.exists(path):
-        age = time.time() - os.path.getmtime(path)
-        stale, why = lock_staleness(path, age)
+        # Read the text BEFORE the mtime.  A builder that replaces the lock
+        # between the two then leaves old text with a young age (not stale),
+        # where the other order leaves new text with the old age: a fresh lock
+        # judged stale on a stale lock's age.
+        text = read_lock(path)
+        try:
+            age = time.time() - os.path.getmtime(path)
+        except FileNotFoundError:
+            continue                       # released while we looked
+        stale, why = lock_staleness(path, age, text)
         if stale:
             print(f'  stale build lock ({why}); taking it')
-            try:
-                os.remove(path)
-            except FileNotFoundError:
-                pass
+            # The claim below is O_EXCL, so the stale file has to go first --
+            # but only the one that was judged: `lock_staleness` runs `squeue`,
+            # and a builder that claims the lock during it must keep its claim.
+            if remove_lock_if_unchanged(path, text) == 'changed':
+                print('  the build lock changed while it was being judged; '
+                      'judging the new holder', file=sys.stderr)
+                continue
             break
         if waited == 0:
-            try:
-                holder = open(path).read().strip()
-            except OSError:
-                holder = 'unreadable'
+            holder = text.strip() if text is not None else 'unreadable'
             print(f'  waiting for the build lock ({age / 60:.0f} min old; '
                   f'{holder}) before {what}', flush=True)
         if waited >= wait_s:
@@ -506,15 +619,7 @@ def build_lock(src, what, wait_s=None, budget=None, poll=30, dry=False):
     if budget is not None:
         budget.spend(waited)
     try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-        try:
-            job = os.environ.get('SLURM_JOB_ID')
-            tail = f' job={job}' if job and job.isdigit() else ''
-            os.write(fd, f"{os.getpid()} "
-                         f"{time.strftime('%Y-%m-%dT%H:%M:%S')} "
-                         f"{what}{tail}\n".encode())
-        finally:
-            os.close(fd)
+        claim = claim_lock(path, what)
     except FileExistsError:
         # taken between the last look and now
         print(f'  build lock was taken while we waited; skipping {what}',
@@ -527,10 +632,9 @@ def build_lock(src, what, wait_s=None, budget=None, poll=30, dry=False):
     finally:
         # In a finally, like the builder's: the other half of this lock's
         # history is runs that left the file behind and starved the schedule.
-        try:
-            os.remove(path)
-        except FileNotFoundError:
-            pass
+        # But only this run's own claim: a lock another run took from us is
+        # left for that run.
+        release_lock(path, claim)
 
 
 #: Why both publish paths hardlink-seed their staging tree.
