@@ -1577,6 +1577,18 @@ def fix_alignment(fn, proposal_id=None, module=None, field=None, basepath=None, 
         print(f"Skipping manual align for nonexistent file {module} ({proposal_id} + {field}): {fn}", flush=True)
         return
 
+    # A frame carrying the per-frame Roman F213 tie (ROMTIE, roman_tie_wcs.py,
+    # #1468) is FINAL: the map was measured on the WCS the steps below
+    # produced, so any of them moving the frame again (a re-measured offsets
+    # table, a new roll row, an opt-in placement field) would land on top of
+    # the tie.  Regenerate the frame from _cal and re-measure the tie instead.
+    from jwst_gc_pipeline.reduction.roman_tie_wcs import roman_tie_applied
+    if roman_tie_applied(fn):
+        print(f"{fn} carries the per-frame Roman F213 tie (ROMTIE): its WCS is final; "
+              f"skipping the DVA / placement / filter-frame / roll / offsets-table steps.", flush=True)
+        check_wcs(fn)
+        return
+
     if os.environ.get('APPLY_DVA_CORRECTION', '1') != '0':
         # Inter-detector differential-velocity-aberration shift (see
         # dva_correction.py).  ON BY DEFAULT until STScI corrects assign_wcs
@@ -1882,6 +1894,17 @@ def fix_alignment(fn, proposal_id=None, module=None, field=None, basepath=None, 
         # its data/wcs facets gate the cataloging-skip decision.  Stamp only on
         # the apply branch (RAOFFSET freshly baked); fail-soft.
         _stamp_imaging_product(fn)
+
+    # Per-frame Roman F213 tie (OPT-IN, ROMAN_FRAME_TIE=1; #1468): one
+    # 6-parameter map per frame, measured against Roman on the WCS every step
+    # above produced (roman_frame_tie --wcs-table) and applied LAST.  The table
+    # row carries a fingerprint of that WCS; a frame that no longer matches it
+    # is refused rather than tied on the wrong base.
+    from jwst_gc_pipeline.reduction.roman_tie_wcs import (
+        roman_frame_tie_enabled, ensure_roman_frame_tie, resolve_table_path)
+    if roman_frame_tie_enabled():
+        if ensure_roman_frame_tie(fn, resolve_table_path(basepath, filtername)) is not None:
+            _stamp_imaging_product(fn)
     check_wcs(fn)
 
 

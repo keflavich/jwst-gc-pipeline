@@ -10241,8 +10241,9 @@ def _measure_stage_checkpoint(fns, merge_label, module, filt, cut_bp, basepath,
     import re as _re
     from astropy.table import vstack as _vstack
     from jwst_gc_pipeline.photometry.astrometry_checkpoint import (
-        AstrometryRegressionError, attach_bulk_prior, resolve_tie_reference,
-        run_visit_checkpoint)
+        AstrometryRegressionError, attach_bulk_prior, load_roman_tie_reference,
+        resolve_tie_reference, roman_tie_frame_problems,
+        roman_tie_reference_requested, run_visit_checkpoint)
 
     _chunk_re = _re.compile(r'_chunk\d+of\d+')
     groups = {}
@@ -10283,14 +10284,38 @@ def _measure_stage_checkpoint(fns, merge_label, module, filt, cut_bp, basepath,
     # Raises `ReferenceFilterNotSettledError` (uncaught here, by design) when
     # the field is opted in but the reference filter's own tie has not
     # settled yet -- this must never fall back to VIRAC2 silently.
-    tie_refcat = resolve_tie_reference(
-        refcat, cut_bp, getattr(options, 'proposal_id', None),
-        getattr(options, 'field', None), filt, obs_token=obs_token)
-    # A hand-recorded bulk prior (alignment_config.bulk_prior_mas, issue #819)
-    # rides on the local reference dict; no field carries one by default.
-    tie_refcat = attach_bulk_prior(
-        tie_refcat, getattr(options, 'proposal_id', None),
-        getattr(options, 'field', None), filt)
+    if roman_tie_reference_requested():
+        # ASTROM_REFERENCE=roman_tie: the frames carry the image-level Roman
+        # frame tie (#1468), so they are checked against the list THAT tie was
+        # fitted to (named by the tie table), with the VIRAC2 refcat's Gaia
+        # rows as the sparse cross-check.  No reference-filter substitution
+        # and no bulk prior: every filter was tied to the same list directly.
+        # Cached per filter under its own key; 'refcat' stays VIRAC2.
+        _rkey = ('roman_tie', filt.upper())
+        if _rkey not in refcat_cache:
+            refcat_cache[_rkey] = load_roman_tie_reference(
+                basepath, filt, sparse_refcat=refcat)
+        # Per-call copy carrying THIS stage's frame-provenance check (the cached
+        # dict is shared across stages and modules): every frame must carry this
+        # table's row and reference sha1, or be one the measurement refused.
+        tie_refcat = dict(refcat_cache[_rkey],
+                          romtie_frame_problems=roman_tie_frame_problems(
+                              fns, refcat_cache[_rkey]))
+        print(f"astrom checkpoint [{merge_label}] {filt}/{module}: reference = "
+              f"Roman-tie list {tie_refcat['reference_path']} "
+              f"(sha1 {tie_refcat['reference_sha1'][:12]}, {len(tie_refcat['all'])} "
+              f"stars in {tie_refcat['ref_mag_range']}; sparse = "
+              f"{tie_refcat['sparse_source']})", flush=True)
+    else:
+        tie_refcat = resolve_tie_reference(
+            refcat, cut_bp, getattr(options, 'proposal_id', None),
+            getattr(options, 'field', None), filt, obs_token=obs_token)
+        # A hand-recorded bulk prior (alignment_config.bulk_prior_mas, issue
+        # #819) rides on the local reference dict; no field carries one by
+        # default.
+        tie_refcat = attach_bulk_prior(
+            tie_refcat, getattr(options, 'proposal_id', None),
+            getattr(options, 'field', None), filt)
 
     # Saturated stars have no per-frame daophot row; their repeatable satstar
     # fits join the reference-tie consensus (#957).  At a frozen stage
@@ -11053,7 +11078,8 @@ def _run_crossfilter_astrom_checkpoint(vetted_paths_by_filter, cut_bp, basepath,
     2" cell above 15 mas.  Blocking (``ALLOW_CROSSFILTER_ASTROM_FAIL=1`` or
     ``ASTROM_CHECKPOINT_WARN_ONLY=1`` to demote)."""
     from jwst_gc_pipeline.photometry.astrometry_checkpoint import (
-        CrossFilterAstrometryError, run_crossfilter_checkpoint)
+        CrossFilterAstrometryError, load_roman_tie_reference,
+        roman_tie_reference_requested, run_crossfilter_checkpoint)
 
     if os.environ.get('ASTROM_CHECKPOINT', '1') == '0':
         return
@@ -11072,8 +11098,31 @@ def _run_crossfilter_astrom_checkpoint(vetted_paths_by_filter, cut_bp, basepath,
         refcat_cache['refcat'] = _astrom_checkpoint_refcat(
             basepath, field=_m.group(1) if _m else None,
             proposal_id=proposal_id)
+    cf_refcat = refcat_cache['refcat']
+    if roman_tie_reference_requested():
+        # The anchor's absolute tie goes against the list the ROMTIE frames
+        # were tied to, like the per-filter checkpoints.  Every filter checked
+        # here must have been tied to the SAME file, or "agreement" would be
+        # measured across two references.
+        _refs = {}
+        for _f in catalogs:
+            _rkey = ('roman_tie', _f.upper())
+            if _rkey not in refcat_cache:
+                refcat_cache[_rkey] = load_roman_tie_reference(
+                    basepath, _f, sparse_refcat=refcat_cache['refcat'])
+            _refs[_f] = refcat_cache[_rkey]
+        _sha = {r['reference_sha1'] for r in _refs.values()}
+        if len(_sha) != 1:
+            raise ValueError(
+                "crossfilter astrom checkpoint: the filters were Roman-tied to "
+                "different reference files: " + ", ".join(
+                    f"{f}={r['reference_path']} ({r['reference_sha1'][:12]})"
+                    for f, r in sorted(_refs.items())))
+        cf_refcat = _refs[sorted(_refs)[0]]
+        print(f"crossfilter astrom checkpoint: anchor reference = Roman-tie list "
+              f"{cf_refcat['reference_path']}", flush=True)
     try:
-        run_crossfilter_checkpoint(catalogs, refcat=refcat_cache['refcat'],
+        run_crossfilter_checkpoint(catalogs, refcat=cf_refcat,
                                    basepath=cut_bp, context=context,
                                    record_dir=record_dir,
                                    obs_token=obs_token, module=module)

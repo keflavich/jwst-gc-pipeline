@@ -126,11 +126,20 @@ REFERENCE_KIND_JWST_CONSENSUS = 'jwst_consensus'
 #: A Gaia-only seed refcat (``gaia_refcat.fits``), which the m2 checkpoint of a
 #: Gaia-framed field with no ``gaia_virac2_refcat`` ties to (#1167).
 REFERENCE_KIND_GAIA = 'gaia'
+#: The dense list the image-level Roman frame tie (``reduction.roman_tie_wcs``,
+#: issue #1468) fitted every frame to, named by the tie table's own meta
+#: (``load_roman_tie_reference``).  Opt-in with ``ASTROM_REFERENCE=roman_tie``.
+REFERENCE_KIND_ROMAN_TIE = 'roman_tie'
+#: Selects the reference the visit and cross-filter checkpoints tie to.  Unset
+#: (or empty) = the field's default (VIRAC2, or a reference filter's consensus);
+#: ``roman_tie`` = the list the field's ROMTIE frames were tied to.
+ASTROM_REFERENCE_ENV = 'ASTROM_REFERENCE'
 
 #: Log label per ``reference_kind`` (the JWST-consensus label names its filter
 #: at the call site).
 _REFERENCE_KIND_LABEL = {REFERENCE_KIND_VIRAC2: 'VIRAC2',
-                         REFERENCE_KIND_GAIA: 'Gaia'}
+                         REFERENCE_KIND_GAIA: 'Gaia',
+                         REFERENCE_KIND_ROMAN_TIE: 'the Roman-tie reference'}
 
 #: Slack (seconds) allowed between a reference filter's own m2 record's
 #: ``date`` and the mtime of the consensus catalog it names, before
@@ -4136,6 +4145,199 @@ def attach_bulk_prior(refcat, proposal_id, field, filtername):
     return out
 
 
+def roman_tie_reference_requested():
+    """True when ``ASTROM_REFERENCE=roman_tie``; False when unset or empty.
+
+    Any other value raises: a misspelt opt-in must not fall back to VIRAC2
+    silently, since a VIRAC2 tie of a ROMTIE frame asks for an offsets-table
+    correction that cannot move it.
+    """
+    val = os.environ.get(ASTROM_REFERENCE_ENV, '').strip()
+    if not val:
+        return False
+    if val == REFERENCE_KIND_ROMAN_TIE:
+        return True
+    raise ValueError(f"{ASTROM_REFERENCE_ENV}={val!r}: the only accepted value is "
+                     f"{REFERENCE_KIND_ROMAN_TIE!r} (unset = the field's default reference)")
+
+
+def load_roman_tie_reference(basepath, filtername, sparse_refcat=None):
+    """The reference catalog the field's Roman frame tie was measured against.
+
+    ROMTIE frames (``reduction.roman_tie_wcs``) carry a per-frame 6-parameter
+    map fitted to a dense list (Roman F213, or a Gaia-tied substitute where
+    Roman has no stars).  Their WCS is final: an offsets-table row cannot move
+    them, so the checkpoint has to measure them against THAT list.  The list
+    is named by the tie table the frames were tied from (the same
+    ``resolve_table_path`` ``fix_alignment`` reads): ``reference`` (path),
+    ``reference_sha1`` and ``ref_mag_range`` in its meta.  The file must still
+    hash to the recorded sha1, so a list edited in place after the tie is
+    refused instead of checked against.  Both parities are used, whatever
+    ``ref_parity`` the tie used.
+
+    Returns a ``load_reference_catalog``-shaped dict: ``all`` = the list
+    (DENSE: check A's histogram and the same-star region map run against it),
+    ``sparse`` = the Gaia rows of ``sparse_refcat`` (the field's VIRAC2
+    refcat) when given -- the independent sparse cross-check -- else the list
+    itself, ``mag`` None (the list's magnitudes are not on the JWST system, so
+    the flux-matched check E is skipped), plus ``reference_kind`` =
+    ``REFERENCE_KIND_ROMAN_TIE`` and the provenance keys.
+    """
+    from astropy.coordinates import SkyCoord
+    from jwst_gc_pipeline.astrometry.roman_frame_tie import file_sha1, read_reference
+    from jwst_gc_pipeline.reduction.roman_tie_wcs import resolve_table_path
+
+    table_path = resolve_table_path(basepath, filtername)
+    if not os.path.exists(table_path):
+        raise FileNotFoundError(
+            f"{ASTROM_REFERENCE_ENV}={REFERENCE_KIND_ROMAN_TIE} but there is no Roman "
+            f"tie table for {filtername}: {table_path}")
+    meta = Table.read(table_path, format='ascii.ecsv').meta
+    ref_path, want = meta.get('reference'), meta.get('reference_sha1')
+    mag_range = meta.get('ref_mag_range')
+    if not ref_path or not want or mag_range is None:
+        raise ValueError(
+            f"{table_path}: the table meta does not name its reference "
+            f"(reference={ref_path!r}, reference_sha1={want!r}, ref_mag_range={mag_range!r}); "
+            f"tables written before the sha1 was recorded cannot be checked against -- "
+            f"re-measure with roman_frame_tie --wcs-table")
+    got = file_sha1(ref_path)
+    if got != want:
+        raise ValueError(f"{ref_path}: sha1 {got} != {want} recorded in {table_path} -- the "
+                         f"reference changed after the frames were tied")
+    lo, hi = (float(v) for v in mag_range)
+    ref = read_reference(ref_path, lo, hi, parity=None)
+    coords = SkyCoord(ref['ra'], ref['dec'], unit='deg')
+    if sparse_refcat is not None and sparse_refcat.get('sparse') is not None:
+        sparse, sparse_source = sparse_refcat['sparse'], 'gaia rows of the field refcat'
+    else:
+        sparse, sparse_source = coords, 'the Roman-tie reference itself'
+    return dict(all=coords, sparse=sparse, mag=None, table=None, dense=True,
+                sigma_pred_mas=None, reference_kind=REFERENCE_KIND_ROMAN_TIE,
+                reference_path=os.path.abspath(ref_path), reference_sha1=got,
+                reference_table=os.path.abspath(table_path), ref_mag_range=[lo, hi],
+                sparse_source=sparse_source)
+
+
+def _onsky_mas(c, key):
+    """``c[key]`` as a float, NaN when absent or None (for messages and the floor test)."""
+    v = c.get(key)
+    return float("nan") if v is None else float(v)
+
+
+def roman_tie_correction_actionable(c, floor_mas):
+    """Is this m2 correction on ROMTIE frames a failure (True) or a sub-floor residual (False)?
+
+    The visit-consensus tie to the reference (``REFERENCE_TIE_SOURCE_SUFFIX`` in its
+    ``source``) is always actionable, as in cataloging's ``_floor_actionable_corrections``.
+    A per-exposure residual is actionable at ``hypot(dra, ddec) >= floor_mas``, and also
+    when that magnitude is not finite or not readable: an unreadable value must not pass
+    by being floored.
+    """
+    if REFERENCE_TIE_SOURCE_SUFFIX in str(c.get("source", "")):
+        return True
+    mag = np.hypot(_onsky_mas(c, "dra_onsky_mas"), _onsky_mas(c, "ddec_onsky_mas"))
+    return not (mag < floor_mas)
+
+
+def roman_tie_frame_problems(catalog_paths, roman_ref):
+    """Frames of these per-frame catalogues that do not carry the tie being checked.
+
+    ``roman_ref``: a ``load_roman_tie_reference`` dict.  The checkpoint
+    measures ROMTIE frames against the list named by the tie table it resolves
+    NOW; that is only a check of the frames if they were tied from that same
+    table and list.  Each frame (the catalogue's ``FILENAME``) must either
+    carry ``ROMTIEID`` = its row's id in that table and ``ROMTIREF`` = the
+    list's sha1, or have no row because the measurement refused it (table meta
+    ``refused``; it keeps the offsets-table frame).  Returns a list of problem
+    strings, empty when every frame is consistent.
+    """
+    from astropy.io import fits
+    from jwst_gc_pipeline.reduction.roman_tie_wcs import (
+        MARKER, _refused_keys, frame_key, read_table, row_id)
+
+    t = read_table(roman_ref['reference_table'])
+    rows = {str(r['frame']): row_id(r) for r in t}
+    refused = _refused_keys(t)
+    want_sha = str(roman_ref['reference_sha1'])[:40]
+    problems, seen = [], set()
+    for p in sorted(catalog_paths):
+        crf = fits.getheader(p, 1).get('FILENAME')
+        if not crf:
+            problems.append(f"{os.path.basename(p)}: no FILENAME header, frame tie not verifiable")
+            continue
+        if crf in seen:
+            continue
+        seen.add(crf)
+        if not os.path.exists(crf):
+            problems.append(f"{os.path.basename(p)}: frame {crf} not found, frame tie not verifiable")
+            continue
+        key = frame_key(crf)
+        h = fits.getheader(crf, ('SCI', 1))
+        if key not in rows:
+            if h.get(MARKER):
+                problems.append(f"{key}: carries Roman tie {h.get('ROMTIEID')} but "
+                                f"{roman_ref['reference_table']} has no row for it")
+            elif key not in refused:
+                problems.append(f"{key}: no Roman tie and no row in {roman_ref['reference_table']} "
+                                f"(and not refused there)")
+            continue
+        if not h.get(MARKER):
+            problems.append(f"{key}: has a row in {roman_ref['reference_table']} but the frame "
+                            f"carries no Roman tie (was ROMAN_FRAME_TIE=1 set at reduction?)")
+        elif h.get('ROMTIEID') != rows[key]:
+            problems.append(f"{key}: carries Roman tie {h.get('ROMTIEID')}, the table row is {rows[key]}")
+        elif h.get('ROMTIREF') != want_sha:
+            problems.append(f"{key}: tied against reference sha1 {h.get('ROMTIREF')}, "
+                            f"checkpoint reference is {want_sha}")
+    return problems
+
+
+def _m2_reference_identity(record_dir, filtername, visit, obs_token=""):
+    """(reference_kind, reference_sha1) of this visit's m2 reference tie, or None
+    without an m2 record / tie.  A record that predates ``reference_kind`` is
+    VIRAC2, the only reference it could have used."""
+    path = _m2_record_path(record_dir, filtername, obs_token)
+    if path is None:
+        return None
+    with open(path) as fh:
+        rec = json.load(fh)
+    for v in rec.get("visits", []):
+        if _visit_entry_matches(v, visit, filtername):
+            rt = v.get("reference_tie")
+            if not rt:
+                return None
+            return (rt.get("reference_kind", REFERENCE_KIND_VIRAC2),
+                    rt.get("reference_sha1"))
+    return None
+
+
+def roman_tie_reference_mismatch(m2_identity, ref_tie):
+    """Why a frozen stage may NOT compare its tie with m2's, or None.
+
+    Only when either side is the Roman-tie reference: a VIRAC2 tie and a Roman
+    tie of the same frames differ by the frame offset between the two lists
+    (1-3 mas over the Treasury), which the stability gate would read as
+    movement; and two Roman ties against lists with different sha1s compare
+    two different references.  Neither is a regression of the solution, and
+    neither is a pass.
+    """
+    if m2_identity is None:
+        return None
+    kind = ref_tie.get("reference_kind", REFERENCE_KIND_VIRAC2)
+    m2_kind, m2_sha1 = m2_identity
+    if REFERENCE_KIND_ROMAN_TIE not in (kind, m2_kind):
+        return None
+    if kind != m2_kind:
+        return (f"m2 tied this visit to {_REFERENCE_KIND_LABEL.get(m2_kind, m2_kind)} and this "
+                f"stage to {_REFERENCE_KIND_LABEL.get(kind, kind)}: the two ties are not "
+                f"comparable (set {ASTROM_REFERENCE_ENV} the same way for every stage)")
+    if m2_sha1 != ref_tie.get("reference_sha1"):
+        return (f"m2 and this stage tied to different Roman-tie reference files "
+                f"(sha1 {m2_sha1} vs {ref_tie.get('reference_sha1')}): re-tie and re-run from m2")
+    return None
+
+
 def _m2_consensus_catalog(record_dir, basepath, filtername, obs_token=""):
     """(SkyCoord, magnitude array or None, path) of the m2 consensus catalog.
 
@@ -4983,6 +5185,23 @@ def run_visit_checkpoint(exposure_tables, stage, refcat=None, filtername=None,
                     "reference_record_date")
                 ref_tie["reference_record_passed"] = tie_refcat.get(
                     "reference_record_passed")
+            elif ref_tie["reference_kind"] == REFERENCE_KIND_ROMAN_TIE:
+                for _k in ("reference_path", "reference_sha1", "reference_table",
+                           "ref_mag_range", "sparse_source"):
+                    ref_tie[_k] = tie_refcat.get(_k)
+            # A frozen stage compares its tie with m2's only when both were
+            # measured against the SAME reference (roman_tie_reference_mismatch).
+            ref_mismatch = None
+            if not correcting:
+                ref_mismatch = roman_tie_reference_mismatch(
+                    _m2_reference_identity(record_dir, filt, visit, obs_token),
+                    ref_tie)
+                if ref_mismatch:
+                    ref_tie["m2_reference_mismatch"] = ref_mismatch
+                    failures.append(f"{vctx}: consensus->reference tie NOT compared "
+                                    f"with m2: {ref_mismatch}")
+                    print(f"ASTROM CHECKPOINT [{stage}] FAIL: {vctx} {ref_mismatch}",
+                          flush=True)
             off = ref_tie["off_mas"]
             # ACTIONABLE = the current measurement is large enough to be worth
             # applying, or to report as measured-and-refused.  Both of those
@@ -5003,7 +5222,7 @@ def run_visit_checkpoint(exposure_tables, stage, refcat=None, filtername=None,
             # too would have turned sickle F480M o007 m4 (off 0.22 mas,
             # apply_ok False) into a blocking item.
             actionable = np.isfinite(off) and off > REFERENCE_APPLY_MIN_MAS
-            if np.isfinite(off) and (actionable or not correcting):
+            if np.isfinite(off) and (actionable or not correcting) and not ref_mismatch:
                 if ref_tie["apply_ok"]:
                     if correcting:
                         dec_mid = float(np.median(cons["coords"].dec.deg))
@@ -5387,6 +5606,59 @@ def run_visit_checkpoint(exposure_tables, stage, refcat=None, filtername=None,
     else:
         consensus_catalog_error = None
 
+    # ROMTIE frames carry a final per-frame WCS: `roman_tie_wcs` refuses a
+    # frame whose pre-tie WCS has moved off the tie's fingerprint, so an
+    # offsets-table row cannot correct them -- applied, it would only make the
+    # next regeneration refuse the frame.  An offset this checkpoint would
+    # have corrected is therefore a FAILURE of the tie (re-measure it), and the
+    # record carries no corrections.
+    #
+    # The field's m2 correction floor (m2_correction_floors; gc-treasury
+    # 4.0 mas) applies here as it would in cataloging: a per-exposure residual
+    # under the floor is the table-inexpressible per-detector class, recorded
+    # but not a failure.  Without this, the conversion below would fail at m2 a
+    # tile whose production run passes with the same residuals as sub-floor.
+    # The visit-consensus tie to the reference is always actionable (as in
+    # `_floor_actionable_corrections`), and a non-finite magnitude counts as
+    # actionable, so neither can pass by being floored.
+    if (refcat is not None and refcat.get("reference_kind") == REFERENCE_KIND_ROMAN_TIE
+            and refcat.get("romtie_frame_problems")):
+        _fp = refcat["romtie_frame_problems"]
+        for msg in _fp:
+            failures.append(f"Roman-tie frame provenance: {msg}")
+        print(f"ASTROM CHECKPOINT [{stage}] FAIL: {len(_fp)} frame(s) do not carry the Roman "
+              f"tie of {refcat.get('reference_table')}; first: {_fp[0]}", flush=True)
+    roman_tie_subfloor = None
+    if (correcting and corrections and refcat is not None
+            and refcat.get("reference_kind") == REFERENCE_KIND_ROMAN_TIE):
+        _rt_floor, _rt_floor_source = m2_correction_floor(
+            target if target is not None else _target_from_basepath(basepath))
+
+        def _rt_actionable(c):
+            return roman_tie_correction_actionable(c, _rt_floor)
+
+        roman_tie_subfloor = [c for c in corrections if not _rt_actionable(c)]
+        if roman_tie_subfloor:
+            print(f"ASTROM CHECKPOINT [{stage}]: {len(roman_tie_subfloor)} "
+                  f"per-exposure residual(s) on ROMTIE frames under the "
+                  f"{_rt_floor} mas correction floor ({_rt_floor_source}): "
+                  f"recorded, not failures", flush=True)
+        corrections = [c for c in corrections if _rt_actionable(c)]
+    if (correcting and corrections and refcat is not None
+            and refcat.get("reference_kind") == REFERENCE_KIND_ROMAN_TIE):
+        for c in corrections:
+            what = (f"exposure {c['exposure']} {c['module']}"
+                    if c.get("exposure") is not None else "the visit bulk")
+            failures.append(
+                f"{c['visit']} {c['filtername']}: {what} is "
+                f"({_onsky_mas(c, 'dra_onsky_mas'):+.2f},{_onsky_mas(c, 'ddec_onsky_mas'):+.2f}) mas off "
+                f"({c['source']}) on ROMTIE frames, which an offsets-table "
+                f"correction cannot move -- re-measure the Roman frame tie "
+                f"({refcat.get('reference_table')}) instead")
+        print(f"ASTROM CHECKPOINT [{stage}] FAIL: {len(corrections)} correction(s) "
+              f"refused on ROMTIE frames (reference {refcat.get('reference_path')})",
+              flush=True)
+        corrections = []
     passed = _checkpoint_passed(failures, unverified_blocking)
     # What an operator did to the gate this record is about.  The narrow
     # override is only meaningful where it is actually consulted -- a
@@ -5421,6 +5693,8 @@ def run_visit_checkpoint(exposure_tables, stage, refcat=None, filtername=None,
                       # now raises it automatically, which makes that worse.
                       correction_floor_mas=_floor_mas,
                       correction_floor_source=_floor_source))
+    if roman_tie_subfloor is not None:
+        record["roman_tie_subfloor_residuals"] = roman_tie_subfloor
     if record_dir:
         _write_record(record_dir, _record_name(stage, filtername, obs_token),
                       record)
@@ -5859,6 +6133,12 @@ def run_crossfilter_checkpoint(catalogs_by_filter, refcat=None, basepath=None,
                                   local_cell_min_stars=cell_min_stars,
                                   field_cell_arcsec=field_cell_arcsec,
                                   field_min_stars=field_min_stars))
+    if refcat is not None:
+        record["anchor_reference_kind"] = refcat.get("reference_kind",
+                                                     REFERENCE_KIND_VIRAC2)
+        if record["anchor_reference_kind"] == REFERENCE_KIND_ROMAN_TIE:
+            record["anchor_reference_path"] = refcat.get("reference_path")
+            record["anchor_reference_sha1"] = refcat.get("reference_sha1")
     if anchor_sample is not None:
         record["anchor_sample"] = _jsonable(anchor_sample)
         record["anchor_reference_tie_half"] = _jsonable(anchor_tie_half)
