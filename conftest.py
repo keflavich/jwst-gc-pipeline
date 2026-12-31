@@ -19,6 +19,7 @@ Defines two markers for tests that need something the machine may not have:
     That is the same class of problem as #327 and #358: an outage arriving as a
     failure that names something else.
 """
+import http.client
 import os
 import socket
 import time
@@ -47,6 +48,25 @@ LOCAL_DATA_ROOT = '/blue/adamginsburg/adamginsburg/jwst'
 CRDS_URL = os.environ.get('CRDS_SERVER_URL', 'https://jwst-crds.stsci.edu')
 CRDS_PROBE_URL = CRDS_URL.rstrip('/') + '/json/'
 CRDS_PROBE_TIMEOUT = 10
+
+#: How long one CRDS request may block.  crds itself waits 3600 s for a JSON-RPC
+#: answer, so a server that accepts the request and then says nothing holds the
+#: suite for an hour, and the 90-minute CI limit then cancels the run with no
+#: failed test.  On 2026-12-30 two runs stood still for 3595 s and 3912 s, the
+#: first one within 72 tests that hold `TestCutoutMergedcatMosaicsAreWritten`.  The
+#: probe above cannot catch that, because it asks only once, at collection.
+#: A value that is already in the environment wins.
+CRDS_CLIENT_LIMITS = {
+    'CRDS_CLIENT_TIMEOUT_SECONDS': '60',
+    'CRDS_CLIENT_RETRY_COUNT': '2',
+    'CRDS_CLIENT_RETRY_DELAY_SECONDS': '5',
+}
+for _name, _value in CRDS_CLIENT_LIMITS.items():
+    os.environ.setdefault(_name, _value)
+
+#: crds fetches reference files with a plain `urlopen(url)`, which has no timeout
+#: of its own; the socket default is the only handle on it (`bounded_crds_io`).
+CRDS_SOCKET_TIMEOUT = 120
 
 _crds_state = {}
 
@@ -103,6 +123,63 @@ def crds_reachable():
         _crds_state['ok'] = False
     _crds_state['why'] = f'{seen} after {time.monotonic() - start:.2f} s'
     return _crds_state['ok']
+
+
+@pytest.fixture(autouse=True)
+def bounded_crds_io(request):
+    """Give sockets opened by a `crds`-marked test a timeout, and only those."""
+    if 'crds' not in request.keywords:
+        yield
+        return
+    before = socket.getdefaulttimeout()
+    socket.setdefaulttimeout(CRDS_SOCKET_TIMEOUT)
+    try:
+        yield
+    finally:
+        socket.setdefaulttimeout(before)
+
+
+def crds_outage_behind(err):
+    """The network failure that `err` is, or was raised from; else None.
+
+    crds wraps a failed request in its own errors, and with no server and no
+    cache it logs a fatal error and calls `sys.exit(-1)`, so an outage can
+    arrive as a bare SystemExit.  The network failure is then in the chain of
+    causes.  As in `crds_reachable`, an HTTP status below 500 is the server
+    answering: a request for a file that does not exist is a defect to report.
+    """
+    seen = set()
+    while err is not None and id(err) not in seen:
+        if isinstance(err, urllib.error.HTTPError):
+            if err.code >= 500:
+                return err
+        elif isinstance(err, (urllib.error.URLError, TimeoutError,
+                              ConnectionError, http.client.HTTPException)):
+            return err
+        seen.add(id(err))
+        err = err.__cause__ or err.__context__
+    return None
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Report a `crds`-marked test that lost the server while it ran as skipped,
+    as the collection-time probe does for a server that is already down.  Any
+    other failure of such a test stays a failure."""
+    report = yield
+    if report.failed and 'crds' in item.keywords:
+        outage = crds_outage_behind(call.excinfo.value)
+        if outage is not None:
+            path, line, _ = item.location
+            report.outcome = 'skipped'
+            report.longrepr = (path, (line or 0) + 1, crds_lost_reason(outage))
+    return report
+
+
+def crds_lost_reason(outage):
+    return (f'Skipped: lost the CRDS server during the test '
+            f'({type(outage).__name__}: {str(outage)[:200]}); a CRDS outage is '
+            f'not a defect in this change')
 
 
 def pytest_configure(config):
