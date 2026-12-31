@@ -24,6 +24,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from astropy import units as u
+from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy.table import Table
 from astropy.wcs import WCS
@@ -451,12 +452,176 @@ def test_one_failing_region_among_clean_ones_blocks():
     assert arm["failed_regions"] == ["r15"]
 
 
+def _confirmed(off, **kw):
+    """A tie above the tolerance with every piece of evidence a FAIL needs."""
+    tie = dict(ok=True, off=off, contrast=40.0, window_arcsec=10.0,
+               window_edge_fraction=0.05, swept=False, alias_rejected=False,
+               reproduced=True, probes=[dict(window_arcsec=12.5, off=off, agrees=True)])
+    tie.update(kw)
+    return tie
+
+
 def test_tolerance_is_applied_to_magnitude():
     assert msr.classify_region(100, 400, dict(ok=True, off=99.0), 100.0) == msr.OK
-    assert msr.classify_region(100, 400, dict(ok=True, off=101.0), 100.0) == msr.BAD
+    assert msr.classify_region(100, 400, _confirmed(101.0), 100.0) == msr.BAD
     # no coherent tie is not a failure and not a pass
     assert msr.classify_region(100, 400, dict(ok=False, off=5000.0), 100.0) == msr.NO_TIE
     assert msr.classify_region(10, 400, dict(ok=True, off=5.0), 100.0) == msr.THIN
+
+
+def test_a_fail_needs_a_peak_that_reproduces_at_every_independent_window():
+    tol = 100.0
+    assert msr.classify_region(100, 400, _confirmed(2000.0), tol) == msr.BAD
+    for why, tie in (
+            ("not reproduced at an independent window", _confirmed(2000.0, reproduced=False)),
+            ("no probe could run", _confirmed(2000.0, reproduced=None)),
+            ("estimator rejected it as a window-edge alias",
+             _confirmed(2000.0, ok=False, alias_rejected=True)),
+            ("no confirmation fields at all", dict(ok=True, off=2000.0, contrast=40.0))):
+        assert msr.classify_region(100, 400, tie, tol) == msr.UNCONFIRMED, why
+    # a small offset needs none of that: it is not a failure to begin with
+    assert msr.classify_region(100, 400, dict(ok=True, off=15.0, contrast=5.0), tol) == msr.OK
+
+
+def test_the_reason_an_unconfirmed_peak_was_not_trusted_is_named_in_the_region():
+    probes = [dict(window_arcsec=12.5, off=5911.6, contrast=4.0, agrees=True),
+              dict(window_arcsec=20.0, off=6262.8, contrast=4.2, agrees=False)]
+    region = msr._classified_region(0, 1, 266.5, -28.9, 1.0, 100, 400,
+                                    _confirmed(9800.0, window_edge_fraction=0.98,
+                                               contrast=12.0, reproduced=False,
+                                               probes=probes), 100.0)
+    assert region["status"] == msr.UNCONFIRMED
+    assert "did not reproduce at every independent window" in region["note"]
+    assert "rides the window edge" in region["note"]
+    assert "20.0\": 6263 mas, contrast 4.2, disagrees" in region["note"]
+    assert msr.UNMEASURED_MEANING[msr.UNCONFIRMED]
+    # it is named like any other unmeasured region
+    arm = msr.summarize_arm([region] + [_reg(f"r{i}", msr.OK, 15.0) for i in range(15)])
+    assert arm["unmeasured"][0]["reason"] == "unconfirmed"
+    assert arm["verdict"] == msr.PASS and arm["n_fail"] == 0
+
+
+def _probe(window, off, agrees, contrast=30.0):
+    return dict(dra=off, ddec=0.0, off=off, contrast=contrast, window_arcsec=window,
+                agrees=agrees)
+
+
+def test_a_reproduction_must_hold_at_every_probe_and_above_the_tolerance():
+    """The probes' agreement tolerance is hundreds of mas, so a 110 mas noise
+    peak is 'agreed with' by a probe that reads the real 10 mas tie.  And the
+    estimator's own guard accepts ONE agreeing probe; measured on noise peaks of
+    contrast 5-6.5, the agreeing probe read contrast 3.5-4.7 while the other
+    probe read something else.  A FAIL needs every probe to read the peak, above
+    the gate tolerance, as a coherent tie."""
+    rep = lambda probes: msr._reproduction(  # noqa: E731
+        dict(consistent=any(p["agrees"] for p in probes), probes=probes), 100.0)
+    # the peak reproduces everywhere it was looked for
+    assert rep([_probe(12.5, 2000.0, True), _probe(20.0, 2003.0, True)])["reproduced"] is True
+    # one probe agrees, the other reads something else
+    assert rep([_probe(12.5, 5900.0, True), _probe(20.0, 6200.0, False)])["reproduced"] is False
+    # the probe reads the real 10 mas tie: 'agrees' within its tolerance, but not above 100 mas
+    assert rep([_probe(20.0, 10.0, True)])["reproduced"] is False
+    # an agreeing probe that is not itself a coherent tie
+    assert rep([_probe(12.5, 5900.0, True, contrast=4.0),
+                _probe(20.0, 5910.0, True, contrast=4.2)])["reproduced"] is False
+    # a probe that could not be measured is not a disagreement; none measured is undetermined
+    unmeasured = dict(window_arcsec=20.0, dra=None, ddec=None)
+    assert rep([_probe(12.5, 2000.0, True), unmeasured])["reproduced"] is True
+    assert msr._reproduction(dict(consistent=None, probes=[unmeasured]), 100.0
+                             )["reproduced"] is None
+    assert msr._reproduction(dict(consistent=None, probes=[]), 100.0)["reproduced"] is None
+
+
+def _edge_peak(**kw):
+    """What ``measure_offset`` returns for a peak riding its window's edge."""
+    r = dict(dra=9800.0, ddec=100.0, off=9800.5, contrast=12.0, npairs=5000, ok=True,
+             window_arcsec=10.0, swept=True, window_edge_fraction=0.98, alias_rejected=False,
+             window_consistent=None, peak_margin=1.0, bin_arcsec=0.07)
+    r.update(kw)
+    return r
+
+
+def _two_lists():
+    """Two position lists (``measure_offset`` is stubbed in the tests that use it)."""
+    ra = 266.5 + np.linspace(0, 0.01, 60)
+    coords = SkyCoord(ra * u.deg, np.full(60, -28.9) * u.deg)
+    return coords, coords
+
+
+def test_an_edge_riding_peak_that_does_not_reproduce_is_not_a_fail(monkeypatch):
+    """The 67 peppar-bands 'failures': a weak peak at 111-9845 mas, mostly at the
+    10 arcsec window, that moves when the window does (issue #158)."""
+    a, b = _two_lists()
+    monkeypatch.setattr(msr, "measure_offset", lambda *args, **kw: _edge_peak())
+    monkeypatch.setattr(msr, "confirm_peak_windows", lambda *args, **kw: dict(
+        consistent=False, n_probes=2, probes=[
+            dict(window_arcsec=13.7, dra=-3000.0, ddec=50.0, off=3000.0, contrast=4.0,
+                 agrees=False),
+            dict(window_arcsec=21.6, dra=7.0, ddec=1.0, off=7.0, contrast=6.0, agrees=False)]))
+    tie = msr.region_tie(a, b, tol_mas=100.0)
+    assert tie["reproduced"] is False and tie["window_edge_fraction"] == 0.98
+    assert msr.classify_region(100, 400, tie, 100.0) == msr.UNCONFIRMED
+
+
+def test_a_peak_that_reproduces_at_every_window_is_a_fail(monkeypatch):
+    a, b = _two_lists()
+    monkeypatch.setattr(msr, "measure_offset",
+                        lambda *args, **kw: _edge_peak(off=4000.0, dra=4000.0, ddec=0.0,
+                                                       window_edge_fraction=0.4))
+    monkeypatch.setattr(msr, "confirm_peak_windows", lambda *args, **kw: dict(
+        consistent=True, n_probes=2, probes=[
+            dict(window_arcsec=5.6, dra=4003.0, ddec=1.0, off=4003.0, contrast=20.0,
+                 agrees=True),
+            dict(window_arcsec=8.8, dra=3998.0, ddec=-2.0, off=3998.0, contrast=19.0,
+                 agrees=True)]))
+    tie = msr.region_tie(a, b, tol_mas=100.0)
+    assert tie["reproduced"] is True
+    assert msr.classify_region(100, 400, tie, 100.0) == msr.BAD
+
+
+def test_the_estimators_own_confirmation_is_reused_not_repeated(monkeypatch):
+    """A swept or edge-riding peak was already re-measured inside
+    ``measure_offset``; its probes are read, not measured again."""
+    a, b = _two_lists()
+    conf = dict(consistent=True, n_probes=1, probes=[
+        dict(window_arcsec=14.0, dra=9801.0, ddec=100.0, off=9801.0, contrast=14.0,
+             agrees=True)])
+    monkeypatch.setattr(msr, "measure_offset",
+                        lambda *args, **kw: _edge_peak(window_confirmation=conf,
+                                                       window_consistent=True))
+
+    def never(*args, **kw):
+        raise AssertionError("the confirmation was measured a second time")
+    monkeypatch.setattr(msr, "confirm_peak_windows", never)
+    assert msr.region_tie(a, b, tol_mas=100.0)["reproduced"] is True
+
+
+def test_a_small_peak_is_not_remeasured(monkeypatch):
+    """Only a peak above the tolerance can fail a region, so only it costs the
+    extra measurements."""
+    a, b = _two_lists()
+    monkeypatch.setattr(msr, "measure_offset", lambda *args, **kw: _edge_peak(
+        off=12.0, dra=12.0, ddec=0.0, window_edge_fraction=0.004, swept=False))
+
+    def never(*args, **kw):
+        raise AssertionError("a small tie was re-measured")
+    monkeypatch.setattr(msr, "confirm_peak_windows", never)
+    tie = msr.region_tie(a, b, tol_mas=100.0)
+    assert "reproduced" not in tie
+    assert msr.classify_region(100, 400, tie, 100.0) == msr.OK
+
+
+def test_pure_noise_against_a_dense_reference_never_fails(tmp_path, sky, monkeypatch):
+    """A catalog of random positions has no tie to the reference.  Whatever the
+    histogram's noise maxima say, no region may FAIL."""
+    monkeypatch.setattr(msr, "MAX_STARS", 80)
+    ref = msr.load_reference(_write_reference(tmp_path / "ref.fits", sky))
+    cols = _bands_table(sky, decoys=True)
+    n_dec = N_DECOYS_PER_CELL * 16
+    noise = {k: v[:n_dec] for k, v in cols.items()}
+    cat = msr.load_catalog(_write_bands(tmp_path / "noise.fits", noise))
+    arm = msr.measure_catalog(cat, ref)["cat_vs_ref"]
+    assert arm["n_fail"] == 0 and arm["verdict"] != msr.FAIL, arm["reasons"]
 
 
 def test_default_tolerance_is_fixed_and_documented():
@@ -568,6 +733,11 @@ def test_observation_from_a_product_name():
     f = msr.proposal_obs_from_name
     assert f("jw02221-o002_t001_nircam_clear-f182m-merged_i2d.fits") == ("2221", "002")
     assert f("/x/jw01182-o004-005_t001_nircam.fits") == ("1182", "004")
+    # 5-digit and short proposals: the same strings the zero-stripping regex gave
+    assert f("jw10678-o040_t001_nircam_clear-f212n-merged_i2d.fits") == ("10678", "040")
+    assert f("jw00618-o001_t001_nircam_clear-f187n-merged_i2d.fits") == ("618", "001")
+    assert f("jw0221-o002_x.fits") == (None, None)
+    assert f("jw02221_o002_x.fits") == (None, None)
     assert f("f182m_merged_vetted.fits") == (None, None)
 
 
@@ -900,3 +1070,218 @@ def test_cli_names_a_report_only_disagreement_without_failing_the_product(
     text = capsys.readouterr().out
     assert "REPORT ONLY (not blocking): 1 product(s)" in text
     assert "MOSAIC SKY GATE: PASS" in text
+
+
+# --- which stars a catalog is measured on: an explicit brightness column, never row order ---
+N_DECOYS_PER_CELL = 400
+
+
+def _bands_table(sky, *, decoys=True, columns=("flux_jy_f212n", "mag_f212n"),
+                 pos_band="F212N", extra_aux=True, seed=5):
+    """A multi-band ("bands") table like the peppar_v3 ones: only
+    ``<kind>_<band>`` brightness columns, rows NOT sorted by brightness.
+
+    The real stars tie to the reference.  The decoys are faint rows at random
+    sky positions that the reference does not have (the faint tail of a deep
+    table), and they come FIRST in row order, so a gate that keeps "the first
+    MAX_STARS rows" measures noise and one that keeps the brightest measures
+    the sky.  Returns the columns as a dict."""
+    rng = np.random.default_rng(seed)
+    n = len(sky["ra"])
+    noise = 10.0 / 1000.0 / 3600.0
+    ra = sky["ra"] + rng.normal(0, noise, n) / np.cos(np.radians(CRVAL[1]))
+    dec = sky["dec"] + rng.normal(0, noise, n)
+    flux_jy = sky["flux"] * 1e-6                         # 3e-4 .. 3e-3 Jy
+    n_dec = N_DECOYS_PER_CELL * 16 if decoys else 0
+    dx, dy = rng.uniform(0, NPIX, n_dec), rng.uniform(0, NPIX, n_dec)
+    dra, ddec = _wcs().pixel_to_world_values(dx, dy)
+    dflux_jy = rng.uniform(1e-8, 1e-6, n_dec)            # far fainter than any real star
+    ra_all = np.concatenate([dra, ra])
+    dec_all = np.concatenate([ddec, dec])
+    fj = np.concatenate([dflux_jy, flux_jy])
+    perm = np.concatenate([np.arange(n_dec), n_dec + rng.permutation(n)])   # decoys first
+    cols = {"ra": ra_all[perm], "dec": dec_all[perm]}
+    band_flux = {"f212n": fj[perm], "f480m": fj[perm] * 2.0}
+    for name in columns:
+        kind, _, band = name.rpartition("_")
+        values = band_flux[band]
+        cols[name] = values if kind.startswith("flux") else -2.5 * np.log10(values / 3631.0)
+    n_rows = len(cols["ra"])
+    if pos_band is not None:
+        cols["pos_band"] = np.array([pos_band] * n_rows)
+    if extra_aux:
+        # a band-suffixed column that is not a brightness, and error columns
+        cols["flux_chi2_f212n"] = rng.uniform(0.5, 2.0, n_rows)
+        cols["eflux_jy_f212n"] = rng.uniform(1e-9, 1e-8, n_rows)
+        cols["emag_f212n"] = rng.uniform(0.01, 0.2, n_rows)
+    return cols
+
+
+def _write_bands(path, cols):
+    Table(cols).write(path, overwrite=True)
+    return str(path)
+
+
+def _top_are_real_stars(catalog, n_real):
+    """The ``n_real`` brightest rows of a loaded catalog are the real stars
+    (the decoys all rank below them)."""
+    order = np.argsort(-catalog["rank"])[:n_real]
+    return bool(np.all(order >= len(catalog["rank"]) - n_real))
+
+
+def test_bands_table_without_a_plain_flux_column_is_ranked_by_band_flux_descending(
+        tmp_path, sky):
+    path = _write_bands(tmp_path / "bands.fits", _bands_table(sky))
+    cat = msr.load_catalog(path)
+    assert cat["rank_column"] == "flux_jy_f212n"
+    assert cat["rank_order"] == msr.DESCENDING == "descending"
+    assert cat["rank_band"] == "f212n"
+    # brightest-first: every real star outranks every decoy even though the
+    # decoys are the first rows of the table
+    assert _top_are_real_stars(cat, len(sky["ra"]))
+
+
+def test_bands_table_with_only_magnitudes_is_ranked_ascending(tmp_path, sky):
+    path = _write_bands(tmp_path / "bands_mag.fits",
+                        _bands_table(sky, columns=("mag_f212n",)))
+    cat = msr.load_catalog(path)
+    assert cat["rank_column"] == "mag_f212n"
+    assert cat["rank_order"] == msr.ASCENDING == "ascending"
+    assert cat["rank_band"] == "f212n"
+    assert _top_are_real_stars(cat, len(sky["ra"]))   # smallest magnitude ranks first
+
+
+def test_flux_and_magnitude_rank_the_same_stars_from_the_same_unsorted_table(
+        tmp_path, sky):
+    flux = msr.load_catalog(_write_bands(
+        tmp_path / "f.fits", _bands_table(sky, columns=("flux_jy_f212n",))))
+    mag = msr.load_catalog(_write_bands(
+        tmp_path / "m.fits", _bands_table(sky, columns=("mag_f212n",))))
+    assert set(np.argsort(-flux["rank"])[:500]) == set(np.argsort(-mag["rank"])[:500])
+
+
+def test_a_bands_table_is_measured_on_its_brightest_stars_not_its_first_rows(
+        tmp_path, sky, monkeypatch):
+    """The failure this pins: ~400 faint decoys per cell sit first in row order.
+    Keeping the first MAX_STARS rows measures only decoys (no tie, UNVERIFIED);
+    keeping the brightest measures the real stars and passes."""
+    monkeypatch.setattr(msr, "MAX_STARS", 80)
+    ref = _write_reference(tmp_path / "ref.fits", sky)
+    path = _write_bands(tmp_path / "bands.fits", _bands_table(sky))
+    rec = _check(tmp_path, path, ref, kind="catalog")
+    assert rec["verdict"] == msr.PASS, rec["reasons"]
+    assert rec["arms"]["cat_vs_ref"]["n_measured"] == 16
+    # what the stars were ranked by is in the record, and survives the json
+    assert rec["rank_column"] == "flux_jy_f212n"
+    assert rec["rank_order"] == "descending"
+    assert rec["rank_band"] == "f212n"
+    back = json.loads(json.dumps(msr._jsonable(rec)))
+    assert (back["rank_column"], back["rank_order"], back["rank_band"]) == (
+        "flux_jy_f212n", "descending", "f212n")
+    assert any("ranked by flux_jy_f212n (descending" in line
+               for line in msr.format_record(rec))
+
+
+def test_row_order_would_have_measured_noise_on_the_same_table(tmp_path, sky, monkeypatch):
+    """Control for the test above: the same table ranked by row order (what the
+    gate used to do when no plain flux column existed) does not tie."""
+    monkeypatch.setattr(msr, "MAX_STARS", 80)
+    ref = msr.load_reference(_write_reference(tmp_path / "ref.fits", sky))
+    cat = msr.load_catalog(_write_bands(tmp_path / "bands.fits", _bands_table(sky)))
+    by_row = dict(cat, rank=-np.arange(len(cat["rank"]), dtype=float))
+    assert msr.measure_catalog(cat, ref)["cat_vs_ref"]["verdict"] == msr.PASS
+    assert msr.measure_catalog(by_row, ref)["cat_vs_ref"]["verdict"] != msr.PASS
+
+
+def test_the_position_band_picks_the_band_that_ranks(tmp_path, sky):
+    cols = _bands_table(sky, columns=("flux_jy_f212n", "flux_jy_f480m", "mag_f480m"),
+                        pos_band="F480M")
+    cat = msr.load_catalog(_write_bands(tmp_path / "b.fits", cols))
+    assert (cat["rank_column"], cat["rank_band"]) == ("flux_jy_f480m", "f480m")
+    assert "pos_band" in cat["rank_basis"]
+
+
+def test_without_a_position_band_the_band_with_most_finite_values_ranks(tmp_path, sky):
+    cols = _bands_table(sky, columns=("flux_jy_f212n", "flux_jy_f480m"), pos_band=None)
+    cols["flux_jy_f480m"][::2] = np.nan            # F480M measured for half the rows
+    cat = msr.load_catalog(_write_bands(tmp_path / "b.fits", cols))
+    assert cat["rank_column"] == "flux_jy_f212n"
+    # equal counts: the reddest band
+    cols = _bands_table(sky, columns=("flux_jy_f212n", "flux_jy_f480m"), pos_band=None)
+    cat = msr.load_catalog(_write_bands(tmp_path / "b2.fits", cols))
+    assert cat["rank_column"] == "flux_jy_f480m"
+
+
+def test_error_and_quality_columns_are_not_brightness_columns(tmp_path, sky):
+    """``eflux_jy_f212n``, ``emag_f212n``, ``flux_chi2_f212n`` carry a band
+    suffix and say nothing about brightness: a table with only those is
+    unrankable, not ranked by one of them."""
+    cols = _bands_table(sky, columns=())
+    assert "flux_chi2_f212n" in cols
+    with pytest.raises(msr.UnrankableCatalogError, match="no brightness column to rank by"):
+        msr.load_catalog(_write_bands(tmp_path / "aux.fits", cols))
+
+
+def test_a_catalog_with_no_brightness_column_is_unverified_never_row_ordered(
+        tmp_path, sky):
+    ref = _write_reference(tmp_path / "ref.fits", sky)
+    cols = _bands_table(sky, decoys=False, columns=(), extra_aux=False, pos_band=None)
+    path = _write_bands(tmp_path / "nobright.fits", cols)
+    rec = _check(tmp_path, path, ref, kind="catalog")
+    assert rec["verdict"] == msr.UNVERIFIED
+    assert rec["reasons"][0].startswith("no brightness column to rank by")
+    assert rec["arms"] == {}
+    assert rec["rank_column"] is None and rec["rank_order"] is None
+    assert not (tmp_path / "rec").exists() or not list((tmp_path / "rec").glob("*.json"))
+
+
+def test_an_unrankable_catalog_is_unverified_through_the_cli_with_exit_2(tmp_path, sky):
+    cli = _cli()
+    ref = _write_reference(tmp_path / "ref.fits", sky)
+    cols = _bands_table(sky, decoys=False, columns=(), extra_aux=False, pos_band=None)
+    path = _write_bands(tmp_path / "nobright.fits", cols)
+    out = tmp_path / "agg.json"
+    assert cli.main(_cli_args(tmp_path, ref, [_prod(path, kind="catalog")], out)) == 2
+    agg = json.loads(out.read_text())
+    assert agg["summary"]["verdict"] == "UNVERIFIED"
+    assert agg["products"][0]["reasons"][0].startswith("no brightness column to rank by")
+    assert agg["products"][0]["rank_column"] is None
+
+
+def test_a_plain_flux_catalog_is_ranked_as_before_and_says_so(tmp_path, sky):
+    ref = _write_reference(tmp_path / "ref.fits", sky)
+    good = _write_catalog(tmp_path / "good.fits", sky)
+    rec = _check(tmp_path, good, ref, kind="catalog")
+    assert rec["verdict"] == msr.PASS
+    assert (rec["rank_column"], rec["rank_order"], rec["rank_band"]) == (
+        "flux", "descending", None)
+    # a plain magnitude column ranks smallest-first
+    cols = dict(Table.read(good).columns)
+    flux = np.asarray(cols.pop("flux"), dtype=float)
+    cols["mag"] = -2.5 * np.log10(flux)
+    Table(cols).write(tmp_path / "mag.fits", overwrite=True)
+    cat = msr.load_catalog(str(tmp_path / "mag.fits"))
+    assert (cat["rank_column"], cat["rank_order"]) == ("mag", "ascending")
+    assert np.argmax(cat["rank"]) == np.argmin(np.asarray(cols["mag"], dtype=float))
+
+
+def test_an_unrankable_partner_catalog_costs_img_vs_cat_not_the_image(tmp_path, sky):
+    ref = _write_reference(tmp_path / "ref.fits", sky)
+    img = _write_image(tmp_path / "ok_i2d.fits", _render(sky["x"], sky["y"], sky["flux"]))
+    cols = _bands_table(sky, decoys=False, columns=(), extra_aux=False, pos_band=None)
+    partner = _write_bands(tmp_path / "nobright.fits", cols)
+    rec = _check(tmp_path, img, ref, partner=partner)
+    assert rec["verdict"] == msr.PASS, rec["reasons"]
+    assert "img_vs_cat" not in rec["arms"]
+    assert "no brightness column to rank by" in rec["partner_catalog"]["note"]
+    assert any("partner catalog: img_vs_cat not measured" in line
+               for line in msr.format_record(rec))
+
+
+def test_the_ranking_rule_and_method_version_are_in_the_record_key(monkeypatch):
+    assert msr.METHOD_VERSION >= 4
+    args = ("a" * 64, "b" * 64, None, 4, 100.0, msr.SWEEP_WINDOWS_ARCSEC)
+    base = msr.record_key(*args)
+    with monkeypatch.context() as mp:
+        mp.setattr(msr, "RANK_RULE", msr.RANK_RULE + " (changed)")
+        assert msr.record_key(*args) != base

@@ -68,13 +68,55 @@ the overlap gate: those measure with better estimators on matched pairs.  A
 region this gate flags is wrong by a visible amount; a mosaic this gate passes
 is not thereby certified to 15 mas.
 
+Which catalog stars are measured
+--------------------------------
+Per region the gate keeps the ``MAX_STARS`` brightest catalog rows: the
+reference holds the bright stars, and a table's faint tail is mostly absent from
+it.  "Brightest" is read from an explicit column (:func:`choose_rank_column`): a
+plain ``flux`` / ``flux_fit`` / ``flux_jy`` / ``FLUX`` (largest first), a plain
+``mag`` (smallest first), or, in a multi-band table with neither, the
+``flux_jy_<b>`` / ``flux_<b>`` / ``mag_<b>`` of one band -- the band of the
+position (modal ``pos_band``), else the band with the most finite values.  The
+column and its order are written into the product's record
+(``rank_column``, ``rank_order``, ``rank_band``).  A catalog with none of these is
+UNVERIFIED ("no brightness column to rank by"); it is NEVER ranked by row order:
+the first 1500 rows of an unsorted table are not its brightest (peppar bands
+tables: median F212N 20.1 mag in the first 1500 rows, 20.6 in the table), and
+tying them reads faint-star noise as an offset.
+
 Unmeasured regions
 ------------------
 A region is MEASURED only when it holds at least ``MIN_STARS`` stars on both
 sides and the estimator found a coherent tie.  Everything else is reported BY
 NAME with its reason (``thin``: too few stars, ``no_tie``: enough stars and no
 coherent peak out to 30" -- which is what a shift larger than the window looks
-like, ``empty``: under ``MIN_VALID_FRACTION`` of the region has data).
+like, ``empty``: under ``MIN_VALID_FRACTION`` of the region has data,
+``unconfirmed``: a peak above the tolerance that is not trustworthy enough to
+fail the region -- below).
+
+A FAIL needs a peak that reproduces
+-----------------------------------
+A noise peak in a weak histogram can sit anywhere in the search window (the
+peppar bands tables, ranked on faint stars, gave 67 regions at 111-9845 mas in
+random directions, 61 of them at the 10 arcsec window), so a region FAILs only
+when its peak above the tolerance REPRODUCES: re-measured at independent, wider
+windows (``confirm_peak_windows``, the issue #158 guard; always run for a peak
+above the tolerance, where ``measure_offset``'s own trigger covers only swept or
+edge-riding peaks), EVERY probe must read the same peak, read it above the
+tolerance too, and itself be a coherent tie (contrast at the estimator's floor).
+The estimator's own guard accepts one agreeing probe; that is right for a guard
+that must not reject a tie and wrong for a verdict that blocks a release on one
+region's peak.  A peak riding the window edge (``window_edge_fraction`` ~1) is
+trusted only if it does reproduce: a real tie reads the same offset at every
+window that can contain it, a window-edge alias does not.  A peak that fails
+this is ``unconfirmed``: not measured, so it can neither FAIL nor count toward
+the 75% below, and the reason is in the region's ``note``.
+
+No separate, higher contrast floor is applied to a FAIL.  Contrast depends on the
+star count (a thin region with 71 stars read 9 for a genuine, twice-reproduced
+2 arcsec offset in the synthetic tests), so a floor above the estimator's own
+would reject real offsets in thin regions; the noise peaks that passed one probe
+had contrast 5.0-6.5 and are rejected by the every-probe rule.
 
 * any measured region above the tolerance            -> FAIL (blocks)
 * nothing measured at all                            -> UNVERIFIED (blocks)
@@ -130,8 +172,11 @@ from astropy.wcs import WCS, NoConvergence
 from photutils.centroids import centroid_com, centroid_sources
 from photutils.detection import find_peaks
 
+from jwst_gc_pipeline.mast_names import proposal_id_from_filename
+
 from .astrometry_offsets import (
-    measure_offset, footprint_aligned_grid, _footprint_cell_center_radec,
+    measure_offset, confirm_peak_windows, footprint_aligned_grid,
+    DEFAULT_MIN_CONTRAST, WINDOW_EDGE_FRACTION, _footprint_cell_center_radec,
     _tangent_plane_xy, _rotate_xy)
 
 # --- policy constants (documented above; fixed in advance) ---------------------
@@ -161,8 +206,12 @@ REF_PER_STAR = 4
 
 #: Bumped when the measurement or what a verdict means changes, so a stored
 #: record is not reused across a change of method.  3: ``img_vs_cat`` became
-#: report-only, and the policy constants joined the record key.
-METHOD_VERSION = 3
+#: report-only, and the policy constants joined the record key.  4: catalogs
+#: are ranked by an explicit brightness column (band-suffixed columns of the
+#: multi-band tables included, never row order), the rule joined the record key,
+#: and a FAIL needs a peak that reproduces at EVERY independent window
+#: (``unconfirmed`` regions).
+METHOD_VERSION = 4
 
 #: Arms that are recorded and printed but never decide a verdict.  ``img_vs_gaia``
 #: because Gaia is the frame, not the GC reference catalog; ``img_vs_cat`` until
@@ -175,8 +224,11 @@ FAIL = "FAIL"
 UNVERIFIED = "UNVERIFIED"
 NOT_CHECKABLE = "NOT_CHECKABLE"
 
-#: Region statuses.
-OK, BAD, NO_TIE, THIN, EMPTY = "ok", "fail", "no_tie", "thin", "empty"
+#: Region statuses.  ``unconfirmed``: a peak above the tolerance that is not
+#: trustworthy enough to FAIL the region (weak, riding the search-window edge,
+#: or not reproduced at an independent window) -- NOT measured.
+OK, BAD, NO_TIE, THIN, EMPTY, UNCONFIRMED = (
+    "ok", "fail", "no_tie", "thin", "empty", "unconfirmed")
 MEASURED_STATUSES = (OK, BAD)
 
 #: Names of the override variable and its reason companion (same pattern as the
@@ -184,6 +236,7 @@ MEASURED_STATUSES = (OK, BAD)
 OVERRIDE_ENV = "ALLOW_MOSAIC_SKY_FAIL"
 
 _GAIA_REFCAT_RE = re.compile(r"^gaia_refcat(?:_o\d{3})?\.fits$")
+_OBS_RE = re.compile(r"^jw\d{5}-o(\d{3})")
 _RESIDUAL_RE = re.compile(r"_residual_i2d\.fits$")
 _MODEL_RE = re.compile(r"_model_i2d\.fits$")
 
@@ -236,10 +289,15 @@ def infer_image_kind(path):
 def proposal_obs_from_name(name):
     """``(proposal, obs)`` from ``jwPPPPP-oOOO...`` as the strings the alignment
     registry uses (``("2221", "002")``), or ``(None, None)``."""
-    m = re.match(r"^jw0*(?P<prop>\d+)-o(?P<obs>\d{3})", os.path.basename(str(name)))
+    base = os.path.basename(str(name))
+    m = _OBS_RE.match(base)
     if m is None:
         return None, None
-    return m.group("prop"), m.group("obs")
+    try:
+        proposal = proposal_id_from_filename(base)
+    except ValueError:
+        return None, None
+    return proposal, m.group(1)
 
 
 def _jsonable(obj):
@@ -355,16 +413,99 @@ def load_reference(path):
 # --- shipped catalog -------------------------------------------------------------
 _RA_DEC_PAIRS = (("skycoord.ra", "skycoord.dec"), ("RA", "DEC"), ("ra", "dec"),
                  ("RA_ICRS", "DE_ICRS"), ("RAJ2000", "DEJ2000"))
+#: Brightness columns of a single-band catalog, in order of preference.  A flux
+#: ranks largest-first, a magnitude smallest-first.
 _FLUX_COLUMNS = ("flux", "flux_fit", "flux_jy", "FLUX")
+_MAG_COLUMNS = ("mag", "MAG")
+#: A multi-band ("bands") table carries ``flux_jy_<band>`` / ``flux_<band>`` /
+#: ``mag_<band>``.  ``<band>`` must look like a JWST filter (``f212n``,
+#: ``F480M``, ``f150w2``): ``flux_err_f212n`` or ``flux_chi2_f212n`` are not
+#: brightnesses of a band.
+_BAND_COLUMN_RE = re.compile(r"^(flux_jy|flux|mag)_(f\d{3,4}[a-z]\d?)$", re.IGNORECASE)
+DESCENDING, ASCENDING = "descending", "ascending"
+#: The ranking rule, part of the record key: a record computed with another rule
+#: used other stars and must not be reused.
+RANK_RULE = ("plain: flux|flux_fit|flux_jy|FLUX desc, then mag|MAG asc; "
+             "bands table: band = modal pos_band when it has a brightness column, else "
+             "the band with the most finite values (reddest on a tie); "
+             "flux_jy_<b>|flux_<b> desc, then mag_<b> asc; never row order")
+NO_BRIGHTNESS_REASON = "no brightness column to rank by"
+
+
+class UnrankableCatalogError(SkyRegistrationError):
+    """The catalog has no brightness column the gate can rank by.  The gate
+    keeps the brightest stars per region; with no brightness it would keep
+    whichever rows come first, and a table not sorted by brightness would then
+    tie faint stars that the reference mostly lacks.  So it does not measure."""
+
+
+def _band_wavelength(band):
+    """The number in a band name (``f212n`` -> 212): 'reddest' on a tie."""
+    digits = re.sub(r"\D", "", band)
+    return int(digits) if digits else 0
+
+
+def choose_rank_column(tbl, names):
+    """The column a catalog is ranked by, as ``dict(column, order, band, basis)``
+    or None when it has no usable brightness column.
+
+    1. a plain flux column (largest first), then a plain ``mag`` (smallest
+       first) -- the per-filter catalogs;
+    2. a multi-band table (only ``<kind>_<band>`` columns): the band whose
+       position the row carries (the modal ``pos_band``) when it has a
+       brightness column with finite values, else the band with the most finite
+       values (the reddest on a tie).  Within the band, ``flux_jy_<b>`` then
+       ``flux_<b>`` (largest first), then ``mag_<b>`` (smallest first).
+    Row order is never a rank."""
+    for col in _FLUX_COLUMNS:
+        if col in names:
+            return dict(column=col, order=DESCENDING, band=None, basis="plain flux column")
+    for col in _MAG_COLUMNS:
+        if col in names:
+            return dict(column=col, order=ASCENDING, band=None, basis="plain mag column")
+    by_band = {}
+    for name in names:
+        m = _BAND_COLUMN_RE.match(name)
+        if m:
+            by_band.setdefault(m.group(2).lower(), {})[m.group(1).lower()] = name
+
+    def best_column(band):
+        cols = by_band[band]
+        for kind, order in (("flux_jy", DESCENDING), ("flux", DESCENDING),
+                            ("mag", ASCENDING)):
+            if kind in cols:
+                vals = np.asarray(tbl[cols[kind]], dtype=float)
+                n_finite = int(np.isfinite(vals).sum())
+                if n_finite > 0:
+                    return dict(column=cols[kind], order=order, band=band,
+                                n_finite=n_finite)
+        return None
+
+    usable = {b: best_column(b) for b in by_band}
+    usable = {b: c for b, c in usable.items() if c is not None}
+    if not usable:
+        return None
+    if "pos_band" in names:
+        pos = np.char.lower(np.char.strip(np.asarray(tbl["pos_band"]).astype(str)))
+        values, counts = np.unique(pos, return_counts=True)
+        modal = str(values[np.argmax(counts)])
+        if modal in usable:
+            return dict(usable[modal], basis=f"band of the position (pos_band={modal})")
+    band = max(usable, key=lambda b: (usable[b]["n_finite"], _band_wavelength(b)))
+    return dict(usable[band], basis="band with the most finite values")
 
 
 def load_catalog(path):
-    """A shipped catalog as ``dict(coords, rank, n_rows, n_used)``.
+    """A shipped catalog as ``dict(coords, rank, n_rows, n_used, ranked_by,
+    rank_column, rank_order, rank_band, rank_basis)``.
 
-    Rows that are saturated, replaced-saturated or have no finite flux are
-    dropped (their positions are not measured centroids).  ``rank`` orders the
-    rest brightest-first; a catalog with no flux column ranks by row order and
-    says so in the record (``ranked_by``).
+    Rows that are saturated, replaced-saturated or have no finite brightness
+    are dropped (their positions are not measured centroids).  ``rank`` orders
+    the rest brightest-first (larger = brighter, whichever way the column
+    runs); ``rank_column`` / ``rank_order`` / ``rank_band`` say what it was
+    ranked by and are written into the product's record.  A catalog with no
+    brightness column raises :class:`UnrankableCatalogError` -- it is never
+    ranked by row order.
     """
     if not str(path).endswith((".fits", ".fit", ".fits.gz")):
         raise SkyRegistrationError(f"{path}: only FITS catalogs are supported")
@@ -383,8 +524,13 @@ def load_catalog(path):
                     f"(columns: {names[:12]}...)")
             ra = np.asarray(tbl[pair[0]], dtype=float)
             dec = np.asarray(tbl[pair[1]], dtype=float)
-            flux_col = next((c for c in _FLUX_COLUMNS if c in names), None)
-            flux = np.asarray(tbl[flux_col], dtype=float) if flux_col else None
+            choice = choose_rank_column(tbl, names)
+            if choice is None:
+                raise UnrankableCatalogError(
+                    f"{NO_BRIGHTNESS_REASON} ({path}; need one of {list(_FLUX_COLUMNS)}, "
+                    f"{list(_MAG_COLUMNS)}, or flux_jy_<band> / flux_<band> / mag_<band>; "
+                    f"columns: {names[:12]}...)")
+            brightness = np.asarray(tbl[choice["column"]], dtype=float)
             bad = np.zeros(len(ra), dtype=bool)
             for col in ("is_saturated", "replaced_saturated"):
                 if col in names:
@@ -394,15 +540,24 @@ def load_catalog(path):
     # (IndexError / KeyError / TypeError / ValueError -- no extension 1, a
     # non-numeric RA/Dec -- are INPUT_ERRORS: `check_product` reports them as
     # ``unreadable: <ExceptionType>: <message>`` rather than as a measurement.)
-    ok = np.isfinite(ra) & np.isfinite(dec) & ~bad
-    if flux is not None:
-        ok &= np.isfinite(flux)
+    ok = np.isfinite(ra) & np.isfinite(dec) & np.isfinite(brightness) & ~bad
     n_rows = int(len(ra))
     ra, dec = ra[ok], dec[ok]
-    rank = flux[ok] if flux is not None else -np.arange(ok.sum(), dtype=float)
+    brightness = brightness[ok]
+    rank = brightness if choice["order"] == DESCENDING else -brightness
     return dict(coords=SkyCoord(ra * u.deg, dec * u.deg, frame="icrs"), rank=rank,
-                n_rows=n_rows, n_used=int(ok.sum()),
-                ranked_by=flux_col or "row order")
+                n_rows=n_rows, n_used=int(ok.sum()), ranked_by=choice["column"],
+                rank_column=choice["column"], rank_order=choice["order"],
+                rank_band=choice["band"], rank_basis=choice["basis"])
+
+
+def rank_fields(catalog):
+    """``rank_column`` / ``rank_order`` / ``rank_band`` of a loaded catalog (or
+    of None) as the dict a record stores."""
+    if catalog is None:
+        return dict(rank_column=None, rank_order=None, rank_band=None)
+    return dict(rank_column=catalog["rank_column"], rank_order=catalog["rank_order"],
+                rank_band=catalog["rank_band"])
 
 
 # --- star detection on a mosaic -----------------------------------------------------
@@ -445,9 +600,52 @@ def detect_region_stars(data, x0, x1, y0, y1, nstar=MAX_STARS, min_stars=MIN_STA
 
 
 # --- one region's tie -------------------------------------------------------------
-def region_tie(product, reference, windows=SWEEP_WINDOWS_ARCSEC):
+def _reproduction(conf, tol_mas):
+    """Did a peak above ``tol_mas`` reproduce at the independent windows?
+
+    ``conf`` is ``confirm_peak_windows``'s answer.  True only when EVERY probe
+    that could be measured reads the same peak (within the probe's own
+    tolerance), reads it above ``tol_mas`` too, and is itself a coherent tie
+    (contrast at the estimator's floor).  A real rigid offset is a property of
+    the two source lists and reads the same at every window that can contain it;
+    a noise peak does not.  ``confirm_peak_windows`` itself accepts ONE agreeing
+    probe (``any``), which is the right call for a guard that must not reject a
+    tie, and the wrong one for a verdict that FAILs a region on the strength of
+    it: measured on peppar bands tables, noise peaks of contrast 5.0-6.5 were
+    "confirmed" by one probe (contrast 3.5-4.7) while the other probe read
+    something else.  The probe agreement tolerance is also hundreds of mas, so
+    agreement alone cannot separate a 110 mas noise peak from a 10 mas tie;
+    hence the probe must read the peak above the gate tolerance.
+
+    None when no probe could run (undetermined, which is not a confirmation)."""
+    probes = [dict(window_arcsec=p["window_arcsec"], off=p.get("off"),
+                   contrast=p.get("contrast"), agrees=p.get("agrees"))
+              for p in conf.get("probes", []) if p.get("dra") is not None]
+    for p in probes:
+        for k in ("off", "contrast"):
+            if p[k] is not None:
+                p[k] = round(float(p[k]), 1)
+        p["agrees"] = bool(p["agrees"])
+    if not probes:
+        return dict(reproduced=None, probes=[])
+    hit = all(p["agrees"] and p["off"] is not None and p["off"] > tol_mas
+              and p["contrast"] is not None and p["contrast"] >= DEFAULT_MIN_CONTRAST
+              for p in probes)
+    return dict(reproduced=bool(hit), probes=probes)
+
+
+def region_tie(product, reference, windows=SWEEP_WINDOWS_ARCSEC, tol_mas=None):
     """The sanctioned offset-histogram tie between two ``SkyCoord`` lists, as a
-    plain dict, or None when it could not be formed."""
+    plain dict, or None when it could not be formed.
+
+    ``measure_offset`` already re-measures a swept or edge-riding peak at
+    independent windows (``confirm_windows``).  A peak ABOVE ``tol_mas`` is what
+    can fail a region, so with ``tol_mas`` given it is always re-measured --
+    including a small-offset noise peak in the middle of its window, which the
+    estimator's own trigger leaves alone -- and ``reproduced`` / ``probes`` say
+    whether it came back above the tolerance at an independent window.
+    ``window_edge_fraction`` (offset / window; ~1 is a window-edge peak, issue
+    #158) is recorded either way."""
     r = measure_offset(product, reference, maxsep=windows[0] * u.arcsec,
                        sweep_windows=windows, confirm_windows=True)
     if r is None:
@@ -457,19 +655,73 @@ def region_tie(product, reference, windows=SWEEP_WINDOWS_ARCSEC):
         out[k] = round(float(r[k]), 1)
     out["npairs"] = int(r["npairs"])
     out["window_arcsec"] = float(r["window_arcsec"])
+    out["window_edge_fraction"] = round(float(r["window_edge_fraction"]), 3)
     out["ok"] = bool(r["ok"])
     out["swept"] = bool(r["swept"])
+    out["alias_rejected"] = bool(r.get("alias_rejected"))
+    if tol_mas is not None and out["ok"] and out["off"] > tol_mas:
+        conf = r.get("window_confirmation")
+        if conf is None:
+            conf = confirm_peak_windows(product, reference, r)
+        out.update(_reproduction(conf, tol_mas))
     return out
 
 
+def _probe_text(probes):
+    return "; ".join(
+        f"{p['window_arcsec']:.1f}\": {p['off']:.0f} mas, contrast {p['contrast']:.1f}, "
+        f"{'agrees' if p['agrees'] else 'disagrees'}" for p in probes
+        if p.get("off") is not None and p.get("contrast") is not None)
+
+
+def untrusted_fail_reason(tie):
+    """Why a peak above the tolerance is not trustworthy enough to FAIL a region,
+    or None when it is.  A FAIL needs positive evidence, so a tie that carries
+    none of the confirmation fields (``reproduced``) is untrusted too."""
+    edge = tie.get("window_edge_fraction")
+    edge_txt = ("" if edge is None else f"; off/window = {edge:.2f}"
+                + (" (rides the window edge, issue #158)" if edge >= WINDOW_EDGE_FRACTION
+                   else ""))
+    if tie.get("alias_rejected"):
+        return "the peak did not reproduce at an independent window" + edge_txt
+    reproduced = tie.get("reproduced")
+    if reproduced is False:
+        probes = _probe_text(tie.get("probes") or [])
+        return ("the peak above the tolerance did not reproduce at every independent "
+                "window" + (f" ({probes})" if probes else "") + edge_txt)
+    if reproduced is None:
+        return ("the peak above the tolerance could not be re-measured at an "
+                "independent window" + edge_txt)
+    return None
+
+
 def classify_region(n_product, n_reference, tie, tol_mas, min_stars=MIN_STARS):
-    """``ok`` / ``fail`` (a coherent tie above ``tol_mas``) / ``no_tie`` /
-    ``thin``.  ``empty`` is assigned by the caller (no data to look at)."""
+    """``ok`` / ``fail`` / ``unconfirmed`` / ``no_tie`` / ``thin``.
+
+    ``fail`` is a coherent tie above ``tol_mas`` that reproduces at every
+    independent window (:func:`untrusted_fail_reason`); an above-tolerance peak
+    that does not is
+    ``unconfirmed`` -- not measured, named, never a FAIL.  ``empty`` is assigned
+    by the caller (no data to look at)."""
     if n_product < min_stars or n_reference < min_stars:
         return THIN
-    if tie is None or not tie["ok"]:
+    if tie is None:
         return NO_TIE
-    return BAD if tie["off"] > tol_mas else OK
+    if tie.get("alias_rejected"):
+        return UNCONFIRMED
+    if not tie["ok"]:
+        return NO_TIE
+    if tie["off"] <= tol_mas:
+        return OK
+    return UNCONFIRMED if untrusted_fail_reason(tie) else BAD
+
+
+def _classified_region(ix, iy, ra, dec, weight, n_prod, n_ref, tie, tol_mas):
+    """A measured region: its status by :func:`classify_region`, and for an
+    ``unconfirmed`` one the reason in ``note``."""
+    status = classify_region(n_prod, n_ref, tie, tol_mas)
+    note = untrusted_fail_reason(tie) if status == UNCONFIRMED else None
+    return _region(ix, iy, ra, dec, weight, status, n_prod, n_ref, tie, note)
 
 
 def _region(ix, iy, ra, dec, weight, status, n_prod=0, n_ref=0, tie=None, note=None):
@@ -484,6 +736,9 @@ def _region(ix, iy, ra, dec, weight, status, n_prod=0, n_ref=0, tie=None, note=N
 #: What each unmeasured-region reason means, for the UNVERIFIED message.
 UNMEASURED_MEANING = {
     NO_TIE: "enough stars on both sides but no coherent offset peak out to 30 arcsec",
+    UNCONFIRMED: ("an offset above the tolerance was seen but is not trustworthy enough to "
+                  "fail the region (it did not reproduce at every independent window, or "
+                  "was riding the window edge)"),
     THIN: f"fewer than {MIN_STARS} stars on one side",
     EMPTY: f"under {100 * MIN_VALID_FRACTION:.0f}% of the region has data",
 }
@@ -706,29 +961,27 @@ def measure_image(path, reference, partner=None, grid_n=DEFAULT_GRID_N,
                 if reference is not None:
                     inr = np.where(_padded_box(rx, ry, x0, x1, y0, y1, pad))[0]
                     idx = inr[np.argsort(reference["mag"][inr])][:REF_PER_STAR * n]
-                    tie = (region_tie(stars, reference["coords"][idx], windows)
+                    tie = (region_tie(stars, reference["coords"][idx], windows, tol_mas)
                            if n >= MIN_STARS and len(idx) >= MIN_STARS else None)
-                    st = classify_region(n, len(idx), tie, tol_mas)
                     arms_regions["img_vs_ref"].append(
-                        _region(i, j, ra, dec, weight, st, n, len(idx), tie))
+                        _classified_region(i, j, ra, dec, weight, n, len(idx), tie,
+                                           tol_mas))
                     if use_gaia:
                         gi = inr[reference["is_gaia"][inr]]
                         gi = gi[np.argsort(reference["mag"][gi])][:REF_PER_STAR * n]
-                        gtie = (region_tie(stars, reference["coords"][gi], windows)
+                        gtie = (region_tie(stars, reference["coords"][gi], windows, tol_mas)
                                 if len(gi) >= MIN_STARS else None)
                         arms_regions["img_vs_gaia"].append(
-                            _region(i, j, ra, dec, weight,
-                                    classify_region(n, len(gi), gtie, tol_mas),
-                                    n, len(gi), gtie))
+                            _classified_region(i, j, ra, dec, weight, n, len(gi), gtie,
+                                               tol_mas))
                 if partner is not None:
                     inc = np.where(_padded_box(cx, cy, x0, x1, y0, y1, pad))[0]
                     idx = inc[np.argsort(-partner["rank"][inc])][:REF_PER_STAR * n]
-                    tie = (region_tie(stars, partner["coords"][idx], windows)
+                    tie = (region_tie(stars, partner["coords"][idx], windows, tol_mas)
                            if len(idx) >= MIN_STARS else None)
                     arms_regions["img_vs_cat"].append(
-                        _region(i, j, ra, dec, weight,
-                                classify_region(n, len(idx), tie, tol_mas),
-                                n, len(idx), tie))
+                        _classified_region(i, j, ra, dec, weight, n, len(idx), tie,
+                                           tol_mas))
                 if verbose:
                     print(f"    region r{i}-{j}: {n} stars", flush=True)
     arms = {}
@@ -791,11 +1044,11 @@ def measure_catalog(catalog, reference, grid_n=DEFAULT_GRID_N, tol_mas=DEFAULT_T
             near = np.where((rfx > i - pad_u) & (rfx < i + 1 + pad_u)
                             & (rfy > j - pad_v) & (rfy < j + 1 + pad_v))[0]
             near = near[np.argsort(reference["mag"][near])][:REF_PER_STAR * len(sel)]
-            tie = (region_tie(catalog["coords"][sel], reference["coords"][near], windows)
+            tie = (region_tie(catalog["coords"][sel], reference["coords"][near], windows,
+                              tol_mas)
                    if len(sel) >= MIN_STARS and len(near) >= MIN_STARS else None)
-            regions.append(_region(i, j, ra, dec, 1.0,
-                                   classify_region(len(sel), len(near), tie, tol_mas),
-                                   len(sel), len(near), tie))
+            regions.append(_classified_region(i, j, ra, dec, 1.0, len(sel), len(near),
+                                              tie, tol_mas))
     return {"cat_vs_ref": summarize_arm(regions, tol_mas)}
 
 
@@ -806,13 +1059,15 @@ def record_key(product_sha, reference_sha, partner_sha, grid_n, tol_mas, windows
     None), the grid, the tolerance, the windows, the policy constants that
     decide whether a region is measured and whether the product passes
     (``MIN_STARS``, ``MAX_STARS``, ``MIN_VALID_FRACTION``,
-    ``MIN_MEASURED_AREA_FRACTION``) and the method version.  Any change to one
-    makes the record stale -- a changed threshold must not be answered with a
-    verdict computed under the old one.  The constants are read at call time."""
+    ``MIN_MEASURED_AREA_FRACTION``), the ranking rule
+    that decides WHICH stars of a catalog are measured (``RANK_RULE``) and the
+    method version.  Any change to one makes the record stale -- a changed
+    threshold or a changed choice of stars must not be answered with a verdict
+    computed under the old one.  The constants are read at call time."""
     blob = json.dumps([product_sha, reference_sha, partner_sha, int(grid_n),
                        float(tol_mas), [float(w) for w in windows],
                        int(MIN_STARS), int(MAX_STARS), float(MIN_VALID_FRACTION),
-                       float(MIN_MEASURED_AREA_FRACTION), METHOD_VERSION])
+                       float(MIN_MEASURED_AREA_FRACTION), RANK_RULE, METHOD_VERSION])
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
@@ -863,7 +1118,11 @@ def _blank_record(path, kind, image_kind, label, reference_info, grid_n, tol_mas
                     sha256=None, note=reference_info.get("reason")),
                 params=dict(grid_n=grid_n, tol_mas=tol_mas, windows=list(windows),
                             min_stars=MIN_STARS, max_stars=MAX_STARS,
-                            min_measured_area_fraction=MIN_MEASURED_AREA_FRACTION),
+                            min_measured_area_fraction=MIN_MEASURED_AREA_FRACTION,
+                            rank_rule=RANK_RULE),
+                # what a catalog product was ranked by (None for an image, and
+                # for a catalog that could not be read or ranked)
+                rank_column=None, rank_order=None, rank_band=None,
                 arms={}, verdict=UNVERIFIED, reasons=[], reused=False)
 
 
@@ -939,11 +1198,24 @@ def check_product(path, kind, *, reference_info, reference=None, partner_path=No
             ref = reference or load_reference(reference_info["path"])
         partner = None
         if partner_path:
-            partner = load_catalog(partner_path)
+            try:
+                partner = load_catalog(partner_path)
+            except UnrankableCatalogError as err:
+                # img_vs_cat is report-only; a partner that cannot be ranked
+                # costs that arm, not the image's own verdict -- and says so
+                partner = None
+                rec["partner_catalog"]["note"] = f"img_vs_cat not measured: {err}"
+            else:
+                rec["partner_catalog"].update(rank_fields(partner))
         if kind == "image":
             arms = measure_image(path, ref, partner, grid_n, tol_mas, windows)
-        elif ref is not None:
-            arms = measure_catalog(load_catalog(path), ref, grid_n, tol_mas, windows)
+        else:
+            # ranked even when there is no reference: a catalog that cannot be
+            # ranked is reported as that, not as merely lacking a reference
+            catalog = load_catalog(path)
+            rec.update(rank_fields(catalog))
+            if ref is not None:
+                arms = measure_catalog(catalog, ref, grid_n, tol_mas, windows)
     except SkyRegistrationError as err:
         rec["reasons"] = [str(err)]
         arms = {}
@@ -984,6 +1256,13 @@ def check_product(path, kind, *, reference_info, reference=None, partner_path=No
 def format_record(rec, indent="    "):
     """Human-readable lines for one product record, regions named."""
     lines = []
+    if rec.get("rank_column"):
+        lines.append(f"{indent}stars ranked by {rec['rank_column']} "
+                     f"({rec['rank_order']}, brightest first)"
+                     + (f", band {rec['rank_band']}" if rec.get("rank_band") else ""))
+    partner = rec.get("partner_catalog") or {}
+    if partner.get("note"):
+        lines.append(f"{indent}partner catalog: {partner['note']}")
     for name, arm in rec.get("arms", {}).items():
         flag = "" if arm["blocking"] else " (report only, not blocking)"
         med = arm["median_off_mas"]
@@ -1000,7 +1279,8 @@ def format_record(rec, indent="    "):
                 t = r["tie"]
                 lines.append(f"{indent}    FAIL {r['name']}: {t['off']:.0f} mas "
                              f"(dra {t['dra']:.0f}, ddec {t['ddec']:.0f}; contrast "
-                             f"{t['contrast']:.0f}, window {t['window_arcsec']:.0f}\")")
+                             f"{t['contrast']:.0f}, window {t['window_arcsec']:.0f}\"; "
+                             f"reproduced at an independent window)")
         for r in arm["unmeasured"]:
             lines.append(f"{indent}    not measured {r['name']} [{r.get('reason') or r['status']}]"
                          + (f": {r['note']}" if r.get("note") else ""))

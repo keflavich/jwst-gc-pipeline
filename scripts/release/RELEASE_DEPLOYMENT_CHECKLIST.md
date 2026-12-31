@@ -185,12 +185,36 @@ python scripts/release/check_mosaic_sky_registration.py --field <f> --scan
   not passed.  Model images are checked.  An UNVERIFIED verdict NAMES what was
   not looked at, each region with its reason (`no_tie`: stars on both sides but
   no coherent peak out to 30"; `thin`: fewer than 30 stars on one side; `empty`:
-  under 30% of the region has data) -- in the product's reasons, in the printed
+  under 30% of the region has data; `unconfirmed`: a peak above the tolerance that
+  is not trustworthy enough to fail the region, see the next two items) -- in the
+  product's reasons, in the printed
   `COULD NOT VERIFY` block, in the refusal `stage_release.py` prints beside the
   override name, and in the JSON (`unmeasured_regions` per product,
   `unverified_detail` / `unverified_text` in the summary).  Read them before
   setting the override: a `no_tie` region next to a clean one can be a shift
   larger than the 30" search window.
+- **A FAIL needs a peak that reproduces.**  A region fails only when its peak
+  above the tolerance is re-measured at independent wider windows
+  (`confirm_peak_windows`, always run for a peak above the tolerance) and EVERY
+  probe reads the same peak, above the tolerance, as a coherent tie (contrast at
+  the estimator's floor).  A peak riding the search-window edge
+  (`window_edge_fraction` ~1, issue #158) counts only if it reproduces.  A peak
+  that does not is `unconfirmed`: named in the record with the reason (and the
+  probes) in its `note`, never a FAIL.  An `unconfirmed` region is not measured, so
+  a product with many of them is UNVERIFIED (75% rule), not passed.  There is no
+  separate, higher contrast floor for a FAIL: contrast falls with the star count,
+  and a thin region's genuine 2" offset reads ~9.
+- **Catalogs are measured on their brightest stars, by an explicit column.**
+  Per region the `MAX_STARS` (1500) brightest rows are tied to the reference.  The
+  column is `flux` / `flux_fit` / `flux_jy` / `FLUX` (largest first), a plain `mag`
+  (smallest first), or, in a multi-band table with none of those, the
+  `flux_jy_<b>` / `flux_<b>` / `mag_<b>` of the position band (modal `pos_band`),
+  else the band with the most finite values.  It is recorded per product
+  (`rank_column`, `rank_order`, `rank_band` in the record and `--json-out`).
+  A catalog with no brightness column is UNVERIFIED ("no brightness column to rank
+  by"), never ranked by row order: the first 1500 rows of an unsorted table are
+  not its brightest, and tying them reads faint-star noise as an offset (peppar
+  v3 bands tables, 2026-12-31).
 - **Coverage report, next to the sky check.**  A mosaic laid out from a stale
   `S_REGION` (#1512) is cropped: corrected frames stick out past its pixel grid,
   an edge strip is missing, and every star that IS there is at the right
