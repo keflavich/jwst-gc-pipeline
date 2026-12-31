@@ -57,6 +57,8 @@ from jwst_gc_pipeline.reduction.mast_obs_scope import observation_scope_mask
 from jwst_gc_pipeline.inode_safety import copy_to_new_inode
 from jwst_gc_pipeline.reduction.align_to_catalogs import merge_a_plus_b
 from jwst_gc_pipeline.reduction.fits_wcs_sync import sync_header_to_gwcs
+from jwst_gc_pipeline.reduction.s_region import (assert_mosaic_covers_frames,
+                                                 refresh_s_region)
 from jwst_gc_pipeline.reduction.saturated_star_finding import remove_saturated_stars
 from jwst_gc_pipeline.reduction.stage12_selection import (member_in_stage12_pass,
                                                           note_stage12_processed,
@@ -1360,11 +1362,17 @@ def main(filtername, module, Observations=None, regionname='brick', do_destreak=
                                         'match_down': False}
             print(f"Running skymatch skymethod={skymatch_method} subtract=True ({module})")
         print(f"Running tweakreg ({module})")
+        # Image3 lays the mosaic grid out from the members' S_REGION, not from
+        # their GWCS; frames written before #1512 carry the raw pointing there.
+        refresh_s_region(_member_paths(asn_data, output_dir), label=module)
         calwebb_image3.Image3Pipeline.call(
             asn_file_each,
             steps=image3_steps,
             output_dir=output_dir,
             save_results=True)
+        assert_mosaic_covers_frames(
+            os.path.join(output_dir, asn_data['products'][0]['name'] + "_i2d.fits"),
+            _member_paths(asn_data, output_dir), label=module)
         print(f"DONE running {asn_file_each}")
 
         # The crf-naming policy (#270) lives in write_perexposure_crf(); the
@@ -1504,11 +1512,15 @@ def main(filtername, module, Observations=None, regionname='brick', do_destreak=
         image3_steps_merged = image3_steps_for(
             tweakreg_parameters,
             skip_outlier_detection=skip_outlier_detection, label='merged')
+        refresh_s_region(_member_paths(asn_data, output_dir), label='merged')
         calwebb_image3.Image3Pipeline.call(
             asn_file_merged,
             steps=image3_steps_merged,
             output_dir=output_dir,
             save_results=True)
+        assert_mosaic_covers_frames(
+            os.path.join(output_dir, asn_data['products'][0]['name'] + "_i2d.fits"),
+            _member_paths(asn_data, output_dir), label='merged')
         print(f"DONE running Image3Pipeline {asn_file_merged}.  This should have produced file {asn_data['products'][0]['name']}_i2d.fits")
 
         # The merged pass writes the SAME per-exposure crf names as the module

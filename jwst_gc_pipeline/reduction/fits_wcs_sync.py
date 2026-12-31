@@ -80,6 +80,8 @@ import warnings
 import numpy as np
 from astropy.io import fits
 
+from jwst_gc_pipeline.reduction.s_region import sync_s_region
+
 __all__ = ['SIP_MAX_PIX_ERROR', 'FITS_GWCS_TOL_MAS', 'FitsGwcsMismatchError',
            'SipAccuracyWarning',
            'sip_header_from_gwcs', 'strip_sip_keywords',
@@ -243,6 +245,10 @@ def sync_header_to_gwcs(header, gwcs_obj, shape, *, max_pix_error=None,
     (see :func:`sip_header_from_gwcs`), so the loop is driven entirely by the
     measured error.
 
+    ``S_REGION``, when the header has it, is set to the footprint of the same
+    GWCS: Image3 lays its mosaic grid out from that keyword (#1512, see
+    :mod:`jwst_gc_pipeline.reduction.s_region`).
+
     Returns ``(max_mas, median_mas)`` of the achieved agreement.
     """
     tol = FITS_GWCS_TOL_MAS if tol_mas is None else float(tol_mas)
@@ -272,6 +278,7 @@ def sync_header_to_gwcs(header, gwcs_obj, shape, *, max_pix_error=None,
                     f"request than {requested} px: {err} px achieved "
                     f"{max_mas:.4f} mas.", SipAccuracyWarning)
             _replace_header_wcs(header, candidate)
+            sync_s_region(header, gwcs_obj, shape)
             return max_mas, med_mas
 
     max_mas, med_mas, candidate, err = best

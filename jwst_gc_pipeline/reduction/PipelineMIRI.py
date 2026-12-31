@@ -54,6 +54,8 @@ from jwst.datamodels import ImageModel
 from jwst_gc_pipeline.inode_safety import copy_to_new_inode, open_fits_update
 from jwst_gc_pipeline.reduction.align_to_catalogs import merge_a_plus_b
 from jwst_gc_pipeline.reduction.miri_false_jump import JUMP_POST_HOOK
+from jwst_gc_pipeline.reduction.s_region import (assert_mosaic_covers_frames,
+                                                 refresh_s_region)
 
 import crds
 import jwst
@@ -744,6 +746,10 @@ def main(filtername, Observations=None, regionname='brick',
                               'save_intermediate_results': True}
 
         print("Running tweakreg")
+        # Image3 lays the mosaic grid out from the members' S_REGION (#1512).
+        member_frames = [os.path.join(output_dir, os.path.basename(m['expname']))
+                         for m in asn_data['products'][0]['members']]
+        refresh_s_region(member_frames, label=filtername)
         calwebb_image3.Image3Pipeline.call(
             asn_file_each,
             steps={'tweakreg': tweakreg_parameters,
@@ -768,6 +774,11 @@ def main(filtername, Observations=None, regionname='brick',
         from astropy.io import fits as _fits
         prod_name = asn_data['products'][0]['name']
         prod_crf = sorted(glob(os.path.join(output_dir, f'{prod_name}_*_o{field}_crf.fits')))
+        # The product-named crf carry the WCS tweakreg settled on, which is the one
+        # the mosaic was drizzled with; the members are the frames before that fit.
+        assert_mosaic_covers_frames(
+            os.path.join(output_dir, f'{prod_name}_i2d.fits'),
+            prod_crf or member_frames, label=filtername)
         if prod_crf:
             def _expstart(fn):
                 h = _fits.getheader(fn)
