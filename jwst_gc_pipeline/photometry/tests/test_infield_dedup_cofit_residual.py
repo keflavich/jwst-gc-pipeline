@@ -689,4 +689,5 @@ def test_run_manual_pipeline_passes_the_runs_only_in_cofit_residual():
     start = src.index('_clean_offfov_dups_and_offfield(')
     call = ' '.join(src[start:src.index(')', src.index('cofit_runs=', start))
                         + 1].split())
-    assert 'cofit_positions=_cofit, cofit_runs=_cofit_runs)' in call
+    # A keyword (frames=) follows these two in the call.
+    assert 'cofit_positions=_cofit, cofit_runs=_cofit_runs,' in call
