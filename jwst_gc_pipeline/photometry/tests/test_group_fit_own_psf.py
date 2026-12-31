@@ -14,6 +14,7 @@ import pytest
 from astropy.modeling.fitting import LevMarLSQFitter
 from astropy.nddata import NDData
 from astropy.table import Table
+from photutils.detection import DAOStarFinder
 from photutils.psf import GriddedPSFModel, PSFPhotometry, SourceGrouper
 
 from jwst_gc_pipeline.photometry import cataloging as C
@@ -71,10 +72,15 @@ def _flux_ratio(res):
     return np.asarray(res['flux_fit'], float) / np.array([s[2] for s in STARS])
 
 
-def test_pair_after_a_frame_with_another_psf(no_gc):
-    first = P._make_psfphotometry(localbkg_estimator=None, **_kwargs(WIDE))
+@pytest.mark.parametrize('make, extra', [
+    (P._make_psfphotometry, {}),
+    (P._make_iterative_psfphotometry,
+     dict(finder=DAOStarFinder(threshold=1.0e6, fwhm=2.5), maxiters=1)),
+], ids=['single-pass', 'iterative'])
+def test_pair_after_a_frame_with_another_psf(no_gc, make, extra):
+    first = make(localbkg_estimator=None, **_kwargs(WIDE), **extra)
     assert _flux_ratio(first(_image(WIDE), init_params=_seed())) == pytest.approx(1, abs=0.01)
-    second = P._make_psfphotometry(localbkg_estimator=None, **_kwargs(NARROW))
+    second = make(localbkg_estimator=None, **_kwargs(NARROW), **extra)
     assert _flux_ratio(second(_image(NARROW), init_params=_seed())) == pytest.approx(1, abs=0.01)
 
 
