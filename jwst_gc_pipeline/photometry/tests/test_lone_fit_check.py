@@ -325,7 +325,7 @@ def test_pipeline_wrapper_passes_the_limits(tmp_path, frames, monkeypatch):
     assert seen['annulus'] == (6, 10)
 
 
-@pytest.mark.parametrize('lose', ['frames', 'cards', 'file'])
+@pytest.mark.parametrize('lose', ['frames', 'cards', 'file', 'name'])
 def test_pipeline_wrapper_keeps_the_table_when_it_cannot_check(
         tmp_path, frames, monkeypatch, capsys, lose):
     monkeypatch.setattr(L, '_render_psf_grids', lambda *a: lambda det: PSF)
@@ -333,6 +333,8 @@ def test_pipeline_wrapper_keeps_the_table_when_it_cannot_check(
     merged = _write_tree(tmp_path)
     if lose == 'cards':
         merged.meta.clear()
+    elif lose == 'name':
+        merged.meta['FN0'] = 'not_a_frame_catalog.fits'
     elif lose == 'file':
         os.remove(tmp_path / 'F480M' / NAMES[0])
     kept = _pipeline_drop(merged, tmp_path, [] if lose == 'frames' else frames)

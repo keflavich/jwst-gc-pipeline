@@ -220,7 +220,7 @@ def residual_path(catalog_path, *, filt, pipeline_dir, stem):
     """
     parts = split_catalog_name(os.path.basename(catalog_path), filt)
     if parts is None:
-        raise ValueError(f'{catalog_path}: not a per-exposure catalog name')
+        raise LoneFitError(f'{catalog_path}: not a per-exposure catalog name')
     detector, _, tail = parts
     return os.path.join(pipeline_dir, f'{stem(detector)}{tail}_residual.fits')
 
@@ -256,8 +256,9 @@ def drop_lone_ghosts(vetted, *, filt, catalog_dir, stem, psf_for, annulus,
     Raises
     ------
     LoneFitError
-        The table names no per-exposure catalog, or a file is missing.  Which
-        rows to remove cannot be decided then.
+        The table names no per-exposure catalog, a name in it is not one of a
+        per-exposure catalog, or a file is missing.  Which rows to remove cannot
+        be decided then.
     """
     names = frame_catalog_names(vetted.meta)
     if not names:

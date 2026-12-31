@@ -765,6 +765,17 @@ Limits:
 - A star that is in one exposure only because it varied or moved more than 60 mas
   between the exposures of one visit would be removed when its fit is also doubtful
   by rule A or B. Exposures of one visit are minutes apart.
+- In F480M (63 mas per px) a fit of another exposure 60-80 mas (0.95-1.3 px) from the
+  row is outside the match radius, so it does not protect the row, and its model hides most
+  of the star in that exposure's residual image. With the star at the row's position and
+  the other model d px off, the share of the flux found there is 0.20 at d = 1.0 px and
+  0.40 at 1.5 px in the unit-test scene (0.19 and 0.37 with the F480M PSF); it passes
+  the 0.3 limit at 1.3 px. A real star on whose position two exposures disagree by about
+  1 px can therefore be removed. In the replays named below, 23 of the 1205 F480M rows
+  that the check removed have such a fit in an exposure that spoke against them (o065 7
+  of 327, o063 6 of 266); 3 of them are rows that another tool lists and at least two
+  exposures cover. A merged row within 100 mas stays for 20 of the 23, among them these
+  3. F212N has no such gap: 60 mas is 1.9 px there, where the share is 0.6.
 - A refit row keeps the seed position, so its position is as good as the seed's; its
   flux comes from a frame with imperfectly subtracted ring light.
 - A refit row's `qfit` is measured at the seed. The overshoot refit keeps the free fit's
