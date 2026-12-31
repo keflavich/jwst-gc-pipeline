@@ -11580,6 +11580,19 @@ def stamp_resumed_markers(marker_dir, resumed_ok, resumed_nooverlap, filt,
             open(p, 'w').close()
 
 
+def in_frame_order(done, all_frames):
+    """``done`` in the order of ``all_frames``, the scan order of the frames.
+
+    Parallel fits report frames in the order the workers finish.  The list
+    becomes ``frame_cache`` and feeds the satstar reconciliation, the
+    residual mosaics and the next phase, so without this their input order
+    changes from run to run (#1516).  A finalize-only run already collects
+    the frames in scan order; the result is the same for both.
+    """
+    rank = {fn: i for i, fn in enumerate(all_frames)}
+    return sorted(done, key=rank.__getitem__)
+
+
 def merged_catalog_path(cut_bp, label, module, filt, proposal_id, field,
                         desat=False, bgsub=False, resbgsub=False, blur=False):
     """The per-filter merged catalog name for one phase, as the merge WRITES it.
@@ -12655,6 +12668,8 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
                         for a in frame_args:
                             filename, ok, err = _run_one_frame_manual(a)
                             _on_result(filename, ok, err)
+
+                overlapping_now = in_frame_order(overlapping_now, all_frames)
 
                 # HARD-CRASH on ANY frame failure.  Silently dropping even one
                 # exposure from any phase irrecoverably corrupts every later

@@ -6,7 +6,7 @@ import re
 import io
 import hashlib
 import warnings
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor
 from astropy.io import fits
 import glob
 from astropy.table import Table, Column, MaskedColumn
@@ -1488,8 +1488,11 @@ def combine_singleframe_chunked(tbls, n_chunks=8, halo=2.0 * u.arcsec,
     nworkers = max(1, int(workers or 1))
     if nworkers > 1 and len(jobs) > 1:
         with ProcessPoolExecutor(max_workers=min(nworkers, len(jobs))) as ex:
-            futs = {ex.submit(_combine_chunk_worker, j): j[1] for j in jobs}
-            for fut in as_completed(futs):
+            futs = [ex.submit(_combine_chunk_worker, j) for j in jobs]
+            # Read the results in job order, as the serial branch does.  In the
+            # order the workers finish, the row order of the merged table would
+            # change from run to run (#1516).
+            for fut in futs:
                 r = fut.result()
                 if r is not None and len(r) > 0:
                     results.append(r)
