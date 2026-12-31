@@ -274,3 +274,64 @@ def test_two_matched_rows_each_get_the_photometry_of_their_own_satstar(
     assert float(cat[1]['flux']) == pytest.approx(7000.0)
     _assert_photometry_of(cat[0], 5000.0, 12.0)
     _assert_photometry_of(cat[1], 7000.0, 15.0)
+
+
+def _twice(tmp_path, monkeypatch, first, second):
+    """Per-band call, then cross-band call, each given (rejected, satstars)."""
+    cat = _catalog('flux')
+    for rejected, satstar in (first, second):
+        monkeypatch.setattr(MC, 'load_rejected_satstar_catalog',
+                            lambda *a, **k: rejected)
+        cat = _replace(tmp_path, monkeypatch, cat, satstar)
+    return cat
+
+
+FAR = [10.0], [5000.0], [12.0]          # an accepted satstar away from the row
+
+
+def test_second_call_keeps_an_earlier_gray_zone_correction(tmp_path, monkeypatch):
+    """#1508: the row holds the adopted flux, so the second call measures no
+    shift; the row must not lose its flag and magnitude."""
+    cat = _twice(tmp_path, monkeypatch, (_rejected(1100.0, 8.0), _satstars(*FAR)),
+                 (_rejected(1100.0, 8.0), _satstars(*FAR)))
+    assert len(cat) == 2
+    assert list(cat['satclip_corrected']) == [True, False]
+    assert list(cat['satstar_gate_rejected']) == [True, False]
+    assert float(cat['flux'][0]) == pytest.approx(1100.0)
+    assert float(cat['satclip_corr_mag'][0]) == pytest.approx(
+        2.5 * np.log10(1100.0 / 1000.0))
+    assert np.isnan(cat['satclip_corr_mag'][1])
+
+
+def test_second_call_that_replaces_the_flux_drops_the_correction(
+        tmp_path, monkeypatch):
+    """An accepted satstar on the row takes over its flux: it is no longer the
+    corrected one."""
+    cat = _twice(tmp_path, monkeypatch, (_rejected(1100.0, 8.0), _satstars(*FAR)),
+                 (None, _satstars([0.0, 10.0], [5000.0, 5000.0], [12.0, 12.0])))
+    assert len(cat) == 2
+    assert float(cat['flux'][0]) == pytest.approx(5000.0)
+    assert not np.any(cat['satclip_corrected'])
+    assert np.all(np.isnan(cat['satclip_corr_mag']))
+
+
+def test_second_correction_records_the_total_shift(tmp_path, monkeypatch):
+    """A brighter wing fit in the second call moves the flux again;
+    ``satclip_corr_mag`` stays the distance to the standard-fit flux."""
+    cat = _twice(tmp_path, monkeypatch, (_rejected(1100.0, 8.0), _satstars(*FAR)),
+                 (_rejected(1200.0, 8.0), _satstars(*FAR)))
+    assert bool(cat['satclip_corrected'][0])
+    assert float(cat['flux'][0]) == pytest.approx(1200.0)
+    assert float(cat['satclip_corr_mag'][0]) == pytest.approx(
+        2.5 * np.log10(1200.0 / 1000.0))
+
+
+def test_true_flag_without_a_magnitude_is_not_kept(tmp_path, monkeypatch):
+    """Tables written before #1508 can carry True on rows that were never
+    corrected (NaN magnitude); a rerun must not adopt those."""
+    monkeypatch.setattr(MC, 'load_rejected_satstar_catalog', lambda *a, **k: None)
+    cat = _catalog('flux')
+    cat['satclip_corrected'] = [True]
+    cat['satclip_corr_mag'] = [np.nan]
+    cat = _replace(tmp_path, monkeypatch, cat, _satstars(*FAR))
+    assert not np.any(cat['satclip_corrected'])

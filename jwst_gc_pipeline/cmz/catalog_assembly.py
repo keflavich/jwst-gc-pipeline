@@ -22,6 +22,8 @@ from astropy.coordinates import SkyCoord
 from astropy.table import Table, vstack
 from scipy.sparse.csgraph import connected_components
 
+from jwst_gc_pipeline.photometry.column_utils import fill_masked_bool_columns
+
 # Provenance columns added to every source.
 PROV_COLS = ('cmz_field', 'cmz_program', 'cmz_obsid', 'cmz_src_tag')
 _RA_CANDIDATES = ('ra', 'RA', 'skycoord_ra', 'skycoord_centroid_ra', 'ra_deg')
@@ -219,6 +221,8 @@ def assemble(field_tables, dedup_radius_arcsec=0.2, coverage_cols=None,
         raise ValueError('no field tables to assemble')
     combined = vstack(list(field_tables), join_type='outer',
                       metadata_conflicts='silent')
+    # a flag that one field's table lacks is masked there (#1508)
+    fill_masked_bool_columns(combined)
     cov = _coverage_cols(combined, coverage_cols)
     keep, also_in = _dedup_cross_field(combined, dedup_radius_arcsec, cov,
                                        field_col=field_col, rank_cols=rank_cols)

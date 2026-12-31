@@ -13,6 +13,7 @@ test_crowdsource_long_regressions.py.
 """
 import numpy as np
 from astropy.coordinates import SkyCoord
+from astropy.table import MaskedColumn
 
 # Source x/y column conventions, in preference order for "first available".
 # This single tuple is the canonical ordering used by _get_source_xy,
@@ -72,6 +73,20 @@ def _has_any_xy_columns(tbl):
         xname in tbl.colnames and yname in tbl.colnames
         for xname, yname in _XY_COLUMN_CANDIDATES
     )
+
+
+def fill_masked_bool_columns(tbl):
+    """Replace every masked boolean column of ``tbl`` by a plain one, in place.
+
+    FITS has no masked boolean: astropy writes a masked entry as ``True``, so a
+    flag that was never measured reads back as set (#1508).  Masked entries
+    become ``False``, except in ``mask_<band>``, where ``True`` means "no
+    measurement".
+    """
+    for name in tbl.colnames:
+        col = tbl[name]
+        if isinstance(col, MaskedColumn) and col.dtype.kind == 'b':
+            tbl.replace_column(name, col.filled(name.startswith('mask_')))
 
 
 def _skycoord_radec_arrays(tbl, colname):

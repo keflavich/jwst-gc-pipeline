@@ -1093,3 +1093,113 @@ def test_halo_ring_star_without_a_finite_position_is_not_a_centre():
     pos = [(RA0, DEC0), (np.nan, np.nan), _north(1.6)]
     got = _flags(pos, [1e4, 1e4, 1.0], [True, True, False])
     assert list(got) == [False, False, True]
+
+
+# ---------------------------------------------------------------------------
+# flags of rows without a detection of their own in the band (#1508)
+# ---------------------------------------------------------------------------
+UNDETECTED_FLAGS = ('sky_clean', 'satstar_gate_rejected', 'satclip_corrected',
+                    'clip_fallback')
+# One F480M row of each kind, with mask and forced_filled as the merge and the m8
+# forced fill leave them:
+#  0 detected, flags True            3 undetected, not filled
+#  1 detected, flags False           4 forced fill below the S/N cut (mask stays)
+#  2 clip correction made in the     5 forced fill above it (mask cleared)
+#    cross-band call
+MASK480 = [False, False, False, True, True, False]
+FORCED480 = [False, False, False, False, True, True]
+OWN_FLAGS = {'sky_clean': [True, False, False, False, False, False],
+             'satstar_gate_rejected': [True, False, True, False, False, False],
+             'satclip_corrected': [True, False, True, False, False, False],
+             'clip_fallback': [True, False, False, False, False, False]}
+
+
+def _add_flag_columns(t, written_before_fix=True, forced=True):
+    """The F480M flag columns of six rows, plus an F212N set that is all own."""
+    t['mask_f212n'] = np.zeros(6, dtype=bool)
+    t['mask_f480m'] = MASK480
+    t['is_saturated_f212n'] = np.zeros(6, dtype=bool)
+    t['is_saturated_f480m'] = np.zeros(6, dtype=bool)
+    if forced:
+        t['forced_filled_f212n'] = np.zeros(6, dtype=bool)
+        t['forced_filled_f480m'] = FORCED480
+        t['is_upper_limit_f480m'] = [False, False, False, False, True, False]
+        t['independently_detected_f480m'] = [True, True, True, False, True, True]
+    t['satclip_corr_mag_f480m'] = [0.3, np.nan, 0.1, np.nan, np.nan, np.nan]
+    wrong = np.array(MASK480) | np.array(FORCED480)
+    for flag, own in OWN_FLAGS.items():
+        t[f'{flag}_f212n'] = np.ones(6, dtype=bool)
+        t[f'{flag}_f480m'] = np.array(own) | (wrong & written_before_fix)
+    return t
+
+
+def test_reset_undetected_band_flags_keeps_every_own_measurement():
+    t = _add_flag_columns(Table())
+    others = [c for c in t.colnames if not c.startswith(UNDETECTED_FLAGS)]
+    before = t.copy()
+    counts = TJC.reset_undetected_band_flags(t, ['f212n', 'f480m'])
+    assert counts == {'f212n': dict.fromkeys(UNDETECTED_FLAGS, 0),
+                      'f480m': dict.fromkeys(UNDETECTED_FLAGS, 3)}
+    for flag, own in OWN_FLAGS.items():
+        assert list(t[f'{flag}_f480m']) == own, flag
+        assert np.all(t[f'{flag}_f212n'])
+    assert len(others) == 9
+    for c in others:
+        np.testing.assert_array_equal(t[c], before[c], err_msg=c)
+
+
+def test_reset_undetected_band_flags_is_a_no_op_on_a_right_table():
+    t = _add_flag_columns(Table(), written_before_fix=False)
+    before = t.copy()
+    zero = {b: dict.fromkeys(UNDETECTED_FLAGS, 0) for b in ('f212n', 'f480m')}
+    assert TJC.reset_undetected_band_flags(t, ['f212n', 'f480m']) == zero
+    for c in t.colnames:
+        np.testing.assert_array_equal(t[c], before[c], err_msg=c)
+
+
+def test_reset_undetected_band_flags_needs_the_mask_column():
+    t = _add_flag_columns(Table())
+    t.remove_column('mask_f480m')
+    with pytest.raises(KeyError, match='mask_f480m'):
+        TJC.reset_undetected_band_flags(t, ['f212n', 'f480m'])
+    # a band without any of the flags has nothing to repair
+    assert TJC.reset_undetected_band_flags(t, ['f770w']) == {}
+
+
+@pytest.mark.parametrize('tile_kind', ['m8_dedup', 'm7_oksep'])
+def test_build_joint_catalog_resets_the_flags_of_undetected_rows(
+        tmp_path, capsys, tile_kind):
+    """Two tiles written before the fix, the second without ``clip_fallback``:
+    the written joint FITS has each band's own flags, and the counts are in the
+    log and the provenance."""
+    in_dir = tmp_path / 'tiles'
+    in_dir.mkdir()
+    m8 = tile_kind == 'm8_dedup'
+    for obsid, dec0 in (('040', -29.10), ('041', -29.30)):
+        path = in_dir / (f'{M8_STEM}_o{obsid}.fits' if m8
+                         else f'basic_merged_m7_o{obsid}{SUFFIX}.fits')
+        ra, dec = _grid_tile_coords(266.30, dec0, nx=3, ny=2)
+        _write_m8_tile(path, ra, dec, [True] * 6, [2] * 6)
+        t = _add_flag_columns(Table.read(path), forced=m8)
+        if not m8:
+            # the m7 merge fills nothing: rows 3-5 are all masked
+            t['mask_f480m'] = [False, False, False, True, True, True]
+        if obsid == '041':
+            t.remove_columns(['clip_fallback_f212n', 'clip_fallback_f480m'])
+        t.write(path, overwrite=True)
+    table, prov = TJC.build_joint_catalog(str(in_dir), tile_kind=tile_kind)
+    TJC.write_joint_catalog(table, prov, str(tmp_path / 'out'), 'v', formats=('fits',))
+    back = Table.read(tmp_path / 'out' / 'v' / f'{TJC.OUT_STEM}.fits')
+    for obsid in ('040', '041'):
+        rows = back[back['joint_tile'] == obsid]
+        rows.sort('some_other_col')
+        for flag, own in OWN_FLAGS.items():
+            absent = obsid == '041' and flag == 'clip_fallback'
+            assert list(rows[f'{flag}_f480m']) == ([False] * 6 if absent else own)
+            assert list(rows[f'{flag}_f212n']) == [not absent] * 6
+    counts = {o: prov['tiles'][o]['undetected_flags_reset'] for o in ('040', '041')}
+    assert counts['040'] == {'f212n': dict.fromkeys(UNDETECTED_FLAGS, 0),
+                             'f480m': dict.fromkeys(UNDETECTED_FLAGS, 3)}
+    assert counts['041']['f480m'] == dict.fromkeys(UNDETECTED_FLAGS[:3], 3)
+    assert ('tile 040 f480m: sky_clean 3, satstar_gate_rejected 3, '
+            'satclip_corrected 3, clip_fallback 3') in capsys.readouterr().out
