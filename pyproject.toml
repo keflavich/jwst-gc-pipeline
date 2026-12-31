@@ -97,8 +97,8 @@ write_to = "jwst_gc_pipeline/version.py"
 
 [tool.pytest.ini_options]
 # A test that runs longer than this (s) prints the stack of every thread and goes
-# on.  Three CI runs of 2026-12-30/31 stood still for about an hour and were cut
-# at the 90-minute limit, and their logs do not say in which test.
+# on, so that the log of a CI run cut at the 90-minute limit says where it stood
+# still.
 faulthandler_timeout = 600
 testpaths = [
   "jwst_gc_pipeline",

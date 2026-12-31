@@ -16,10 +16,6 @@ object) -- so it is NOT an OSError, which is why `live_env`'s except list let it
 through.  Same shape as #358's astroquery escape and #327's cached-file read
 presenting as a CRDS outage.
 """
-import http.client
-import socket
-import urllib.error
-
 import pytest
 
 import conftest as C
@@ -246,174 +242,66 @@ def test_the_probe_url_follows_CRDS_SERVER_URL(monkeypatch):
         importlib.reload(C)
 
 
-def test_the_crds_client_limits_are_in_force():
-    """crds waits 3600 s for an answer by default, which is longer than the CI
-    job has left.  Read what crds uses in this session, setting nothing here."""
-    config = pytest.importorskip('crds.core.config')
-    live = {'CRDS_CLIENT_TIMEOUT_SECONDS': config.get_client_timeout_seconds(),
-            'CRDS_CLIENT_RETRY_COUNT': config.get_client_retry_count(),
-            'CRDS_CLIENT_RETRY_DELAY_SECONDS': config.get_client_retry_delay_seconds()}
-    assert {k: str(v) for k, v in live.items()} == C.CRDS_LIMITS_IN_FORCE
-
-
-def run_with_the_real_conftest(tmp_path, suite, *args, drop=(), **env):
+def run_with_the_real_conftest(tmp_path, suite):
     """Output of pytest on `suite` in a new process, with a copy of the conftest
-    whose probe is fixed to "server up"."""
+    whose probe is fixed to "server up" and whose limit is 1 s."""
     import os
     import pathlib
     import subprocess
     import sys
     source = pathlib.Path(C.__file__).read_text()
-    (tmp_path / 'conftest.py').write_text(source + "\n_crds_state['ok'] = True\n")
+    (tmp_path / 'conftest.py').write_text(
+        source + "\n_crds_state['ok'] = True\nCRDS_TEST_LIMIT = 1\nCRDS_TEST_RECHECK = 1\n")
     (tmp_path / 'test_suite.py').write_text(suite)
     (tmp_path / 'pytest.ini').write_text('[pytest]\n')
-    environ = {k: v for k, v in os.environ.items() if k not in drop}
     done = subprocess.run(
-        [sys.executable, '-m', 'pytest', '-q', '-rsf', '-p', 'no:cacheprovider',
-         *args, 'test_suite.py'],
+        [sys.executable, '-m', 'pytest', '-v', '-rs', '-p', 'no:cacheprovider',
+         'test_suite.py'],
         cwd=tmp_path, capture_output=True, text=True, timeout=300,
-        env={**environ, 'CRDS_SERVER_URL': 'http://127.0.0.1:9', **env})
+        env={**os.environ, 'CRDS_SERVER_URL': 'http://127.0.0.1:9'})
     return done.stdout + done.stderr
 
 
-LIMITS_SUITE = '''
-from crds.core import config
-
-def test_limits():
-    print('LIMITS', config.get_client_timeout_seconds(),
-          config.get_client_retry_count(), config.get_client_retry_delay_seconds())
-'''
-
-
-@pytest.mark.parametrize('crds_first', [False, True])
-@pytest.mark.parametrize('env, limits', [
-    ({}, '60 2 5'), ({'CRDS_CLIENT_TIMEOUT_SECONDS': '7'}, '7 2 5')])
-def test_the_limits_do_not_depend_on_what_imports_crds_first(
-        tmp_path, crds_first, env, limits):
-    """Importing crds fills the environment with its own 3600 s.  That must not
-    pass for a value somebody chose, which wins."""
-    pytest.importorskip('crds.core.config')
-    (tmp_path / 'early_crds.py').write_text('import crds.core.config\n')
-    out = run_with_the_real_conftest(
-        tmp_path, LIMITS_SUITE, '-s', *(['-p', 'early_crds'] if crds_first else []),
-        drop=C.CRDS_CLIENT_LIMITS, **env)
-    assert f'LIMITS {limits}\n' in out, out
-
-
-def test_a_silent_crds_server_ends_in_an_error_not_in_a_stall(monkeypatch):
-    """The CI stall: the server takes the request and never answers."""
-    import time
-    proxy = pytest.importorskip('crds.client.proxy')
-    crds_exc = pytest.importorskip('crds.core.exceptions')
-    monkeypatch.setenv('CRDS_CLIENT_TIMEOUT_SECONDS', '1')
-    monkeypatch.setenv('CRDS_CLIENT_RETRY_COUNT', '1')
-    with socket.create_server(('127.0.0.1', 0)) as server:
-        port = server.getsockname()[1]
-        service = proxy.CheckingProxy(f'http://127.0.0.1:{port}/json/')
-        start = time.monotonic()
-        with pytest.raises(crds_exc.ServiceError):
-            service.get_server_info()
-        assert time.monotonic() - start < 30
-
-
-def test_sockets_have_no_default_timeout_outside_crds_tests():
-    assert socket.getdefaulttimeout() is None
-
-
-@pytest.mark.crds
-def test_sockets_of_a_crds_test_have_a_timeout():
-    assert socket.getdefaulttimeout() == C.CRDS_SOCKET_TIMEOUT
-
-
-def test_an_outage_is_recognised_through_the_errors_crds_wraps_it_in():
-    crds_exc = pytest.importorskip('crds.core.exceptions')
-
-    def fatal():
-        # the path of `heavy_client.get_config_info` with an empty cache
-        try:
-            raise crds_exc.ServiceError('jsonrpc failure') from TimeoutError('timed out')
-        except crds_exc.CrdsError:
-            try:
-                open('/no/such/cache/server_config')
-            except OSError:
-                raise SystemExit(-1)
-    with pytest.raises(SystemExit) as stopped:
-        fatal()
-    assert isinstance(C.crds_outage_behind(stopped.value), TimeoutError)
-
-    def gateway():
-        raise crds_exc.CrdsDownloadError('x') from _http_error(504)
-    with pytest.raises(crds_exc.CrdsDownloadError) as lost:
-        gateway()
-    assert C.crds_outage_behind(lost.value).code == 504
-
-
-@pytest.mark.parametrize('err', [
-    urllib.error.URLError(socket.gaierror('no such host')),
-    ConnectionRefusedError('refused'), TimeoutError('timed out'),
-    http.client.IncompleteRead(b''), _http_error(500)])
-def test_each_kind_of_outage_is_recognised(err):
-    assert C.crds_outage_behind(err) is err
-
-
-@pytest.mark.parametrize('err', [
-    AssertionError('wrong shape'), pytest.fail.Exception('DID NOT RAISE'),
-    SystemExit(-1), FileNotFoundError('x'), _http_error(404), _http_error(499)])
-def test_other_failures_are_not_an_outage(err):
-    assert C.crds_outage_behind(err) is None
-
-
-@pytest.mark.parametrize('err', [
-    AssertionError('wrong shape'), pytest.fail.Exception('DID NOT RAISE'),
-    _http_error(404)])
-def test_a_defect_found_while_handling_an_outage_is_a_defect(err):
-    err.__context__ = TimeoutError('timed out')
-    assert C.crds_outage_behind(err) is None
-    # also when crds wraps it
-    wrapped = RuntimeError('wrapped')
-    wrapped.__cause__ = err
-    assert C.crds_outage_behind(wrapped) is None
-
-
-def test_errors_that_name_each_other_as_cause_end_the_search():
-    one, two = RuntimeError('one'), RuntimeError('two')
-    one.__cause__, two.__cause__ = two, one
-    assert C.crds_outage_behind(one) is None
-
-
-def test_an_answer_from_the_server_that_reports_an_error_is_not_an_outage():
-    crds_exc = pytest.importorskip('crds.core.exceptions')
-    assert C.crds_outage_behind(crds_exc.ServiceError('unknown context')) is None
-
-
-OUTAGE_SUITE = '''
-import socket
+SLOW_SUITE = '''
+import signal
+import time
 
 import pytest
+from crds.client.proxy import apply_with_retries
 
-def lost():
-    raise RuntimeError('wrapped') from TimeoutError('timed out')
+def fetch(seconds):
+    time.sleep(seconds)   # stands for urllib, called by crds
+
+def many_small_files():
+    for _ in range(100):
+        apply_with_retries(fetch, 0.2)
 
 @pytest.mark.crds
-def test_marked_outage(): lost()
+def test_marked_slow_elsewhere(): time.sleep(2.5)
+
+def test_unmarked_slow_in_crds(): apply_with_retries(fetch, 2.5)
 
 @pytest.mark.crds
-def test_marked_defect(): assert False
+def test_marked_many_small_files():
+    time.sleep(1.5)
+    many_small_files()
 
 @pytest.mark.crds
-@pytest.mark.xfail(strict=True, reason='x')
-def test_marked_strict_xpass(): pass
+def test_marked_after_that(): assert False, 'must not run'
 
-def test_unmarked_outage(): lost()
-
-def test_the_socket_default_is_back(): assert socket.getdefaulttimeout() is None
+def test_unmarked_after_that():
+    assert signal.getitimer(signal.ITIMER_REAL) == (0, 0)
+    assert signal.getsignal(signal.SIGALRM) == signal.SIG_DFL
 '''
 
 
-def test_only_an_outage_in_a_marked_test_is_reported_as_skipped(tmp_path):
-    out = run_with_the_real_conftest(tmp_path, OUTAGE_SUITE)
-    assert '3 failed, 1 passed, 1 skipped' in out, out
-    for name in ('test_marked_defect', 'test_marked_strict_xpass',
-                 'test_unmarked_outage'):
-        assert f'FAILED test_suite.py::{name}' in out
-    assert 'lost the CRDS server during the test (TimeoutError: timed out)' in out
+def test_only_a_marked_test_that_waits_in_crds_is_given_up(tmp_path):
+    """The CI stall: many short waits, none of which reaches a timeout.  The
+    slow part starts after the limit, so this needs the second look too."""
+    pytest.importorskip('crds.client.proxy')
+    out = run_with_the_real_conftest(tmp_path, SLOW_SUITE)
+    assert '3 passed, 2 skipped' in out, out
+    for name in ('test_marked_many_small_files', 'test_marked_after_that'):
+        assert f'test_suite.py::{name} SKIPPED' in out, out
+    assert ('CRDS server too slow: test_marked_many_small_files was still waiting '
+            'for http://127.0.0.1:9 after 1 s') in out
