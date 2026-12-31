@@ -767,7 +767,24 @@ Limits:
   by rule A or B. Exposures of one visit are minutes apart.
 - A refit row keeps the seed position, so its position is as good as the seed's; its
   flux comes from a frame with imperfectly subtracted ring light.
-- The limits were chosen on one Treasury tile (o065) in F212N and F480M.
+- A refit row's `qfit` is measured at the seed. The overshoot refit keeps the free fit's
+  `qfit`, a value from the ring. The vetting therefore rejects some faint rows near bright
+  stars that it used to keep: 178 of the 276 rows lost in the o065 rerun that another tool
+  lists (their median `qfit` went from 0.20-0.24 to 0.5-1.0). Of all rows that
+  disappeared there without being marked by rule A or B, two thirds (418 of 633) are
+  listed by no other tool.
+- Measured in an o065 m7 rerun with both switches: rows marked by rule A or B that no
+  other tool lists fall by 97%, 91%, 87%, 68% (F212N 16-18, 18-19, 19-20, 20-21) and by
+  89%, 77%, 54% (F480M 15-16, 16-17, 17-19). Rows that another tool lists and at least two
+  exposures cover are lost at 0.01-0.08% (F212N) and 0.01-0.13% (F480M) per bin. Only m7
+  was rerun; the effect through the seeds of m12-m6 has not been measured.
+- The limits were chosen on one Treasury tile (o065, m7) and checked without a rerun on
+  the finished m6 of three others (o063, o105, o129), F212N and F480M: of the rows that
+  rule A or B marks and no other photometry tool lists, 92-95% are removed at F212N
+  16-18, 77-86% at 18-20, 67-72% at 20-21, and 75-86% at F480M 13-17, 43-76% at 17-19
+  (43% in the most crowded tile). Of the rows that another tool lists and at least two
+  exposures cover, 0-0.04% are removed per magnitude bin; most of these are edge fits
+  whose flux the other exposures do not hold.
 
 ## Flags (defaults)
 
