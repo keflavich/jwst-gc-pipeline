@@ -344,17 +344,20 @@ belong to the tables named in its `tables` entry (now: the 2026 November
 `m8_dedup` tables). Before the joint build of a release made from other tables,
 measure them again on the release's tile tables, with the peppar, CrowdPhot and
 jwst1pass joint catalogs of the release, and update the constant (`tables`,
-`by_mag`, `not_listed`, `listed`):
+`tiles`, `by_mag`, `not_listed`, `listed`):
 
 ```
 python -m jwst_gc_pipeline.cmz.one_frame_ghost_shares \
+    --input-dir <directory of the m8_dedup tile tables> \
     --obsids 065,066,071,072,073,086,112 \
     --peppar <peppar joint>.parquet --crowdphot <crowdphot joint>.parquet \
     --jwst1pass <jwst1pass joint>.fits
 ```
 
 It only reads, and took 9 GB and 4 to 12 minutes for these seven tiles (run it
-as a batch job). It also prints, per tile and band, the share of tested rows that
+as a batch job). Without `--input-dir` it reads the production catalogs; the
+printed `inputs` list the files it used. It stops when a catalog is more than
+50 mas from a tile, that is on another frame. It also prints, per tile and band, the share of tested rows that
 have a fit in the per-exposure catalogs (`matched_share`). The script and the
 build stop where it is below `one_frame_ghosts.MIN_MATCHED_FRACTION`. The limit
 catches per-exposure catalogs of a different reduction, but not those of a rerun

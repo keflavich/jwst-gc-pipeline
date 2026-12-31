@@ -19,10 +19,12 @@ that catalog recommends, within ``LIST_ARCSEC`` and ``LIST_DMAG`` mag of it.
 Magnitudes are on the scale of the tile's ``mag_vega_<band>``.  Each catalog is
 first shifted onto the tile by its bulk offset
 (``astrometry_offsets.measure_offset`` on bright stars), printed per tile as
-``[RA mas, Dec mas, share of the bright stars that have it]``.
+``[RA mas, Dec mas, share of the bright stars that have it]``.  The script stops
+at an offset above ``OFFSET_LIMIT_MAS``.  ``inputs`` lists the files it read.
 """
 import argparse
 import json
+import os
 
 import numpy as np
 from astropy import units as u
@@ -48,6 +50,9 @@ MAG_BINS = {'f212n': ((14, 16), (16, 18), (18, 19), (19, 20), (20, 21)),
 ALIGN_MAG = {'f212n': 18.0, 'f480m': 16.0}
 MAX_OFFSET_ARCSEC = 0.3
 MIN_SHARED = 0.5
+#: A larger bulk offset means that a catalog is on another frame, or belongs to
+#: another reduction.  It was at most 8 mas on the seven November tiles.
+OFFSET_LIMIT_MAS = 50.0
 #: qflag bit of jwst1pass rows that its catalog does not recommend.
 J1P_REJECT_BIT = 32
 
@@ -110,6 +115,11 @@ def listed_by(ra, dec, mag, other, band):
             f'{band}: only {shared:.1%} of the bright stars of the other catalog '
             f'and this tile share an offset below {MAX_OFFSET_ARCSEC}"')
     offset = [round(float(v), 3) for v in (offset['dra'], offset['ddec'], shared)]
+    if np.hypot(*offset[:2]) > OFFSET_LIMIT_MAS:
+        raise OneFrameGhostError(
+            f'{band}: the other catalog is ({offset[0]:.1f}, {offset[1]:.1f}) mas '
+            f'from this tile, more than {OFFSET_LIMIT_MAS:.0f} mas: is it on the '
+            f'same frame?')
 
     def plane(a, d):
         return np.column_stack([(a - ra[0]) * cosd, d - dec0]) * 3600.0
@@ -196,8 +206,10 @@ def main(argv=None):
     for obsid, path in paths.items():
         measured.append(measure_tile(path, others))
         tiles[f'o{obsid}'] = {b: m[3] for b, m in measured[-1].items()}
+    inputs = {tool: os.path.realpath(getattr(args, tool)) for tool in TOOLS}
+    inputs['tables'] = [os.path.realpath(p) for p in paths.values()]
     print(json.dumps(dict(tiles=list(tiles), **summarize(measured),
-                          per_tile=tiles), indent=1))
+                          per_tile=tiles, inputs=inputs), indent=1))
 
 
 if __name__ == '__main__':

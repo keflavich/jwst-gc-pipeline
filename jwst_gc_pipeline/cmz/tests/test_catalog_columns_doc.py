@@ -194,7 +194,8 @@ def test_one_frame_ghost_columns_are_described(mw):
     command = checklist.split(f'python -m {ogs.__name__} ')[1].split('```')[0]
     given = {w for w in command.split() if w.startswith('--')}
     known = {s for a in ogs.build_parser()._actions for s in a.option_strings}
-    assert {'--obsids', '--peppar', '--crowdphot', '--jwst1pass'} == given <= known
+    assert {'--input-dir', '--obsids', '--peppar', '--crowdphot',
+            '--jwst1pass'} == given <= known
 
 
 def test_file_is_plain_ascii(mw):

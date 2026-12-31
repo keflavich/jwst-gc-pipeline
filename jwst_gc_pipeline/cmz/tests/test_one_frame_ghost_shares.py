@@ -1,6 +1,7 @@
 """The numbers of ``ONE_FRAME_GHOST_VALIDATION`` as measured by
 ``cmz.one_frame_ghost_shares``.  Synthetic files."""
 import json
+import os
 
 import numpy as np
 import pytest
@@ -52,12 +53,12 @@ def test_the_printed_numbers(tmp_path, capsys):
     peppar = write_tool(tmp_path / 'p.parquet', [(STAR, 1., 0., True),
                                                  (ON_EDGE, 1., 0., False)], 0.)
     crowdphot = write_tool(tmp_path / 'c.parquet', [(ON_EDGE, 2.5, 0., True),
-                                                    (ON_EDGE, 1., 60., True)], 50.)
+                                                    (ON_EDGE, 1., 60., True)], 30.)
     jwst1pass = write_tool(
         tmp_path / 'j.fits',
         [(DRIFTED, 1., 0., (True, 1)), (ON_EDGE, 1., 0., (True, 32)),
          (ON_EDGE, 1., 0., (True, -1)), (ON_EDGE, 1., 0., (False, 0))],
-        -70., jwst1pass=True)
+        -45., jwst1pass=True)
     OGS.main(['--input-dir', str(tmp_path / 'catalogs'), '--obsids', '040',
               '--peppar', peppar, '--crowdphot', crowdphot,
               '--jwst1pass', jwst1pass])
@@ -71,9 +72,13 @@ def test_the_printed_numbers(tmp_path, capsys):
     info = out['per_tile']['o040']['f480m']
     assert (info['n_tested'], info['n_unmatched'], info['matched_share']) == (n - 1, 0, 1)
     np.testing.assert_allclose(info['zero_point_jy'], VEGA_JY['f480m'], rtol=1e-6)
-    for tool, east in (('peppar', 0), ('crowdphot', -50), ('jwst1pass', 70)):
+    for tool, east in (('peppar', 0), ('crowdphot', -30), ('jwst1pass', 45)):
         np.testing.assert_allclose(info['offset'][tool][:2], [east, 0], atol=2)
         assert info['offset'][tool][2] > 0.99
+    assert out['inputs'] == dict(peppar=os.path.realpath(peppar),
+                                 crowdphot=os.path.realpath(crowdphot),
+                                 jwst1pass=os.path.realpath(jwst1pass),
+                                 tables=[os.path.realpath(tile)])
 
 
 def test_the_constant_has_the_measured_ranges():
@@ -113,3 +118,15 @@ def test_a_catalog_without_a_common_offset_raises():
         OGS.listed_by(ra, dec, mag, (ra, dec + 0.5 / 3600, mag), 'f480m')
     listed, _ = OGS.listed_by(ra, dec, mag, (ra, dec, mag), 'f480m')
     assert listed.all()
+
+
+@pytest.mark.parametrize('sign', [-1, 1])
+def test_a_catalog_on_another_frame_raises(sign):
+    """All stars share one offset, but it is too large for one frame."""
+    ra, dec = np.random.default_rng(1504).uniform(0, 100 / 3600, (2, 5000))
+    mag = np.full(5000, 15.0)
+    listed, _ = OGS.listed_by(ra, dec, mag, (ra, dec + sign * 45 / 3.6e6, mag),
+                              'f480m')
+    assert listed.all()
+    with pytest.raises(OneFrameGhostError, match='more than 50 mas'):
+        OGS.listed_by(ra, dec, mag, (ra, dec + sign * 60 / 3.6e6, mag), 'f480m')

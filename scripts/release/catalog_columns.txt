@@ -181,11 +181,13 @@ Saturated stars
       True if a saturated-star fit exists for this source but failed the
       quality checks, so it was not used. The photometry is then the standard
       fit, whose core is clipped by saturation (too faint), unless
-      satclip_corrected_{filter} is True.
+      satclip_corrected_{filter} is True. False where this filter has no
+      detection of its own.
   satclip_corrected_{filter}, satclip_corr_mag_{filter}
       True if the flux of such a row was replaced by the rejected wing fit
-      after a secondary check; satclip_corr_mag is the brightening applied
-      (mag, 0.02 to 0.5). NaN when not applied.
+      after a secondary check, and False where this filter has no detection of
+      its own; satclip_corr_mag is the total brightening applied (mag, 0.02 to
+      0.5 per correction). NaN when not applied.
   near_saturated_{filter}_{filter}
       True if the source lies near a saturated star in this filter (within
       0.55" for NIRCam; 0.7" to 2.75" for MIRI, scaled with the PSF width),

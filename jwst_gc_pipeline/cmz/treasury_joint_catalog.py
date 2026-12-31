@@ -1194,7 +1194,11 @@ def gather_survivor_rows(tile_paths, match_table, keep, also_in_tiles,
         order = np.argsort(rows)
         full = Table.read(path)
         sel = full[rows[order]]
-        nreset = reset_undetected_band_flags(sel, flag_bands or ())
+        try:
+            nreset = reset_undetected_band_flags(sel, flag_bands or ())
+        except KeyError as err:
+            raise KeyError(f'tile {obsid} has per-band flags but lacks the '
+                           f'column {err} ({path})') from err
         rows_in_out[obsid]['undetected_flags_reset'] = nreset
         for band, by_flag in nreset.items():
             print(f'undetected flags reset (#1508): tile {obsid} {band}: '
