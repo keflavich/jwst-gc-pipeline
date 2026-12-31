@@ -120,13 +120,18 @@ def test_a_catalog_without_a_common_offset_raises():
     assert listed.all()
 
 
+@pytest.mark.parametrize('axis', ['ra', 'dec'])
 @pytest.mark.parametrize('sign', [-1, 1])
-def test_a_catalog_on_another_frame_raises(sign):
+def test_a_catalog_on_another_frame_raises(sign, axis):
     """All stars share one offset, but it is too large for one frame."""
     ra, dec = np.random.default_rng(1504).uniform(0, 100 / 3600, (2, 5000))
     mag = np.full(5000, 15.0)
-    listed, _ = OGS.listed_by(ra, dec, mag, (ra, dec + sign * 45 / 3.6e6, mag),
-                              'f480m')
+
+    def moved(mas):
+        deg = sign * mas / 3.6e6
+        return (ra + deg, dec, mag) if axis == 'ra' else (ra, dec + deg, mag)
+
+    listed, _ = OGS.listed_by(ra, dec, mag, moved(45), 'f480m')
     assert listed.all()
     with pytest.raises(OneFrameGhostError, match='more than 50 mas'):
-        OGS.listed_by(ra, dec, mag, (ra, dec + sign * 60 / 3.6e6, mag), 'f480m')
+        OGS.listed_by(ra, dec, mag, moved(60), 'f480m')
