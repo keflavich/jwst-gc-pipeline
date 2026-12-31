@@ -699,7 +699,10 @@ Each cost real time or coverage this week, and none of them raises anything.
    releases it after a 10 min grace. A line with no job id, or an `squeue` that
    cannot answer, is judged by file age: `HIPS_LOCK_STALE_S`, default 10 h
    (the builder job's wall is 8 h). While it holds the lock the publisher
-   touches the file every 5 min.
+   touches the file every 5 min. It removes a lock it judged stale only while
+   the file still holds the text it judged (a builder that claims the lock
+   during the `squeue` call keeps its claim), and releases only a lock that
+   still holds its own claim.
 
 2. **A missing input reported as a build failure** — the `MIRI_MATCH_JSON` case
    above.
