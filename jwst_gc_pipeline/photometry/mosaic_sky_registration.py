@@ -78,6 +78,11 @@ like, ``empty``: under ``MIN_VALID_FRACTION`` of the region has data).
 * otherwise                                          -> PASS, with the
   unmeasured regions still named in the record.
 
+An UNVERIFIED verdict names the regions it did not look at, each with its
+reason: in the product's ``reasons``, in the flat ``unmeasured_regions`` of its
+record, and in the CLI's and ``stage_release``'s verdict text, so that an
+override is never set without seeing them.
+
 The area weight is the valid-pixel fraction for an image and 1 per populated
 cell for a catalog.  75% is the largest share that lets a few corner regions of
 a rotated mosaic go unmeasured but cannot let a whole visit's worth of regions
@@ -142,7 +147,7 @@ REF_PER_STAR = 4
 
 #: Bumped when the measurement changes, so a stored record is not reused across
 #: a change of method.
-METHOD_VERSION = 1
+METHOD_VERSION = 2
 
 PASS = "PASS"
 FAIL = "FAIL"
@@ -429,6 +434,45 @@ def _region(ix, iy, ra, dec, weight, status, n_prod=0, n_ref=0, tie=None, note=N
 
 
 # --- arms and verdicts ----------------------------------------------------------------
+#: What each unmeasured-region reason means, for the UNVERIFIED message.
+UNMEASURED_MEANING = {
+    NO_TIE: "enough stars on both sides but no coherent offset peak out to 30 arcsec",
+    THIN: f"fewer than {MIN_STARS} stars on one side",
+    EMPTY: f"under {100 * MIN_VALID_FRACTION:.0f}% of the region has data",
+}
+
+
+def format_unmeasured(unmeasured, with_meaning=True):
+    """``r0-1 [no_tie], r2-3 [thin]`` for a list of unmeasured-region dicts
+    (``name`` and ``reason``/``status``), followed by a legend of the reasons
+    that occur.  This is the text an UNVERIFIED verdict carries, so that nobody
+    sets an override without seeing WHICH regions were not looked at."""
+    if not unmeasured:
+        return ""
+    codes = [u.get("reason") or u.get("status") for u in unmeasured]
+    text = ", ".join(f"{u['name']} [{c}]" for u, c in zip(unmeasured, codes))
+    if with_meaning:
+        legend = "; ".join(f"{c} = {UNMEASURED_MEANING[c]}"
+                           for c in dict.fromkeys(codes) if c in UNMEASURED_MEANING)
+        if legend:
+            text += f"  ({legend})"
+    return text
+
+
+def unmeasured_regions(rec):
+    """Every unmeasured region of a product record's blocking arms, flat:
+    ``[{arm, name, reason, note}]``.  Empty for a product with none."""
+    out = []
+    for arm_name, arm in (rec.get("arms") or {}).items():
+        if not arm.get("blocking"):
+            continue
+        for u in arm.get("unmeasured") or []:
+            out.append(dict(arm=arm_name, name=u["name"],
+                            reason=u.get("reason") or u.get("status"),
+                            note=u.get("note")))
+    return out
+
+
 def summarize_arm(regions, tol_mas=DEFAULT_TOL_MAS,
                   min_area_fraction=MIN_MEASURED_AREA_FRACTION, blocking=True):
     """Verdict and statistics for one arm's list of region dicts.
@@ -439,10 +483,14 @@ def summarize_arm(regions, tol_mas=DEFAULT_TOL_MAS,
     """
     measured = [r for r in regions if r["status"] in MEASURED_STATUSES]
     failed = [r for r in regions if r["status"] == BAD]
-    unmeasured = [dict(name=r["name"], status=r["status"], note=r.get("note"),
-                       weight=r["weight"])
+    # ``reason`` is the status code (no_tie / thin / empty); ``status`` is kept
+    # for older readers.  Regions with no data at all (weight 0, outside the
+    # footprint) are not "unmeasured" -- except when NOTHING was measured, where
+    # every region is named so that an all-empty product still says where.
+    unmeasured = [dict(name=r["name"], status=r["status"], reason=r["status"],
+                       note=r.get("note"), weight=r["weight"])
                   for r in regions if r["status"] not in MEASURED_STATUSES
-                  and r["weight"] > 0]
+                  and (r["weight"] > 0 or not measured)]
     total_w = sum(r["weight"] for r in regions)
     meas_w = sum(r["weight"] for r in measured)
     frac = meas_w / total_w if total_w > 0 else 0.0
@@ -458,13 +506,14 @@ def summarize_arm(regions, tol_mas=DEFAULT_TOL_MAS,
             + f"; worst {worst['name']} {worst['tie']['off']:.0f} mas")
     elif not measured:
         verdict = UNVERIFIED
-        reasons.append("no region could be measured -- nothing was checked")
+        reasons.append("no region could be measured -- nothing was checked; unmeasured: "
+                       + (format_unmeasured(unmeasured) or "(no region has any data)"))
     elif frac < min_area_fraction:
         verdict = UNVERIFIED
         reasons.append(
             f"measured regions cover {100 * frac:.0f}% of the valid area "
             f"(< {100 * min_area_fraction:.0f}%); unmeasured: "
-            + ", ".join(f"{r['name']}[{r['status']}]" for r in unmeasured))
+            + format_unmeasured(unmeasured))
     else:
         verdict = PASS
     if not blocking and verdict == FAIL:
@@ -505,6 +554,31 @@ def product_verdict(arms, kind, image_kind=None, has_reference=True):
     if arms[primary]["verdict"] != PASS:
         return UNVERIFIED, [f"{primary}: {r}" for r in arms[primary]["reasons"]]
     return PASS, []
+
+
+def describe_unverified(records, max_products=6):
+    """Which products could not be verified and WHERE, as one text block for the
+    verdict line: per UNVERIFIED product its unmeasured regions with their
+    reasons, or (no regions: no reference, unreadable, coverage) its first
+    reason.  Capped at ``max_products`` products; the per-product lines printed
+    above carry the rest."""
+    bad = [r for r in records if r["verdict"] == UNVERIFIED]
+    lines = []
+    for r in bad[:max_products]:
+        regions = r.get("unmeasured_regions") or []
+        if regions:
+            by_arm = {}
+            for u in regions:
+                by_arm.setdefault(u["arm"], []).append(u)
+            where = "; ".join(f"{arm}: {format_unmeasured(us, with_meaning=False)}"
+                              for arm, us in by_arm.items())
+        else:
+            where = (r.get("reasons") or ["no reason recorded"])[0]
+        lines.append(f"{r['label']} -- {where}")
+    if len(bad) > max_products:
+        lines.append(f"... and {len(bad) - max_products} more UNVERIFIED product(s) "
+                     f"(named in the per-product lines and the JSON record)")
+    return "\n".join(lines)
 
 
 def aggregate_verdict(records):
@@ -803,6 +877,7 @@ def check_product(path, kind, *, reference_info, reference=None, partner_path=No
         if not rec["reasons"]:
             rec["reasons"] = ["nothing was measured"]
     rec["verdict"] = verdict
+    rec["unmeasured_regions"] = unmeasured_regions(rec)
     rec["elapsed_s"] = round(time.time() - t0, 1)
     rec["generated"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     if verbose:
@@ -836,7 +911,7 @@ def format_record(rec, indent="    "):
                              f"(dra {t['dra']:.0f}, ddec {t['ddec']:.0f}; contrast "
                              f"{t['contrast']:.0f}, window {t['window_arcsec']:.0f}\")")
         for r in arm["unmeasured"]:
-            lines.append(f"{indent}    not measured {r['name']} [{r['status']}]"
+            lines.append(f"{indent}    not measured {r['name']} [{r.get('reason') or r['status']}]"
                          + (f": {r['note']}" if r.get("note") else ""))
     for reason in rec.get("reasons", []):
         lines.append(f"{indent}-> {reason}")

@@ -9,15 +9,18 @@ right place.  This module measures that, separately and from the frames' own
 GWCS.
 
 Method.  For every input frame, the outermost pixel centres of the array
-(``N_EDGE`` per side, so the four corners and the bowed edges between them) go
-through the frame GWCS (``jwst_gc_pipeline.frame_wcs.frame_wcs``, never a SIP
-header) to the sky and then through the mosaic's own i2d WCS to mosaic pixels.
-A frame's OVERHANG is the largest distance, in mosaic pixels, by which any of
-those points falls outside the mosaic array; 0 when the frame is inside.  The
-record reports the maximum overhang in pixels and arcsec, the number of frames
-that stick out by more than ``OVERHANG_COUNT_TOL_PX`` (5 px; a distorted
-detector edge bows a pixel or two past the line between its corners, so a
-correct mosaic can miss that much), and the worst frames by name.
+(33 per side, so the four corners and the bowed edges between them) go through
+the frame GWCS to the sky and then through the mosaic's own i2d WCS to mosaic
+pixels.  That per-frame measurement is
+``jwst_gc_pipeline.reduction.s_region.frame_overhang_px`` (#1513), used here
+unchanged: it reads the GWCS from the file (never a SIP header).  A frame's
+OVERHANG is the largest distance, in mosaic pixels, by which any of those
+points falls outside the mosaic array; 0 when the frame is inside.  The record
+reports the maximum overhang in pixels and arcsec, the number of frames that
+stick out by more than ``OVERHANG_COUNT_TOL_PX`` (5 px, the same as
+``s_region.MOSAIC_OVERHANG_TOL_PX``; a distorted detector edge bows a pixel or
+two past the line between its corners, so a correct mosaic can miss that much),
+and the worst frames by name.
 
 Frames are the ones the release itself finds for a mosaic (``exposure_bundle.
 exposures_for_mosaic``: the mosaic's ``HDRTAB``, else its association), or the
@@ -33,11 +36,9 @@ product, and frames that could not be established or read make it UNVERIFIED.
 Whether blocking should be the default is the maintainer's decision; there is
 no default limit.
 
-Equivalent to ``frame_overhang_px`` / ``assert_mosaic_covers_frames`` in
-draft PR #1513 (``reduction/s_region.py``), which raises inside the reduction
-instead of reporting from a release gate; the edge sampling is the same, so
-the numbers agree.  Once that module is on main this one can import its
-per-frame function.
+The reduction's own check, ``s_region.assert_mosaic_covers_frames``, raises
+on an overhang; this module deliberately does not call it, because a release
+gate reports by default.
 """
 import hashlib
 import json
@@ -49,22 +50,21 @@ from astropy.io import fits
 from astropy.wcs import WCS
 from astropy.wcs.utils import proj_plane_pixel_scales
 
-from jwst_gc_pipeline.frame_wcs import GwcsReadError, frame_wcs
+from jwst_gc_pipeline.frame_wcs import GwcsReadError
+from jwst_gc_pipeline.reduction.s_region import (MOSAIC_OVERHANG_TOL_PX,
+                                                 frame_overhang_px)
 
-__all__ = ["OVERHANG_COUNT_TOL_PX", "LIMIT_ENV", "METHOD_VERSION", "frame_overhang_px",
-           "measure_coverage", "coverage_key", "coverage_record", "apply_coverage_gate",
+__all__ = ["OVERHANG_COUNT_TOL_PX", "LIMIT_ENV", "METHOD_VERSION", "measure_coverage", "coverage_key", "coverage_record", "apply_coverage_gate",
            "format_coverage", "limit_from_env"]
 
-#: A frame sticks out when it overhangs by more than this [mosaic px].
-OVERHANG_COUNT_TOL_PX = 5.0
-
-#: Pixel centres sampled per side of a frame.
-N_EDGE = 33
+#: A frame sticks out when it overhangs by more than this [mosaic px]; the
+#: reduction's own tolerance (#1513).
+OVERHANG_COUNT_TOL_PX = MOSAIC_OVERHANG_TOL_PX
 
 #: Environment variable that turns the report into a gate.
 LIMIT_ENV = "MOSAIC_COVERAGE_LIMIT_PX"
 
-METHOD_VERSION = 1
+METHOD_VERSION = 2
 
 REPORT, PASS, FAIL, UNVERIFIED, NOT_APPLICABLE = (
     "REPORT", "PASS", "FAIL", "UNVERIFIED", "NOT_APPLICABLE")
@@ -97,36 +97,6 @@ def _mosaic_grid(mosaic_path):
     wcs = WCS(header, relax=True).celestial
     scale = float(np.mean(np.abs(proj_plane_pixel_scales(wcs)))) * 3600.0
     return wcs, shape, scale
-
-
-def frame_overhang_px(frame_path, mosaic_wcs, mosaic_shape, n_edge=N_EDGE):
-    """How far [mosaic px] the frame sticks out of the mosaic array; 0 if inside.
-
-    The frame's footprint is its outermost pixel centres through the frame
-    GWCS.  Raises ``ValueError`` (no GWCS, or a footprint that does not land
-    on the mosaic grid) or ``GwcsReadError``; the caller records the frame as
-    unmeasured."""
-    ww = frame_wcs(frame_path, require_gwcs=True)
-    header = fits.getheader(str(frame_path), "SCI")
-    bbox = ww.gwcs.bounding_box
-    if bbox is None:
-        (x0, x1), (y0, y1) = (-0.5, header["NAXIS1"] - 0.5), (-0.5, header["NAXIS2"] - 0.5)
-    else:
-        (x0, x1), (y0, y1) = bbox
-    t = np.linspace(0.0, 1.0, n_edge)
-    xs, ys = x0 + 0.5 + t * (x1 - x0 - 1.0), y0 + 0.5 + t * (y1 - y0 - 1.0)
-    x = np.concatenate([xs, xs, np.full(n_edge, xs[0]), np.full(n_edge, xs[-1])])
-    y = np.concatenate([np.full(n_edge, ys[0]), np.full(n_edge, ys[-1]), ys, ys])
-    ra, dec = ww.all_pix2world(x, y, 0)
-    if not (np.isfinite(ra).all() and np.isfinite(dec).all()):
-        raise ValueError(f"{frame_path}: the frame GWCS gives no finite footprint")
-    mx, my = mosaic_wcs.wcs_world2pix(ra, dec, 0)
-    ny, nx = mosaic_shape
-    over = np.array([-0.5 - mx, mx - (nx - 0.5), -0.5 - my, my - (ny - 0.5)])
-    if not np.isfinite(over).all():
-        raise ValueError(f"{frame_path}: the frame footprint does not land on the "
-                         f"mosaic grid")
-    return max(0.0, float(over.max()))
 
 
 def measure_coverage(mosaic_path, frame_paths, tol_px=OVERHANG_COUNT_TOL_PX, n_worst=5):

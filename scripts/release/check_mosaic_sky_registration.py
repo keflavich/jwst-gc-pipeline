@@ -286,6 +286,12 @@ def main(argv=None):
         n_reused=sum(bool(r.get("reused")) for r in records),
         failed=[r["label"] for r in records if r["verdict"] == msr.FAIL],
         unverified=[r["label"] for r in records if r["verdict"] == msr.UNVERIFIED],
+        # WHICH regions (with their reason) or what else made each product
+        # UNVERIFIED, so a waiver is never set blind
+        unverified_detail=[dict(label=r["label"], reasons=r.get("reasons", []),
+                                unmeasured_regions=r.get("unmeasured_regions", []))
+                           for r in records if r["verdict"] == msr.UNVERIFIED],
+        unverified_text=msr.describe_unverified(records),
         elapsed_s=round(time.time() - t0, 1),
         generated=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
     if args.json_out:
@@ -318,11 +324,17 @@ def main(argv=None):
                   f"(#1512) or before the frames were corrected, so an edge strip is missing.",
                   flush=True)
     elif rc == 2:
+        # name WHAT could not be verified: the regions (with their reason) or the
+        # product-level cause, so a waiver is never set without seeing them
+        named = summary["unverified_text"]
         print(f"\nMOSAIC SKY GATE: COULD NOT VERIFY {args.field} -- "
               f"{summary['n_unverified']} product(s) could not be tied to the sky "
               f"(nothing measurable, too little of the product measured, or no "
               f"reference catalog; see above), and {summary['n_pass']} passed. A gate "
-              f"that measured nothing is not a passing gate.", flush=True)
+              f"that measured nothing is not a passing gate."
+              + (("\n  Not verified -- product, then its unmeasured regions [reason]:\n"
+                  + "\n".join(f"    {line}" for line in named.splitlines()))
+                 if named else ""), flush=True)
     else:
         print(f"\nMOSAIC SKY GATE: PASS for {args.field} -- {summary['n_pass']} "
               f"product(s) within {args.tol_mas:.0f} mas of the reference in every "

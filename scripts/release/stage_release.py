@@ -1786,6 +1786,13 @@ def gate_mosaic_sky(field, items, run_gate, override=None):
             named = (summary.get("failed") or []) + (summary.get("unverified") or [])
             if named:
                 what += " [" + ", ".join(named[:6]) + (", ..." if len(named) > 6 else "") + "]"
+            # which regions (and why each was not measured) made a product
+            # UNVERIFIED: the override must not be set without seeing them
+            unverified_text = summary.get("unverified_text")
+            if rc != 1 and unverified_text:
+                what += (".\n  Not verified -- product, then its unmeasured regions "
+                         "[reason]:\n" + "\n".join(
+                             f"    {line}" for line in unverified_text.splitlines()))
         if override["used"]:
             overridden = True
             record["per_instrument"][instrument]["overridden"] = True

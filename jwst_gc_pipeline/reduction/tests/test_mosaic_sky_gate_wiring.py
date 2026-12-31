@@ -275,3 +275,38 @@ def test_a_gate_script_that_crashes_without_output_is_unverified_not_pass(
     run = lambda instrument, products: (rc, summary)           # noqa: E731
     _, _, refusal, _ = sr.gate_mosaic_sky("cloudc", [_image("F182M")], run)
     assert refusal and "could NOT VERIFY" in refusal
+
+
+def test_an_unverified_refusal_names_the_unmeasured_regions_beside_the_override(capsys):
+    """An override must not be set blind: the refusal carries the products and
+    regions (with their reason) that could not be measured."""
+    text = ("jw02221-o002_f182m_i2d.fits -- img_vs_ref: r2-0 [no_tie], r2-1 [thin], "
+            "r3-3 [empty]")
+    summary = {"unverified": ["jw02221-o002_f182m_i2d.fits"], "unverified_text": text}
+    run, _ = _run({"nircam": 2}, summary)
+    _, _, refusal, record = sr.gate_mosaic_sky("cloudc", [_image("F182M")], run)
+    assert refusal
+    for part in ("r2-0 [no_tie]", "r2-1 [thin]", "r3-3 [empty]",
+                 "jw02221-o002_f182m_i2d.fits"):
+        assert part in refusal
+    assert _ENV in refusal and f"{_ENV}_REASON" in refusal
+    # the same text is on the record (through the summary) for the manifest
+    assert record["per_instrument"]["nircam"]["summary"]["unverified_text"] == text
+
+
+def test_a_withheld_miri_unverified_names_the_regions_too(capsys):
+    summary = {"unverified": ["miri_f770w_i2d.fits"],
+               "unverified_text": "miri_f770w_i2d.fits -- img_vs_ref: r0-0 [thin]"}
+    run, _ = _run({"miri": 2}, summary)
+    _, withheld, refusal, _ = sr.gate_mosaic_sky(
+        "cloudc", [_image("F182M"), _image("F770W")], run)
+    assert refusal is None
+    assert "r0-0 [thin]" in withheld["miri"]
+    assert "r0-0 [thin]" in capsys.readouterr().out
+
+
+def test_a_measured_fail_does_not_print_the_unverified_block():
+    summary = {"failed": ["x_i2d.fits"], "unverified_text": "x -- r0-0 [thin]"}
+    run, _ = _run({"nircam": 1}, summary)
+    _, _, refusal, _ = sr.gate_mosaic_sky("cloudc", [_image("F182M")], run)
+    assert "Not verified" not in refusal

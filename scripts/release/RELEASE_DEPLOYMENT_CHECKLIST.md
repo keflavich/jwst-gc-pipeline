@@ -168,13 +168,23 @@ python scripts/release/check_mosaic_sky_registration.py --field <f> --scan
   2) and refuses the field exactly as a measured FAIL does.  A catalog with no
   usable positions, or a product with no reference catalog at all, is also
   UNVERIFIED.  Residual images carry no stars; they are reported NOT CHECKABLE,
-  not passed.  Model images are checked.
+  not passed.  Model images are checked.  An UNVERIFIED verdict NAMES what was
+  not looked at, each region with its reason (`no_tie`: stars on both sides but
+  no coherent peak out to 30"; `thin`: fewer than 30 stars on one side; `empty`:
+  under 30% of the region has data) -- in the product's reasons, in the printed
+  `COULD NOT VERIFY` block, in the refusal `stage_release.py` prints beside the
+  override name, and in the JSON (`unmeasured_regions` per product,
+  `unverified_detail` / `unverified_text` in the summary).  Read them before
+  setting the override: a `no_tie` region next to a clean one can be a shift
+  larger than the 30" search window.
 - **Coverage report, next to the sky check.**  A mosaic laid out from a stale
   `S_REGION` (#1512) is cropped: corrected frames stick out past its pixel grid,
   an edge strip is missing, and every star that IS there is at the right
   position, so the sky check passes it.  For each science mosaic the script
   projects the outer pixel centres of every input frame (through the frame
-  GWCS, never the SIP header) onto the mosaic's own i2d grid and reports the
+  GWCS, never the SIP header; `reduction/s_region.frame_overhang_px`, the same
+  measurement `assert_mosaic_covers_frames` makes in the reduction, which
+  raises where this reports) onto the mosaic's own i2d grid and reports the
   maximum overhang in pixels and arcsec and the number of frames sticking out
   by more than 5 px (`photometry/mosaic_coverage.py`).  Frames are the exposures
   the release ships beside the mosaic, else the mosaic's `HDRTAB`/association

@@ -489,3 +489,106 @@ def test_cli_exit_codes_and_aggregate_record(tmp_path, sky, capsys):
     # nothing to check is refused, not passed
     assert cli.main(["--field", "synthetic", "--data-dir", str(tmp_path)]) == 2
     assert "COULD NOT VERIFY" in capsys.readouterr().out
+
+
+# --- UNVERIFIED names the regions it did not look at, with the reason ----------------------
+def test_unverified_arm_message_names_every_unmeasured_region_with_its_reason():
+    regs = ([_reg(f"r{i}", msr.OK, 15.0) for i in range(10)]
+            + [_reg("r_a", msr.NO_TIE), _reg("r_b", msr.THIN), _reg("r_c", msr.THIN),
+               _reg("r_d", msr.EMPTY), _reg("r_e", msr.NO_TIE), _reg("r_f", msr.EMPTY)])
+    arm = msr.summarize_arm(regs)
+    assert arm["verdict"] == msr.UNVERIFIED
+    text = " ".join(arm["reasons"])
+    for name, reason in [("r_a", "no_tie"), ("r_b", "thin"), ("r_c", "thin"),
+                         ("r_d", "empty"), ("r_e", "no_tie"), ("r_f", "empty")]:
+        assert f"{name} [{reason}]" in text
+    # and the JSON carries the same, one entry per region, each with its reason
+    assert {(u["name"], u["reason"]) for u in arm["unmeasured"]} == {
+        ("r_a", "no_tie"), ("r_b", "thin"), ("r_c", "thin"), ("r_d", "empty"),
+        ("r_e", "no_tie"), ("r_f", "empty")}
+    # the legend says what each reason means
+    assert "no_tie = " in text and "thin = " in text and "empty = " in text
+
+
+def test_nothing_measured_names_the_regions_too_including_ones_with_no_data():
+    regs = [_reg(f"r{i}", msr.NO_TIE) for i in range(3)] + [
+        _reg("r_nodata", msr.EMPTY, weight=0.0)]
+    arm = msr.summarize_arm(regs)
+    assert arm["verdict"] == msr.UNVERIFIED and arm["n_measured"] == 0
+    text = " ".join(arm["reasons"])
+    assert "nothing was checked" in text
+    for name in ("r0 [no_tie]", "r1 [no_tie]", "r2 [no_tie]", "r_nodata [empty]"):
+        assert name in text
+    assert {u["name"] for u in arm["unmeasured"]} == {"r0", "r1", "r2", "r_nodata"}
+
+
+def test_mostly_unmeasured_image_message_and_record_name_the_regions(tmp_path, sky):
+    """Stars only in the left half: the product's own UNVERIFIED reasons, its
+    flat ``unmeasured_regions`` and the printed lines all name the empty half."""
+    keep = sky["x"] < NPIX / 2
+    img = _write_image(tmp_path / "half_i2d.fits",
+                       _render(sky["x"][keep], sky["y"][keep], sky["flux"][keep]))
+    ref = _write_reference(tmp_path / "ref.fits", sky)
+    rec = _check(tmp_path, img, ref)
+    assert rec["verdict"] == msr.UNVERIFIED
+    reason_text = " ".join(rec["reasons"])
+    flat = rec["unmeasured_regions"]
+    assert flat and all(u["arm"] == "img_vs_ref" and u["reason"] in
+                        ("no_tie", "thin", "empty") for u in flat)
+    for u in flat:
+        assert f"{u['name']} [{u['reason']}]" in reason_text
+    assert {u["name"] for u in flat} >= {f"r{i}-{j}" for i in (2, 3) for j in range(4)}
+    printed = "\n".join(msr.format_record(rec))
+    for u in flat:
+        assert f"not measured {u['name']} [{u['reason']}]" in printed
+
+
+def test_describe_unverified_names_products_and_regions_and_caps_the_list():
+    recs = []
+    for k in range(8):
+        recs.append(dict(label=f"p{k}_i2d.fits", verdict=msr.UNVERIFIED,
+                         reasons=["img_vs_ref: ..."],
+                         unmeasured_regions=[dict(arm="img_vs_ref", name="r1-2",
+                                                  reason="no_tie", note=None),
+                                             dict(arm="img_vs_ref", name="r3-3",
+                                                  reason="thin", note=None)]))
+    recs.append(dict(label="noref.fits", verdict=msr.UNVERIFIED,
+                     reasons=["no reference catalog: nothing ties this product to the sky"],
+                     unmeasured_regions=[]))
+    recs.append(dict(label="fine.fits", verdict=msr.PASS, reasons=[], unmeasured_regions=[]))
+    text = msr.describe_unverified(recs, max_products=6)
+    assert "p0_i2d.fits -- img_vs_ref: r1-2 [no_tie], r3-3 [thin]" in text
+    assert "p5_i2d.fits" in text and "p6_i2d.fits" not in text
+    assert "and 3 more UNVERIFIED product(s)" in text      # 8 + noref = 9, 6 shown
+    assert "fine.fits" not in text
+    only_noref = msr.describe_unverified([recs[-2]])
+    assert "no reference catalog" in only_noref
+
+
+def test_cli_could_not_verify_line_and_json_name_the_unmeasured_regions(tmp_path, sky, capsys):
+    cli = _cli()
+    keep = sky["x"] < NPIX / 2
+    half = _write_image(tmp_path / "jw02221-o002_half_i2d.fits",
+                        _render(sky["x"][keep], sky["y"][keep], sky["flux"][keep]))
+    ref = _write_reference(tmp_path / "ref.fits", sky)
+    out = tmp_path / "agg.json"
+    rc = cli.main(["--field", "synthetic", "--refcat", ref, "--data-dir", str(tmp_path),
+                   "--record-dir", str(tmp_path / "rec"), "--image", half,
+                   "--json-out", str(out), "--no-coverage"])
+    text = capsys.readouterr().out
+    assert rc == 2
+    verdict_block = text[text.index("MOSAIC SKY GATE: COULD NOT VERIFY"):]
+    agg = json.loads(out.read_text())
+    flat = agg["products"][0]["unmeasured_regions"]
+    assert len(flat) >= 8
+    for u in flat:
+        # in the printed verdict block ...
+        assert f"{u['name']} [{u['reason']}]" in verdict_block
+    assert "jw02221-o002_half_i2d.fits" in verdict_block
+    # ... and in the JSON summary, per product and as text
+    detail = agg["summary"]["unverified_detail"]
+    assert detail[0]["label"] == "jw02221-o002_half_i2d.fits"
+    assert {(u["name"], u["reason"]) for u in detail[0]["unmeasured_regions"]} == {
+        (u["name"], u["reason"]) for u in flat}
+    assert all(f"{u['name']} [{u['reason']}]" in agg["summary"]["unverified_text"]
+               for u in flat)

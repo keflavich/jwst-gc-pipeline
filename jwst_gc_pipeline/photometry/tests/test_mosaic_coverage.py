@@ -327,3 +327,35 @@ def test_cli_a_mosaic_with_no_findable_frames_says_so_and_does_not_pass_with_a_l
     assert "NO INPUT FRAMES FOUND" in capsys.readouterr().out
     assert agg["products"][0]["coverage"]["verdict"] == "UNVERIFIED"
     assert rc == 2
+
+
+# ---- the reduction's own measurement (#1513) is the one used --------------------------
+
+def test_the_per_frame_measurement_is_the_reductions_own_function(tmp_path, frames):
+    from jwst_gc_pipeline.reduction import s_region
+    assert mc.frame_overhang_px is s_region.frame_overhang_px
+    assert mc.OVERHANG_COUNT_TOL_PX == s_region.MOSAIC_OVERHANG_TOL_PX == 5.0
+    ok, moved = frames
+    stale = _frame(tmp_path / "jw_moved_before.fits")
+    mosaic = _mosaic(tmp_path, [stale])
+    wcs, shape, scale = mc._mosaic_grid(mosaic)
+    direct = s_region.frame_overhang_px(moved, wcs, shape)
+    rec = mc.measure_coverage(mosaic, [moved])
+    assert rec["max_overhang_px"] == direct                       # px, unconverted
+    assert rec["max_overhang_arcsec"] == pytest.approx(direct * scale)
+    assert rec["n_overhanging"] == 1 and rec["worst"][0]["overhang_px"] == direct
+
+
+def test_the_report_does_not_raise_where_the_reductions_assertion_does(tmp_path, frames):
+    """Report by default: the same overhang that ``assert_mosaic_covers_frames``
+    raises on comes back here as numbers, and the record stays REPORT."""
+    from jwst_gc_pipeline.reduction import s_region
+    _, moved = frames
+    stale = _frame(tmp_path / "jw_moved_before.fits")
+    mosaic = _mosaic(tmp_path, [stale])
+    with pytest.raises(s_region.MosaicCoverageError):
+        s_region.assert_mosaic_covers_frames(mosaic, [moved])
+    rec = mc.coverage_record(mosaic, [moved], "caller", mosaic_sha="ab" * 32,
+                             record_dir=tmp_path / "rec")
+    assert rec["verdict"] == "REPORT" and rec["blocking"] is False
+    assert rec["n_overhanging"] == 1
