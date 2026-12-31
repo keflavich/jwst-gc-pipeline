@@ -304,6 +304,26 @@ def test_the_check_tolerates_a_few_pixels(tmp_path):
         sr.assert_mosaic_covers_frames(mosaic, frames, tol_px=worst / 2)
 
 
+def test_a_non_finite_footprint_is_a_failure(tmp_path, monkeypatch):
+    """``max(0., nan)`` is 0., which would read as a frame that fits."""
+    frame = _frame(tmp_path / 'a_destreak.fits')
+    mosaic = _mosaic(tmp_path / 'i2d.fits', [frame])
+    real = _gwcs(frame)
+
+    class OneBadCorner:
+        bounding_box = real.bounding_box
+
+        def __call__(self, x, y):
+            ra, dec = (np.array(v, float) for v in real(x, y))
+            ra[0] = np.nan
+            return ra, dec
+
+    sr.assert_mosaic_covers_frames(mosaic, [frame])
+    monkeypatch.setattr(sr, 'gwcs_from_file', lambda path: OneBadCorner())
+    with pytest.raises(ValueError, match='non-finite footprint'):
+        sr.assert_mosaic_covers_frames(mosaic, [frame])
+
+
 def test_a_module_mosaic_is_judged_on_its_own_frames(tmp_path):
     """An nrca mosaic does not cover the nrcb frames, and must not be asked to."""
     nrca = _frame(tmp_path / 'a_destreak.fits')

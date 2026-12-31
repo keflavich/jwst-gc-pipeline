@@ -23,13 +23,13 @@ RA0, DEC0 = 266.70, -28.55
 N = 400                                    # 25.2" on a side
 
 
-def _image(path, dec_offset_arcsec=0.):
+def _image(path, dec_offset_arcsec=0., shape=(N, N)):
     w = WCS(naxis=2)
     w.wcs.ctype = ['RA---TAN', 'DEC--TAN']
-    w.wcs.crpix = [N / 2 + 0.5] * 2
+    w.wcs.crpix = [shape[1] / 2 + 0.5, shape[0] / 2 + 0.5]
     w.wcs.crval = [RA0, DEC0 + dec_offset_arcsec / 3600.]
     w.wcs.cdelt = [-PIXSCALE, PIXSCALE]
-    hdu = fits.ImageHDU(np.zeros((N, N), 'f4'), header=w.to_header(), name='SCI')
+    hdu = fits.ImageHDU(np.zeros(shape, 'f4'), header=w.to_header(), name='SCI')
     fits.HDUList([fits.PrimaryHDU(), hdu]).writeto(path)
     return str(path)
 
@@ -98,6 +98,20 @@ def test_inert_when_the_mosaic_covers_its_frames(tmp_path):
     with_frames = _clean(t, images, tmp_path)
     assert with_frames == _clean(t, images, tmp_path, frames=None)
     assert with_frames[1] and with_frames[2]        # both mechanisms had work
+
+
+@pytest.mark.parametrize('x, y, on', [
+    (500., 500., True),
+    (-0.3, 500., True), (-0.7, 500., False),            # left
+    (1031.3, 500., True), (1031.7, 500., False),        # right
+    (500., -0.3, True), (500., -0.7, False),            # lower
+    (500., 1023.3, True), (500., 1023.7, False)])       # upper
+def test_a_frame_ends_at_the_outer_edge_of_its_pixels(tmp_path, x, y, on):
+    """A MIRI frame, 1032 px wide and 1024 px high.  Pixel centres are at whole
+    numbers, so the array spans -0.5 to 1031.5 in x and -0.5 to 1023.5 in y."""
+    frame = _image(tmp_path / 'frame_crf.fits', shape=(1024, 1032))
+    coords = WCS(fits.getheader(frame, 'SCI')).pixel_to_world([x], [y])
+    assert C._on_any_frame(coords, [frame]).tolist() == [on]
 
 
 def test_the_merge_passes_its_frames_except_in_cutout_runs():
