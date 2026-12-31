@@ -1203,3 +1203,18 @@ def test_build_joint_catalog_resets_the_flags_of_undetected_rows(
     assert counts['041']['f480m'] == dict.fromkeys(UNDETECTED_FLAGS[:3], 3)
     assert ('tile 040 f480m: sky_clean 3, satstar_gate_rejected 3, '
             'satclip_corrected 3, clip_fallback 3') in capsys.readouterr().out
+
+
+def test_build_joint_catalog_names_the_tile_without_a_mask_column(tmp_path):
+    in_dir = tmp_path / 'tiles'
+    in_dir.mkdir()
+    for obsid, dec0 in (('040', -29.10), ('041', -29.30)):
+        path = in_dir / f'{M8_STEM}_o{obsid}.fits'
+        ra, dec = _grid_tile_coords(266.30, dec0, nx=3, ny=2)
+        _write_m8_tile(path, ra, dec, [True] * 6, [2] * 6)
+        t = _add_flag_columns(Table.read(path))
+        if obsid == '041':
+            t.remove_column('mask_f480m')
+        t.write(path, overwrite=True)
+    with pytest.raises(KeyError, match='tile 041 .*mask_f480m'):
+        TJC.build_joint_catalog(str(in_dir), tile_kind='m8_dedup')
