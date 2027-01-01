@@ -296,6 +296,66 @@ def _tolerated_inherited_bulk(rec):
     return out
 
 
+def _pool_member_key(item, detector):
+    """``(visit, exposure, vgroup, detector)`` as strings.
+
+    Strings, so that ``2`` and ``"2"`` are one exposure; ``None`` stays ``None``
+    so a missing key never equals a present one.  The offsets-table row a
+    correction lands on is keyed by these (plus the filter, which a record holds
+    one of), which is what ``pool_corrections_to_table_granularity`` groups by.
+    """
+    def _s(value):
+        return None if value is None else str(value).strip()
+    return (_s(item.get("visit")), _s(item.get("exposure")),
+            _s(item.get("vgroup")), _s(detector))
+
+
+def _tested_corrections(rec):
+    """``(items, pooling)`` -- the list m2 floored, rebuilt from its record.
+
+    m2 writes ``corrections`` (one per DETECTOR) and then, on the module-locked
+    channel, pools them to the granularity of the offsets table before it applies
+    the floor (``cataloging._record_pooling``, ``astrometry_checkpoint.
+    pool_corrections_to_table_granularity``).  A module-family row can only
+    express the part the detectors share, so the per-detector remainder is
+    discarded ON PURPOSE (issue #697) and is not something the run was ever
+    obliged to apply.  The record keeps both the raw list and a ``pooling``
+    block naming each pooled group, so the list the floor was applied to is
+    recoverable:
+
+    * every ``pooling.groups`` entry -- the pooled vector, which is what the
+      caller floored -- and
+    * every raw correction that no group covers: a detector that owned its row
+      alone is passed through unpooled (it is not written to ``groups``, which
+      lists only merged entries), and so is a bulk tie.
+
+    A raw correction is covered by a group when its (visit, exposure, vgroup,
+    detector) is one of the group's ``pooled_from`` detectors.  Anything that
+    does not match is left in the uncovered set, which is the direction that can
+    only ADD to what is tested.
+
+    ``pooling`` is ``None`` for a record without a usable ``pooling.groups``
+    (no block, or no group entries), and ``items`` is then the raw list exactly
+    as before.  Otherwise ``pooling`` is ``(n_raw, n_groups, n_uncovered)``.
+    """
+    raw = list(rec.get("corrections") or [])
+    block = rec.get("pooling")
+    listed = block.get("groups") if isinstance(block, dict) else None
+    groups = ([g for g in listed if isinstance(g, dict)]
+              if isinstance(listed, list) else [])
+    if not groups:
+        return raw, None
+    covered = set()
+    for group in groups:
+        members = group.get("pooled_from")
+        if isinstance(members, (list, tuple)):
+            covered.update(_pool_member_key(group, m) for m in members)
+    uncovered = [c for c in raw
+                 if c.get("module") is None
+                 or _pool_member_key(c, c.get("module")) not in covered]
+    return groups + uncovered, (len(raw), len(groups), len(uncovered))
+
+
 def _actionable_corrections(rec):
     """The corrections in an m2 record that the run was obliged to APPLY.
 
@@ -309,6 +369,14 @@ def _actionable_corrections(rec):
     floor the record itself carries, with the whole-consensus tie to the
     reference catalog exempt from the floor exactly as
     ``cataloging._is_whole_consensus_shift`` has it.
+
+    The caller floors the POOLED list, not the raw per-detector one, so when the
+    record carries a ``pooling`` block this reads ``_tested_corrections``: the
+    pooled group vectors plus the raw corrections no group covers (issue #1527:
+    sgrb2 F150W has 8 raw corrections >= 4.0 mas against a 4.0 floor and 0
+    pooled ones, and m2 passed).  A record with no ``pooling`` block is read as
+    before.  The items returned are then the group dicts (which carry
+    ``pooled_from``) and the uncovered raw corrections.
 
     Unreadable is COUNTED, where the caller raises: a correction with no finite
     on-sky magnitude cannot be shown to be sub-floor, and a gate that drops what
@@ -324,7 +392,7 @@ def _actionable_corrections(rec):
     floor = 0.0 if floor is None else floor
     tolerated = _tolerated_inherited_bulk(rec)
     out = []
-    for corr in rec.get("corrections") or []:
+    for corr in _tested_corrections(rec)[0]:
         if corr in tolerated:
             continue
         mag = _magnitude(corr)
@@ -332,6 +400,23 @@ def _actionable_corrections(rec):
                 or mag is None or mag >= floor):
             out.append(corr)
     return out
+
+
+def _describe_correction(corr):
+    """One line naming a correction the gate tested, for the report.
+
+    A pooled group is named as one, with the detectors it was pooled from: it
+    has no ``source`` (``_record_pooling`` does not write one), and printing it
+    as if it were a per-detector measurement would misstate what was tested.
+    """
+    where = (f"visit {corr.get('visit')} exp {corr.get('exposure')} "
+             f"{corr.get('module')}")
+    size = (f"({corr.get('dra_onsky_mas')}, {corr.get('ddec_onsky_mas')}) mas")
+    members = corr.get("pooled_from")
+    if isinstance(members, (list, tuple)):
+        return (f"{where} {size} [pooled mean of {','.join(map(str, members))}"
+                f", max pair sep {corr.get('max_pair_sep_mas')} mas]")
+    return f"{where} {size} [{corr.get('source')}]"
 
 
 def _unapplied_correcting(current, by_key, overall):
@@ -864,12 +949,17 @@ def main(argv=None):
         print(f"    {len(witnesses)} frozen record(s) were written AFTER it "
               f"({ran_on}), so the chain went on rather than stopping for the "
               f"regeneration {info['stage']} asked for.")
+        pooling = _tested_corrections(rec)[1]
+        if pooling is not None:
+            n_raw, n_groups, n_uncovered = pooling
+            print(f"    m2 pooled its {n_raw} per-detector correction(s) to "
+                  f"offsets-table rows before flooring them, so this counts "
+                  f"the {n_groups} pooled vector(s) and {n_uncovered} "
+                  f"correction(s) pooling left alone, as m2 tested them -- "
+                  f"not the per-detector list.")
         for corr in sorted(corrections,
                            key=lambda c: -(_magnitude(c) or math.inf))[:4]:
-            print(f"    largest: visit {corr.get('visit')} exp "
-                  f"{corr.get('exposure')} {corr.get('module')} "
-                  f"({corr.get('dra_onsky_mas')}, {corr.get('ddec_onsky_mas')}) "
-                  f"mas [{corr.get('source')}]")
+            print(f"    largest: {_describe_correction(corr)}")
         large = [c for c in corrections if _is_inherited_bulk(c)]
         if large:
             print(f"    {len(large)} of these are inherited-bulk term(s) at or "
