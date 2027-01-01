@@ -297,17 +297,18 @@ def _tolerated_inherited_bulk(rec):
 
 
 def _pool_member_key(item, detector):
-    """``(visit, exposure, vgroup, detector)`` as strings.
+    """``(visit, exposure, vgroup, filtername, detector)`` as strings.
 
     Strings, so that ``2`` and ``"2"`` are one exposure; ``None`` stays ``None``
     so a missing key never equals a present one.  The offsets-table row a
-    correction lands on is keyed by these (plus the filter, which a record holds
-    one of), which is what ``pool_corrections_to_table_granularity`` groups by.
+    correction lands on is keyed by the same things (the table's ``Filter`` and
+    ``Module`` columns included), which is what
+    ``pool_corrections_to_table_granularity`` groups by.
     """
     def _s(value):
         return None if value is None else str(value).strip()
     return (_s(item.get("visit")), _s(item.get("exposure")),
-            _s(item.get("vgroup")), _s(detector))
+            _s(item.get("vgroup")), _s(item.get("filtername")), _s(detector))
 
 
 def _tested_corrections(rec):
@@ -330,13 +331,23 @@ def _tested_corrections(rec):
       lists only merged entries), and so is a bulk tie.
 
     A raw correction is covered by a group when its (visit, exposure, vgroup,
-    detector) is one of the group's ``pooled_from`` detectors.  Anything that
-    does not match is left in the uncovered set, which is the direction that can
-    only ADD to what is tested.
+    filtername, detector) is one of the group's ``pooled_from`` detectors.
+    Anything that does not match is left in the uncovered set, which is the
+    direction that can only ADD to what is tested.
 
-    ``pooling`` is ``None`` for a record without a usable ``pooling.groups``
-    (no block, or no group entries), and ``items`` is then the raw list exactly
-    as before.  Otherwise ``pooling`` is ``(n_raw, n_groups, n_uncovered)``.
+    A group is used only if at least one of its members matched a raw
+    correction.  Records written before 2026-08-19 name their groups without a
+    ``visit`` (11 of them on disk, e.g. cloudc F182M untokened: 49 raw
+    corrections, 19 groups), so no member can be matched; adding those groups on
+    top of the whole raw list would test vectors that are averages of
+    corrections already in the list, and the report would say pooling left all
+    49 alone.  A group with no matched member is dropped, and a record in which
+    none matched is read raw, as if it carried no pooling block.
+
+    ``pooling`` is ``None`` when there is no usable group (no block, no group
+    entries, or none that matched), and ``items`` is then the raw list exactly
+    as before.  Otherwise ``pooling`` is ``(n_raw, n_groups, n_uncovered)``
+    counting the groups that matched.
     """
     raw = list(rec.get("corrections") or [])
     block = rec.get("pooling")
@@ -345,15 +356,23 @@ def _tested_corrections(rec):
               if isinstance(listed, list) else [])
     if not groups:
         return raw, None
-    covered = set()
+    raw_keys = [None if c.get("module") is None
+                else _pool_member_key(c, c.get("module")) for c in raw]
+    present = {k for k in raw_keys if k is not None}
+    matched = []
     for group in groups:
         members = group.get("pooled_from")
-        if isinstance(members, (list, tuple)):
-            covered.update(_pool_member_key(group, m) for m in members)
-    uncovered = [c for c in raw
-                 if c.get("module") is None
-                 or _pool_member_key(c, c.get("module")) not in covered]
-    return groups + uncovered, (len(raw), len(groups), len(uncovered))
+        keys = ({_pool_member_key(group, m) for m in members}
+                if isinstance(members, (list, tuple)) else set())
+        if keys & present:
+            matched.append((group, keys))
+    if not matched:
+        return raw, None
+    covered = set().union(*(keys for _group, keys in matched))
+    uncovered = [c for c, k in zip(raw, raw_keys)
+                 if k is None or k not in covered]
+    return ([group for group, _keys in matched] + uncovered,
+            (len(raw), len(matched), len(uncovered)))
 
 
 def _actionable_corrections(rec):
@@ -374,9 +393,10 @@ def _actionable_corrections(rec):
     record carries a ``pooling`` block this reads ``_tested_corrections``: the
     pooled group vectors plus the raw corrections no group covers (issue #1527:
     sgrb2 F150W has 8 raw corrections >= 4.0 mas against a 4.0 floor and 0
-    pooled ones, and m2 passed).  A record with no ``pooling`` block is read as
-    before.  The items returned are then the group dicts (which carry
-    ``pooled_from``) and the uncovered raw corrections.
+    pooled ones, and m2 passed).  A record with no ``pooling`` block, or whose
+    groups match none of its raw corrections (the pre-2026-08-19 schema has no
+    group ``visit``), is read as before.  The items returned are otherwise the
+    group dicts (which carry ``pooled_from``) and the uncovered raw corrections.
 
     Unreadable is COUNTED, where the caller raises: a correction with no finite
     on-sky magnitude cannot be shown to be sub-floor, and a gate that drops what
