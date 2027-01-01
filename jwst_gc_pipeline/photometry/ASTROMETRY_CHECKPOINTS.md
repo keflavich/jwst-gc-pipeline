@@ -161,7 +161,12 @@ new m2). The floor is read from the record's own
 `_floor_actionable_corrections` filters the list -- a field at a standing floor
 (cloudc, sgrc: 8.0 mas) passes with a non-empty `corrections`. The
 consensus->reference tie is exempt from the floor here for the same reason it is
-exempt there.
+exempt there. On the module-locked channel m2 pools the per-detector corrections
+to the offsets table's rows before it floors them, and records the groups in the
+record's `pooling` block; the gate floors that same list (the pooled vectors, plus
+every raw correction no group covers) and not the per-detector `corrections`, so a
+field whose detectors straddle the floor but whose pooled vectors do not is not
+refused (issue #1527). A record with no `pooling` block is floored raw.
 
 A typo in the variable enforces at the **stage** — anything that is not exactly
 `release` is read as `stage`, so a misspelling costs a stopped chain rather than

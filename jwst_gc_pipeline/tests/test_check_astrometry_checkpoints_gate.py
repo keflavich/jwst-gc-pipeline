@@ -790,15 +790,24 @@ def test_an_overridden_FAILURE_is_still_reported_once(gate, tmp_path, capsys):
 # m2 measured corrections and nothing applied them (issue #746)
 # ---------------------------------------------------------------------------
 
-def _m2(tmp_path, name, date, corrections, floor_mas=0.0, passed=True):
-    """A correcting-stage record carrying what m2 measured."""
+def _m2(tmp_path, name, date, corrections, floor_mas=0.0, passed=True,
+        pooling=None):
+    """A correcting-stage record carrying what m2 measured.
+
+    ``pooling`` is the ``record['pooling']`` block m2 writes when it pools the
+    per-detector corrections to the offsets table's granularity; omitted, the
+    record has none.
+    """
     d = tmp_path / 'fld' / 'astrometry_checkpoints'
     d.mkdir(parents=True, exist_ok=True)
-    (d / name).write_text(json.dumps(dict(
+    doc = dict(
         stage='m2', passed=passed, correcting=True, failures=[],
         unverified_blocking=[], date=date, corrections=list(corrections),
         tolerances=dict(correction_floor_mas=floor_mas,
-                        correction_floor_source='default'))))
+                        correction_floor_source='default'))
+    if pooling is not None:
+        doc['pooling'] = pooling
+    (d / name).write_text(json.dumps(doc))
     return d / name
 
 
@@ -1414,3 +1423,297 @@ def test_a_tolerated_term_does_not_hide_a_per_exposure_one(gate, tmp_path,
     out = capsys.readouterr().out
     assert '1 correction(s) at or above' in out, out
     assert 'INHERITED BULK NOT APPLIED' in out, out
+
+
+# --------------------------------------------------------------------------
+# m2 floors the POOLED corrections; the gate must read the same list (#1527)
+#
+# sgrb2's module-locked offsets table has module-family rows, so m2 pools the
+# per-detector corrections to one vector per (visit, exposure, vgroup, module)
+# BEFORE it applies the correction floor, and records the groups in
+# `record['pooling']`.  Flooring the raw per-detector list instead refused a
+# field whose m2 had passed: F150W has 8 raw corrections >= 4.0 mas and 0 pooled
+# ones.  The fixtures below are excerpts of that record
+# (checkpoint_m2_F150W_o001_latest.json, 2026-12-21; vgroup 13101, exposure 17),
+# rounded to 0.01 mas; the pooled vector is recomputed from the rounded members.
+
+def _det(module, dra, ddec, exposure=17, **kw):
+    """One per-detector sgrb2 F150W correction, as m2 writes it."""
+    c = dict(visit='jw05365001001', exposure=exposure, module=module,
+             filtername='F150W', vgroup='13101', dra_onsky_mas=dra,
+             ddec_onsky_mas=ddec, dec_deg=-28.4, source='m2 visit-consensus')
+    c.update(kw)
+    return c
+
+
+def _pooled(members, module):
+    """The ``pooling.groups`` entry m2 writes for ``members``
+    (``cataloging._record_pooling``): the mean vector, and no ``source``."""
+    dra = sum(m['dra_onsky_mas'] for m in members) / len(members)
+    ddec = sum(m['ddec_onsky_mas'] for m in members) / len(members)
+    return dict(module=module, filtername=members[0]['filtername'],
+                visit=members[0]['visit'], exposure=members[0]['exposure'],
+                vgroup=members[0]['vgroup'],
+                pooled_from=[m['module'] for m in members], n=len(members),
+                stat='mean', spread_mas=1.0, max_pair_sep_mas=1.0,
+                dra_onsky_mas=dra, ddec_onsky_mas=ddec)
+
+
+def _pooling(n_before, groups, n_after=None):
+    return dict(n_before=n_before,
+                n_after=len(groups) if n_after is None else n_after,
+                offsets_table='Offsets_JWST_Brick5365_VIRAC2locked.csv',
+                groups=list(groups))
+
+
+#: raw nrca4 is 4.32 mas against the 4.0 floor; the four pool to 2.55 mas.
+_NRCA_17 = [_det('nrca1', -2.04, 0.32), _det('nrca2', -0.15, 3.31),
+            _det('nrca3', -1.22, 1.66), _det('nrca4', -3.96, 1.74)]
+#: raw nrcb1 is 4.83 and nrcb2 3.85; the four pool to 3.67 mas.
+_NRCB_17 = [_det('nrcb1', -4.24, 2.32), _det('nrcb2', -3.54, 1.51),
+            _det('nrcb3', -2.33, 2.07), _det('nrcb4', -2.63, 1.42)]
+
+
+def _sgrb2_rec(extra=(), groups=None, floor_mas=4.0, with_pooling=True):
+    """An sgrb2-F150W-shaped m2 record: two pooled groups plus ``extra`` raw
+    corrections that no group covers."""
+    raw = _NRCA_17 + _NRCB_17 + list(extra)
+    groups = ([_pooled(_NRCA_17, 'nrca'), _pooled(_NRCB_17, 'nrcb')]
+              if groups is None else groups)
+    rec = dict(stage='m2', corrections=raw,
+               tolerances=dict(correction_floor_mas=floor_mas))
+    if with_pooling:
+        rec['pooling'] = _pooling(len(raw), groups,
+                                  n_after=len(groups) + len(extra))
+    return rec
+
+
+def test_pooled_values_under_the_floor_are_not_actionable(gate):
+    """Raw values straddle the 4.0 floor (4.32 and 4.83) and the pooled ones do
+    not (2.55, 3.67): m2 passed, so there is nothing the run failed to apply."""
+    rec = _sgrb2_rec()
+    raw_over = [c for c in rec['corrections']
+                if gate._magnitude(c) >= 4.0]
+    assert len(raw_over) == 2, 'the fixture must straddle the floor'
+    assert gate._actionable_corrections(rec) == []
+
+
+def test_the_same_record_without_pooling_is_read_as_before(gate):
+    """No `pooling` block: the raw list is floored exactly as it always was."""
+    rec = _sgrb2_rec(with_pooling=False)
+    out = gate._actionable_corrections(rec)
+    assert sorted(c['module'] for c in out) == ['nrca4', 'nrcb1']
+
+
+@pytest.mark.parametrize('block', [None, {}, {'groups': []},
+                                   {'groups': 'junk'}, 'junk',
+                                   {'groups': ['junk', 3]}])
+def test_an_unusable_pooling_block_falls_back_to_the_raw_list(gate, block):
+    """A pooling block that names no group is not evidence of any pooling."""
+    rec = _sgrb2_rec(with_pooling=False)
+    if block is not None:
+        rec['pooling'] = block
+    assert sorted(c['module'] for c in gate._actionable_corrections(rec)) \
+        == ['nrca4', 'nrcb1']
+
+
+def test_a_pooled_group_over_the_floor_is_actionable(gate):
+    """One pooled vector at or above the floor is a correction m2 had to apply.
+    What is returned is the GROUP, not its members."""
+    hot = [_det('nrcb1', -4.6, 2.4, exposure=18),
+           _det('nrcb2', -4.4, 2.2, exposure=18)]
+    rec = _sgrb2_rec(groups=[_pooled(_NRCA_17, 'nrca'),
+                             _pooled(_NRCB_17, 'nrcb'),
+                             _pooled(hot, 'nrcb')])
+    rec['corrections'] = rec['corrections'] + hot
+    out = gate._actionable_corrections(rec)
+    assert [c['pooled_from'] for c in out] == [['nrcb1', 'nrcb2']]
+    assert gate._magnitude(out[0]) >= 4.0
+    assert out[0]['exposure'] == 18
+
+
+def test_a_correction_no_group_covers_is_floored_on_its_own(gate):
+    """A detector that owned its table row alone is passed through unpooled by
+    m2 and is not written to `pooling.groups`; it must still be tested."""
+    lone_hot = _det('nrcb1', -4.0, 2.4, exposure=10)           # 4.66 mas
+    lone_cold = _det('nrca4', -1.5, 1.5, exposure=9)           # 2.12 mas
+    rec = _sgrb2_rec(extra=[lone_hot, lone_cold])
+    assert gate._actionable_corrections(rec) == [lone_hot]
+
+
+@pytest.mark.parametrize('key, value', [('exposure', 18), ('vgroup', '13102'),
+                                        ('visit', 'jw05365001002'),
+                                        ('filtername', 'F182M')])
+def test_a_member_is_matched_on_visit_exposure_vgroup_and_detector(
+        gate, key, value):
+    """The same detector of a DIFFERENT exposure, vgroup, visit or filter is not
+    one of the group's members: covering it on the detector name alone would
+    hide a real correction behind an unrelated pool.  (The detector half of the
+    key is `test_a_member_is_matched_on_the_detector_too`.)"""
+    other = _det('nrca4', -3.96, 1.74, **{key: value})         # 4.33 mas
+    rec = _sgrb2_rec(extra=[other])
+    assert gate._actionable_corrections(rec) == [other]
+
+
+def test_a_member_is_matched_on_the_detector_too(gate):
+    """A different DETECTOR in the same (visit, exposure, vgroup, filter) is not
+    one of the group's members either.  Keying on the row alone would let the
+    lone nrcb1 above the floor hide behind the sub-floor nrca pool beside it."""
+    pair = [_det('nrca1', -2.04, 0.32, exposure=9),
+            _det('nrca4', -1.50, 1.60, exposure=9)]
+    lone = _det('nrcb1', -4.00, 2.40, exposure=9)              # 4.66 mas
+    raw = pair + [lone]
+    rec = dict(stage='m2', corrections=raw,
+               tolerances=dict(correction_floor_mas=4.0),
+               pooling=_pooling(len(raw), [_pooled(pair, 'nrca')], n_after=2))
+    assert gate._actionable_corrections(rec) == [lone]
+
+
+def test_a_member_is_matched_whatever_the_int_or_str_spelling(gate):
+    """JSON round-trips keep 17 an int, but a hand-edited or older record may
+    spell it '17'; that is still the same exposure."""
+    rec = _sgrb2_rec()
+    for c in rec['corrections']:
+        c['exposure'] = str(c['exposure'])
+    assert gate._actionable_corrections(rec) == []
+
+
+def test_the_reference_tie_is_still_exempt_in_a_pooled_record(gate):
+    """The whole-consensus tie to the reference catalog is not pooled (it has no
+    exposure and no module) and is never floored away."""
+    tie = _det(None, 2.0, 1.0, exposure=None,
+               source='m2 consensus->reference (contrast>2900)')
+    rec = _sgrb2_rec(extra=[tie])
+    assert gate._actionable_corrections(rec) == [tie]
+
+
+def test_an_unreadable_pooled_vector_is_counted(gate):
+    """Unreadable is counted for a pooled group exactly as for a raw one."""
+    group = _pooled(_NRCA_17, 'nrca')
+    group['dra_onsky_mas'] = None
+    rec = _sgrb2_rec(groups=[group, _pooled(_NRCB_17, 'nrcb')])
+    assert gate._actionable_corrections(rec) == [group]
+
+
+def test_a_tolerated_inherited_bulk_term_is_still_tolerated_when_pooled(gate):
+    """An inherited-bulk term under the cap is never a demand, pooling or not."""
+    rec = _sgrb2_rec(extra=[_inherited(-10.4, 5.1)])
+    assert gate._actionable_corrections(rec) == []
+    rec = _sgrb2_rec(extra=[_inherited(-40.0, 12.0)])
+    assert len(gate._actionable_corrections(rec)) == 1
+
+
+def test_a_field_whose_m2_passed_after_pooling_is_not_refused(gate, tmp_path):
+    """The #1527 case end to end: the chain went on past an m2 that measured
+    per-detector values over the floor, and pooling brought them under it."""
+    rec = _sgrb2_rec()
+    _m2(tmp_path, 'checkpoint_m2_F150W_o001_latest.json',
+        '2026-12-21T05:57:13Z', rec['corrections'], floor_mas=4.0,
+        pooling=rec['pooling'])
+    _dated(tmp_path, 'checkpoint_m3_F150W_o001_latest.json', True,
+           '2026-12-22T00:00:00Z')
+    assert gate.main(['--field', 'fld']) == 0
+
+
+def test_the_same_record_without_its_pooling_block_is_still_refused(
+        gate, tmp_path):
+    """Control for the test above: the refusal it avoids is the raw-list one."""
+    rec = _sgrb2_rec(with_pooling=False)
+    _m2(tmp_path, 'checkpoint_m2_F150W_o001_latest.json',
+        '2026-12-21T05:57:13Z', rec['corrections'], floor_mas=4.0)
+    _dated(tmp_path, 'checkpoint_m3_F150W_o001_latest.json', True,
+           '2026-12-22T00:00:00Z')
+    assert gate.main(['--field', 'fld']) == 1
+
+
+def test_the_report_names_the_pooled_vector_that_was_tested(gate, tmp_path,
+                                                            capsys):
+    """The 'largest' lines must show what the floor was applied to.  A pooled
+    group has no `source`, and a per-detector value that m2 never floored must
+    not be listed as the offender."""
+    hot = [_det('nrcb1', -4.6, 2.4, exposure=18),
+           _det('nrcb2', -4.4, 2.2, exposure=18)]
+    rec = _sgrb2_rec(groups=[_pooled(_NRCA_17, 'nrca'),
+                             _pooled(_NRCB_17, 'nrcb'), _pooled(hot, 'nrcb')])
+    raw = rec['corrections'] + hot
+    pooling = _pooling(len(raw), rec['pooling']['groups'], n_after=3)
+    _m2(tmp_path, 'checkpoint_m2_F150W_o001_latest.json',
+        '2026-12-21T05:57:13Z', raw, floor_mas=4.0, pooling=pooling)
+    _dated(tmp_path, 'checkpoint_m3_F150W_o001_latest.json', True,
+           '2026-12-22T00:00:00Z')
+    assert gate.main(['--field', 'fld']) == 1
+    out = capsys.readouterr().out
+    assert '1 correction(s) at or above' in out, out
+    assert 'm2 pooled its 10 per-detector correction(s)' in out, out
+    assert '3 pooled vector(s) and 0 correction(s) pooling left alone' in out, out
+    assert 'pooled mean of nrcb1,nrcb2' in out, out
+    assert '[None]' not in out, out
+    # The 4.83 mas nrcb1 of the sub-floor group was never floored by m2.
+    assert '-4.24' not in out, out
+
+
+# --------------------------------------------------------------------------
+# Pre-2026-08-19 pooling blocks: groups carry no `visit` (#1528 review)
+#
+# 11 records on disk were written before `_record_pooling` learned to put the
+# visit in each group (cloudc F182M/F187N/F212N untokened, cloudef F480M, gc2211
+# F200W o046/o049/o050, sgrc F115W/F162M, sickle F187N/F210M).  No raw
+# correction can be matched to such a group, so the gate must read them raw, as
+# it did before pooling was understood, and not test the groups on top of the
+# whole raw list.  The fixture is an excerpt of cloudc F182M
+# (checkpoint_m2_F182M_latest.json, 2026-08-06): two detectors of visit '1' and
+# one of visit '2', bare visit numbers, and a group with no `visit` key.
+
+def _legacy_rec(floor_mas=2.0):
+    raw = [_det('nrca1', 2.73, -0.11, visit='1', exposure=1, vgroup='06201',
+                filtername='F182M'),
+           _det('nrca2', 3.19, 0.45, visit='1', exposure=1, vgroup='06201',
+                filtername='F182M'),
+           _det('nrca2', 0.63, -2.00, visit='2', exposure=1, vgroup='06201',
+                filtername='F182M')]
+    group = dict(module='nrca', filtername='F182M', exposure=1, vgroup='06201',
+                 pooled_from=['nrca1', 'nrca2'], n=2, stat='median',
+                 spread_mas=0.49, dra_onsky_mas=2.96, ddec_onsky_mas=0.17)
+    assert 'visit' not in group
+    return dict(stage='m2', corrections=raw,
+                tolerances=dict(correction_floor_mas=floor_mas),
+                pooling=_pooling(len(raw), [group], n_after=2)), group
+
+
+def test_a_legacy_pooling_block_is_read_raw_not_raw_plus_groups(gate):
+    """All three raw corrections are at or above the 2.0 floor, and so is the
+    legacy group's vector (2.97 mas).  Adding the group to the raw list would
+    give four; the record reads as the three raw ones it always did."""
+    rec, group = _legacy_rec()
+    out = gate._actionable_corrections(rec)
+    assert out == rec['corrections']
+    assert group not in out
+    assert gate._tested_corrections(rec) == (rec['corrections'], None)
+
+
+def test_a_legacy_group_beside_a_matched_one_is_dropped(gate):
+    """Only a group some member of which matched a raw correction is used."""
+    rec = _sgrb2_rec()
+    legacy = dict(module='nrca', filtername='F150W', exposure=3,
+                  vgroup='13101', pooled_from=['nrca1', 'nrca2'], n=2,
+                  stat='median', spread_mas=0.5, dra_onsky_mas=9.0,
+                  ddec_onsky_mas=9.0)
+    rec['pooling']['groups'].append(legacy)
+    items, pooling = gate._tested_corrections(rec)
+    assert legacy not in items
+    assert pooling == (len(rec['corrections']), 2, 0)
+    assert gate._actionable_corrections(rec) == []
+
+
+def test_the_report_does_not_claim_pooling_for_a_legacy_record(gate, tmp_path,
+                                                               capsys):
+    rec, _group = _legacy_rec()
+    _m2(tmp_path, 'checkpoint_m2_F182M_latest.json', '2026-08-06T04:02:54Z',
+        rec['corrections'], floor_mas=2.0, pooling=rec['pooling'])
+    _dated(tmp_path, 'checkpoint_m3_F182M_latest.json', True,
+           '2026-08-07T00:00:00Z')
+    assert gate.main(['--field', 'fld']) == 1
+    out = capsys.readouterr().out
+    assert '3 correction(s) at or above' in out, out
+    assert 'm2 pooled its' not in out, out
+    assert 'pooled mean of' not in out, out
