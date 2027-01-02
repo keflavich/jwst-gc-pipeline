@@ -738,3 +738,38 @@ def test_nan_skycoord_ref_raises_valueerror():
     t['skycoord_ref'] = SkyCoord(ra=ra * u.deg, dec=sc.dec)
     with pytest.raises(ValueError, match='non-finite'):
         dc.flag_complementary_splits(t)
+
+
+def _with_limits(t, limits):
+    """Add ``mag_vega_ulim_<band>`` columns as the m8 forced fill writes them."""
+    for b, mag in limits.items():
+        t[f'mag_vega_ulim_{b}'] = mag
+    return t
+
+
+def test_upper_limit_columns_are_not_bands():
+    t = _with_limits(_build([_row(0.0, 0.0, f187n=(15.0, True))]),
+                     dict(f187n=[20.0], f405n=[18.0]))
+    assert dc.real_bands(t) == ['f405n', 'f187n']
+
+
+def test_different_upper_limits_do_not_block_a_merge(tmp_path):
+    # one star, two rows 40 mas apart with the same F187N magnitude; the depth
+    # of the two fits differs by 0.5 mag
+    t = _with_limits(_build([_row(0.0, 0.0, f187n=(15.0, True)),
+                             _row(0.0, 0.04 / 3600., f187n=(15.02, True))]),
+                     dict(f187n=[20.0, 20.5]))
+    out = _run(tmp_path, t)
+    assert list(out['n_merged']) == [2]
+
+
+def test_upper_limit_follows_the_row_that_supplies_the_band(tmp_path):
+    # row 0 is the primary (two bands); row 1 has the better F187N fit
+    t = _with_limits(_build([_row(0.0, 0.0, f187n=(15.0, True), f405n=(14.0, True)),
+                             _row(0.0, 0.04 / 3600., f187n=(15.02, True))],
+                            emag={(0, 'f187n'): 0.05, (1, 'f187n'): 0.01}),
+                     dict(f187n=[20.0, 20.05], f405n=[18.0, 18.04]))
+    out = _run(tmp_path, t)
+    assert list(out['mag_vega_f187n']) == [15.02]
+    assert list(out['mag_vega_ulim_f187n']) == [20.05]
+    assert list(out['mag_vega_ulim_f405n']) == [18.0]

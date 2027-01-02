@@ -86,12 +86,16 @@ def _arr(t, name, fill=np.nan, dtype=float):
 
 
 def real_bands(tbl):
-    """Real (non-synthetic) photometric bands present, via mag_vega_ columns."""
+    """Real (non-synthetic) photometric bands present, via mag_vega_ columns.
+
+    ``mag_vega_ulim_<band>`` (the limit ``forced_fill`` writes for every fitted
+    row) belongs to ``<band>`` and is not a band of its own.
+    """
     out = []
     for c in tbl.colnames:
         if c.startswith('mag_vega_'):
             b = c[len('mag_vega_'):]
-            if b not in SYNTHETIC:
+            if b not in SYNTHETIC and not b.startswith('ulim_'):
                 out.append(b)
     return out
 
