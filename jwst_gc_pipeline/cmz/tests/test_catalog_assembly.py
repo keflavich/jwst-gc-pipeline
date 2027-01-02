@@ -105,51 +105,34 @@ def test_missing_coords_raises(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Vectorized _dedup_cross_field: equivalence against the ORIGINAL pure-Python
-# union-find + np.unique/np.where algorithm it replaced (O(N^2), correct but
-# unusable at 10678 scale).  Kept here, frozen, purely as a reference oracle.
+# _dedup_cross_field: equivalence against a slow, literal implementation of the
+# cluster rule (separation matrix, every pair closest first, python sets).
 # ---------------------------------------------------------------------------
 def _dedup_cross_field_reference(table, radius_arcsec, coverage_cols,
                                  field_col='cmz_field'):
-    """The pre-vectorization algorithm (do not use in production)."""
+    """O(N^2) reference (do not use in production)."""
     n = len(table)
     keep = np.ones(n, dtype=bool)
     also_in = np.array([''] * n, dtype=object)
-    if n < 2 or radius_arcsec <= 0:
-        return keep, also_in
     sc = CA._skycoord(table)
     fields = np.asarray(table[field_col]).astype(str)
     cover = CA._coverage_count(table, coverage_cols)
-    i1, i2, _, _ = sc.search_around_sky(sc, radius_arcsec * u.arcsec)
-
-    parent = np.arange(n)
-
-    def find(a):
-        while parent[a] != a:
-            parent[a] = parent[parent[a]]
-            a = parent[a]
-        return a
-
-    linked = False
-    for a, b in zip(np.asarray(i1), np.asarray(i2)):
-        if a < b and fields[a] != fields[b]:
-            ra_, rb_ = find(int(a)), find(int(b))
-            if ra_ != rb_:
-                parent[max(ra_, rb_)] = min(ra_, rb_)
-                linked = True
-    if not linked:
-        return keep, also_in
-    roots = np.array([find(i) for i in range(n)])
-    for root in np.unique(roots):
-        members = np.where(roots == root)[0]
-        if members.size < 2:
+    sep = sc[:, None].separation(sc[None, :]).to_value(u.arcsec)
+    clusters = [{i} for i in range(n)]
+    for _, a, b in sorted((sep[a, b], a, b) for a in range(n)
+                          for b in range(a + 1, n) if sep[a, b] <= radius_arcsec):
+        ca, cb = clusters[a], clusters[b]
+        if {fields[i] for i in ca} & {fields[i] for i in cb}:
             continue
-        best = members[np.lexsort((members, -cover[members]))][0]
-        other = sorted({str(fields[m]) for m in members if m != best})
-        also_in[best] = ','.join(other)
-        for m in members:
-            if m != best:
-                keep[m] = False
+        if max(sep[i, j] for i in ca for j in cb) > radius_arcsec:
+            continue
+        for i in ca | cb:
+            clusters[i] = ca | cb
+    for i in range(n):
+        best = min(clusters[i], key=lambda m: (-cover[m], m))
+        keep[i] = best == i
+        if keep[i]:
+            also_in[i] = ','.join(sorted(fields[m] for m in clusters[i] if m != i))
     return keep, also_in
 
 
@@ -228,6 +211,47 @@ def test_vectorized_dedup_custom_rank_cols():
         t, 0.2, ['F212N_flux_jy'], field_col='obsid', rank_cols=('neg_priority',))
     assert list(keep) == [False, True]
     assert also_in[1] == 'tileA'
+
+
+def _tiles(rows):
+    """Table of (tile, x_mas, y_mas) rows around one position."""
+    dec0 = -28.8
+    t = _field([266.5 + x / 3.6e6 / np.cos(np.radians(dec0)) for _, x, _ in rows],
+               [dec0 + y / 3.6e6 for _, _, y in rows])
+    t['obsid'] = [tile for tile, _, _ in rows]
+    return t
+
+
+def test_dedup_keeps_two_stars_that_both_tiles_resolve():
+    # stars 100 mas apart, each seen in tiles A and B; 0.2" links all four rows
+    t = _tiles([('A', 0, 0), ('A', 100, 0), ('B', 5, 0), ('B', 104, 0)])
+    keep, also_in = CA._dedup_cross_field(t, 0.2, ['F212N_flux_jy'], field_col='obsid')
+    assert list(keep) == [True, True, False, False]
+    assert list(also_in) == ['B', 'B', '', '']
+
+
+def test_dedup_does_not_chain_through_other_tiles():
+    # A - B - C - A in steps of 50, 48 and 52 mas: the two rows of tile A are two
+    # stars.  B-C is closest and joins; each A is then > 60 mas from B or C.
+    t = _tiles([('A', 0, 0), ('B', 50, 0), ('C', 98, 0), ('A', 150, 0)])
+    keep, also_in = CA._dedup_cross_field(t, 0.06, ['F212N_flux_jy'], field_col='obsid')
+    assert list(keep) == [True, True, False, True]
+    assert list(also_in) == ['', 'C', '', '']
+
+
+def test_dedup_closest_pair_wins_over_row_order():
+    # B's star is 10 mas from A's second row and 40 mas from the first
+    t = _tiles([('A', 0, 0), ('A', 50, 0), ('B', 40, 0)])
+    keep, also_in = CA._dedup_cross_field(t, 0.06, ['F212N_flux_jy'], field_col='obsid')
+    assert list(keep) == [True, True, False]
+    assert list(also_in) == ['', 'B', '']
+
+
+def test_dedup_one_star_in_three_tiles_is_one_row():
+    t = _tiles([('A', 0, 0), ('B', 12, 0), ('C', 6, 9)])
+    keep, also_in = CA._dedup_cross_field(t, 0.06, ['F212N_flux_jy'], field_col='obsid')
+    assert list(keep) == [True, False, False]
+    assert also_in[0] == 'B,C'
 
 
 def test_flag_missing_from_one_field_is_false_in_the_written_fits(tmp_path):

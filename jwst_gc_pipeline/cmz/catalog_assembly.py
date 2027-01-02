@@ -101,6 +101,59 @@ def load_field_catalog(path, field, program='', obsid='', tag=None,
     return t
 
 
+def _one_row_per_group_labels(r1, r2, sep, group, xyz, max_chord):
+    """Duplicate clusters that hold at most one row of any group.
+
+    ``r1[k] - r2[k]`` are pairs of rows of two different groups and ``sep[k]``
+    their separations.  Pairs are taken closest first (ties: lower row indices
+    first).  A pair joins the clusters of its two rows only if the clusters have
+    no group in common and every row of one lies within ``max_chord`` (chord
+    length between the unit vectors ``xyz``) of every row of the other.
+
+    Returns a label per row: the lowest row index of its cluster.
+    """
+    n = len(group)
+    labels = np.arange(n)
+    graph = _sparse.coo_matrix((np.ones(len(r1), dtype=np.int8), (r1, r2)),
+                               shape=(n, n))
+    _, comp = connected_components(graph, directed=False)
+    isolated = np.bincount(comp)[comp[r1]] == 2     # no other row nearby
+    labels[r2[isolated]] = r1[isolated]
+
+    r1, r2, sep = r1[~isolated], r2[~isolated], sep[~isolated]
+    order = np.lexsort((r2, r1, sep))
+    nodes, inv = np.unique(np.concatenate([r1[order], r2[order]]),
+                           return_inverse=True)
+    first, second = inv[:len(r1)].tolist(), inv[len(r1):].tolist()
+    _, codes = np.unique(group[nodes], return_inverse=True)
+    groups = [1 << c for c in codes.tolist()]       # groups of a cluster, as bits
+    pos = xyz[nodes].tolist()
+    members = [[k] for k in range(len(nodes))]
+    root = list(range(len(nodes)))
+    max_chord2 = max_chord ** 2
+
+    def find(a):
+        while root[a] != a:
+            root[a] = root[root[a]]
+            a = root[a]
+        return a
+
+    for a, b in zip(first, second):
+        a, b = find(a), find(b)
+        if a == b or groups[a] & groups[b]:
+            continue
+        if any((pos[p][0] - pos[q][0]) ** 2 + (pos[p][1] - pos[q][1]) ** 2
+               + (pos[p][2] - pos[q][2]) ** 2 > max_chord2
+               for p in members[a] for q in members[b]):
+            continue
+        a, b = min(a, b), max(a, b)                 # nodes is sorted by row index
+        root[b] = a
+        groups[a] |= groups[b]
+        members[a] += members[b]
+    labels[nodes] = nodes[[find(k) for k in range(len(nodes))]]
+    return labels
+
+
 def _dedup_cross_field(table, radius_arcsec, coverage_cols, field_col='cmz_field',
                        rank_cols=None):
     """Collapse cross-FIELD duplicate sources; keep + record the dropped fields.
@@ -110,14 +163,21 @@ def _dedup_cross_field(table, radius_arcsec, coverage_cols, field_col='cmz_field
     are merged.  A close pair within the SAME group is a real blend the
     per-group pipeline already resolved and is never merged.
 
+    A cluster of duplicates holds at most ONE row of each group, and all its
+    rows lie within ``radius_arcsec`` of each other
+    (:func:`_one_row_per_group_labels`).  Plain connected components do not have
+    that property: star A of tile 1 links to star B of tile 2, which links to
+    star C of tile 1, and one of two stars that both tiles resolved is dropped.
+    In a crowded field with a 0.2" radius that removed about 40% of the stars in
+    the tile overlaps.
+
     Vectorized (2026-10, issue: the original pure-Python union-find + ``for root
     in np.unique(roots): np.where(roots == root)`` scan was O(N^2) -- at 10678's
     ~9.2M-row scale that never finished).  The pipeline is now:
-    ``search_around_sky`` -> keep only cross-group pairs -> build a sparse graph
-    on those pairs only -> ``scipy.sparse.csgraph.connected_components`` ->
-    choose each component's winner with ONE global ``np.lexsort`` (no python
-    loop over all N components).  Only clusters that actually merge (a small
-    fraction of N) are then visited, once each, to assemble the ``also_in``
+    ``search_around_sky`` -> keep only cross-group pairs -> label the clusters
+    (a python loop, but only over pairs that are not isolated) -> choose each
+    cluster's winner with ONE global ``np.lexsort``.  Only clusters that
+    actually merge are then visited, once each, to assemble the ``also_in``
     string.
 
     ``rank_cols`` : tuple of column names in ``table``, most-important FIRST,
@@ -140,20 +200,17 @@ def _dedup_cross_field(table, radius_arcsec, coverage_cols, field_col='cmz_field
     fields = np.asarray(table[field_col]).astype(str)
     idx = np.arange(n)
 
-    i1, i2, _, _ = sc.search_around_sky(sc, radius_arcsec * u.arcsec)
+    i1, i2, sep, _ = sc.search_around_sky(sc, radius_arcsec * u.arcsec)
     i1 = np.asarray(i1, dtype=np.int64)
     i2 = np.asarray(i2, dtype=np.int64)
     cross = (i1 < i2) & (fields[i1] != fields[i2])   # cross-group only
     if not np.any(cross):
         return keep, also_in
-    r1, r2 = i1[cross], i2[cross]
-
-    graph = _sparse.coo_matrix((np.ones(len(r1), dtype=np.int8), (r1, r2)),
-                               shape=(n, n))
-    n_comp, labels = connected_components(graph, directed=False)
-    sizes = np.bincount(labels, minlength=n_comp)
-    if not np.any(sizes > 1):
-        return keep, also_in
+    labels = _one_row_per_group_labels(
+        i1[cross], i2[cross], sep[cross].to_value(u.arcsec), fields,
+        sc.cartesian.xyz.value.T,
+        max_chord=2 * np.sin(np.radians(radius_arcsec / 3600) / 2))
+    sizes = np.bincount(labels, minlength=n)
 
     if rank_cols:
         rank_arrays = [np.asarray(table[c]) for c in rank_cols]
@@ -171,8 +228,10 @@ def _dedup_cross_field(table, radius_arcsec, coverage_cols, field_col='cmz_field
     first_mask = np.empty(len(order), dtype=bool)
     first_mask[0] = True
     first_mask[1:] = sorted_labels[1:] != sorted_labels[:-1]
-    winner_for_label = order[first_mask]        # length n_comp, label-ordered asc
-    winner_per_row = winner_for_label[labels]   # length n, vectorized gather
+    winners = order[first_mask]
+    winner_for_label = np.empty(n, dtype=np.int64)
+    winner_for_label[labels[winners]] = winners
+    winner_per_row = winner_for_label[labels]
     keep = (idx == winner_per_row)
 
     loser_mask = (sizes[labels] > 1) & ~keep
