@@ -1,0 +1,12 @@
+# o045 F212N: box 13, leftover threshold 100.0, crater threshold 100.0; mosaic (4737, 11440); source e9fin, references ['e8fin']
+## features of e9fin (n_left 69, n_crater 0) against the e8fin extremum in the same box (regressions)
+  leftover: 69 features; e8fin below the threshold and >1.5x lower (regressions): 0; e8fin >1.5x lower but above the threshold: 0; within 1.5x: 67; e8fin >1.5x higher: 2
+## features of e8fin (n_left 77, n_crater 0) against the e9fin extremum in the same box (improvements)
+  leftover: 77 features; e9fin below the threshold and >1.5x lower (improvements): 7; e9fin >1.5x lower but above the threshold: 0; within 1.5x: 68; e9fin >1.5x higher: 2
+      ( 2511, 4439) e8fin     296  e9fin      35  cls=VETTED_BUT_UNSUBTRACTED d_sat=1.018
+      ( 2178, 3340) e8fin     234  e9fin      51  cls=NOT_IN_M7_CATALOG d_sat=1.344
+      ( 1023, 1027) e8fin     194  e9fin      33  cls=SATSTAR_NEAR d_sat=0.654
+      ( 1172, 3738) e8fin     131  e9fin      22  cls=NOT_IN_M7_CATALOG d_sat=2.557
+      ( 2616, 2045) e8fin     126  e9fin      23  cls=SATSTAR_NEAR d_sat=0.473
+      ( 2069, 1418) e8fin     112  e9fin      38  cls=NOT_IN_M7_CATALOG d_sat=1.316
+      ( 6332, 2064) e8fin     109  e9fin      18  cls=NOT_IN_M7_CATALOG d_sat=2.099

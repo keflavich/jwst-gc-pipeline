@@ -1,0 +1,92 @@
+# pr_lines_in_tree.sh run against the reference branch recipe-2026-12-reference @ 77160018 (2026-12-04T07:28:55-05:00); the #1414 line uses the same rule with base main
+#1360: added code lines 803, not in tree 30
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: ``single_exposure_events`` (env ``SINGLE_EXPOSURE_EVENT_MASK``) and the
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: extreme negative pixels (env ``NEGATIVE_PIXEL_MASK_NSIGMA``).
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: Empty unless one of the two is on.  ``files`` are all the per-frame images
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: ``--cutout-region`` crops).  An event is told from a star by the other
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: frames at its sky position, so a partial list tests against fewer frames
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: (and one file cannot be tested at all); a negative pixel is judged in its
+#1361: added code lines 223, not in tree 26
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: _fp_kfac, _fp_margin = _residual_footprint_mask.mask_params()
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: _fp_on = _residual_footprint_mask.applies_to(iteration_label)
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: f"{_residual_footprint_mask.ENV_MARGIN})", flush=True)
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: target=getattr(options, 'target', None)),
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: filtername, instrument, _fp_kfac, _fp_margin)
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: f"the finite ones) around {_fp['rows']} satstar rows, "
+#1362: added code lines 275, not in tree 0
+#1364: added code lines 87, not in tree 27
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: if _fp_ring_flux is not None else ""), flush=True)
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: need_flux=_fp_ring_flux is not None),
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: ring_flux_min=_fp_ring_flux, ring_radius_px=_fp_ring_px)
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: _fp_note = (f" ({_fp['ring_rows']} of them out to at least "
+  jwst_gc_pipeline/photometry/residual_footprint_mask.py: flux_min = _env_number(ENV_RING_FLUX_MIN, 0.0)
+  jwst_gc_pipeline/photometry/residual_footprint_mask.py: radius = _env_number(ENV_RING_RADIUS_PX, 0.0)
+#1365: added code lines 120, not in tree 0
+#1366: added code lines 371, not in tree 1
+  jwst_gc_pipeline/photometry/cataloging.py: dedup_recovery_min_sep_pix=None):
+#1367: added code lines 365, not in tree 10
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: star by the integrations of the exposure) and the extreme negative pixels
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: (env ``NEGATIVE_PIXEL_MASK_NSIGMA``).
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: Empty unless one of the three is on.  ``files`` are all the per-frame images
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: own pixel grid (a ``--cutout-region`` crop); a negative pixel is judged in
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: its own frame.  Only the frames that carry a masked pixel are keys.  The
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: answer is kept per (file, size, mtime) list and switch state, so the data
+#1368: added code lines 42, not in tree 8
+  jwst_gc_pipeline/reduction/saturated_star_finding.py: frac_raw = env.get('SATSTAR_SIDELOBE_FRAC_MIN', '') or '0'
+  jwst_gc_pipeline/reduction/saturated_star_finding.py: frac_min = float(frac_raw)
+  jwst_gc_pipeline/reduction/saturated_star_finding.py: raise ValueError(f"SATSTAR_SIDELOBE_FRAC_MIN={frac_raw!r} is not a number") from None
+  jwst_gc_pipeline/reduction/saturated_star_finding.py: if not (np.isfinite(frac_min) and frac_min >= 0.0):
+  jwst_gc_pipeline/reduction/saturated_star_finding.py: raise ValueError(f"SATSTAR_SIDELOBE_FRAC_MIN={frac_raw!r} must be a finite number >= 0")
+  jwst_gc_pipeline/reduction/saturated_star_finding.py: if _fit_switches['sidelobe_frac_min'] > 0:
+#1369: added code lines 54, not in tree 0
+#1370: added code lines 199, not in tree 33
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: frames=overlapping_frames, need_flux=_fp_ring_flux is not None)
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: rejected=_fp_rejected)
+  jwst_gc_pipeline/photometry/residual_footprint_mask.py: need_flux=False):
+  jwst_gc_pipeline/photometry/residual_footprint_mask.py: def _footprint_disks(satstars, wcs, native, scale, kfac, margin_px,
+  jwst_gc_pipeline/photometry/residual_footprint_mask.py: ring_flux_min, ring_radius_px):
+  jwst_gc_pipeline/photometry/residual_footprint_mask.py: """``(x, y, radius, ring_rows)`` of the footprint disks of ``satstars``.
+#1371: added code lines 147, not in tree 0
+#1372: added code lines 166, not in tree 0
+#1373: added code lines 97, not in tree 0
+#1374: added code lines 143, not in tree 23
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: ``single_exposure_events`` (env ``SINGLE_EXPOSURE_EVENT_MASK``), the extreme
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: negative pixels (env ``NEGATIVE_PIXEL_MASK_NSIGMA``) and the isolated
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: one-pixel positive spikes (env ``POSITIVE_SPIKE_MASK_MIN_EXCESS``).
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: Empty unless one of the three is on.  ``files`` are all the per-frame images
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: (and one file cannot be tested at all); a negative pixel and a spike are
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: judged in their own frame.  Only the frames that carry a masked pixel are
+#1375: added code lines 89, not in tree 1
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: need_flux=_fp_need_flux),
+#1376: added code lines 438, not in tree 8
+  jwst_gc_pipeline/photometry/cataloging.py: when the window is on.  A run without an ERR plane, without a
+  jwst_gc_pipeline/photometry/cataloging.py: # the ERR S/N floor of this band, only with the window on (see seed_round_bright)
+  jwst_gc_pipeline/photometry/cataloging.py: # floor is the value of this band (read before the try: a bad
+  jwst_gc_pipeline/photometry/cataloging.py: # value must stop the run, not be swallowed by the except)
+  jwst_gc_pipeline/photometry/cataloging.py: round_bright_frac_min=float(mopt(opts_phase, 'manual_seed_round_bright_frac_min')),
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: type='float', default=MANUAL_DEFAULTS['manual_seed_round_bright_frac_min'],
+#1377: added code lines 233, not in tree 6
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: '2406 rows to o045 where F212N gets 53 (both counted at 1.75 '
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: 'FWHM), so give F480M 0.')
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: 'Default 1.5.')
+  jwst_gc_pipeline/photometry/manual_defaults.py: # The separation is 1.5 FWHM (1.75 before 2026-11-28, see "Things to
+  jwst_gc_pipeline/photometry/manual_defaults.py: # decide or know" in the same evidence README).
+  jwst_gc_pipeline/photometry/manual_defaults.py: 'manual_m7_seed_own_band_companion_keep_fwhm': 1.5,
+#1392: added code lines 86, not in tree 2
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: one-pixel positive spikes (env ``POSITIVE_SPIKE_MASK_MIN_EXCESS``; env
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: events_on, nsigma, spike_min, spike_unusable)
+#1394: added code lines 104, not in tree 1
+  jwst_gc_pipeline/photometry/cataloging.py: companion_restored_mask=None, near_sat_continuous=False):
+#1395: added code lines 158, not in tree 0
+#1406: added code lines 65, not in tree 0
+#1408: added code lines 126, not in tree 63
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: ``single_exposure_events`` (env ``SINGLE_EXPOSURE_EVENT_MASK``), the
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: extreme negative pixels (env ``NEGATIVE_PIXEL_MASK_NSIGMA``) and the
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: SATURATED pixels far below zero (env
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: ``NEGATIVE_PIXEL_MASK_SATURATED_NSIGMA``, for the bandpasses of env
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: ``NEGATIVE_PIXEL_MASK_SATURATED_FILTERS``, F212N when unset).
+  jwst_gc_pipeline/photometry/crowdsource_catalogs_long.py: Empty unless one of the three is on.  ``files`` are all the per-frame images
+#1410: added code lines 554, not in tree 0
+#1411: added code lines 605, not in tree 0
+#1413: added code lines 102, not in tree 0
+#1414: added code lines 76, not in tree 0

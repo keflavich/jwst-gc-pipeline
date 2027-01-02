@@ -1,0 +1,11 @@
+# o138 F212N: box 13, leftover threshold 100.0, crater threshold 100.0; mosaic (4737, 11440); source e9nm, references ['e8nm']
+## features of e9nm (n_left 52, n_crater 54) against the e8nm extremum in the same box (regressions)
+  leftover: 52 features; e8nm below the threshold and >1.5x lower (regressions): 0; e8nm >1.5x lower but above the threshold: 0; within 1.5x: 42; e8nm >1.5x higher: 10
+  crater  : 54 features; e8nm below the threshold and >1.5x lower (regressions): 0; e8nm >1.5x lower but above the threshold: 0; within 1.5x: 44; e8nm >1.5x higher: 10
+## features of e8nm (n_left 56, n_crater 54) against the e9nm extremum in the same box (improvements)
+  leftover: 56 features; e9nm below the threshold and >1.5x lower (improvements): 4; e9nm >1.5x lower but above the threshold: 0; within 1.5x: 42; e9nm >1.5x higher: 10
+      ( 7366, 4240) e8nm     287  e9nm      74  cls=NOT_IN_M7_CATALOG d_sat=1.401
+      ( 6399,  962) e8nm     135  e9nm      28  cls=NOT_IN_M7_CATALOG d_sat=1.561
+      ( 8142, 2586) e8nm     114  e9nm      45  cls=SATSTAR_NEAR d_sat=0.977
+      (10430, 1647) e8nm     101  e9nm      17  cls=NOT_IN_M7_CATALOG d_sat=1.078
+  crater  : 54 features; e9nm below the threshold and >1.5x lower (improvements): 0; e9nm >1.5x lower but above the threshold: 0; within 1.5x: 44; e9nm >1.5x higher: 10

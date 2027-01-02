@@ -1,0 +1,17 @@
+tile | D render x,y | S render x,y | run | rows at D (0.03") | rows at S | D box fin | D box nm | S box fin | S box nm
+o045 | 3344,2071 | 3344,2074 | e8 | none | 7862 rep=1 nm=3 snf=1 d=0.000 vet=0 | masked | 69/1 | masked | 69/1
+o045 | 2612,2416 | 2612,2418 | e8 | none | 11366 rep=1 nm=4 snf=1 d=0.000 vet=1 | masked | 146/-45 | masked | 146/-45
+o045 | 1409,2401 | 1409,2399 | e8 | none | 6746 rep=1 nm=3 snf=1 d=0.000 vet=1 | masked | 64/-10 | masked | 64/-10
+o045 | 3344,2071 | 3344,2074 | e8g | 790 rep=0 nm=3 snf=0 d=0.000 vet=1 | 7862 rep=1 nm=1 snf=1 d=0.000 vet=0 | masked | 10/-3 | masked | 18/-3
+o045 | 2612,2416 | 2612,2418 | e8g | 1765 rep=0 nm=4 snf=0 d=0.000 vet=1 | 11366 rep=1 nm=1 snf=1 d=0.000 vet=1 | masked | 11/-9 | masked | 14/-9
+o045 | 1409,2401 | 1409,2399 | e8g | 695 rep=0 nm=3 snf=0 d=0.000 vet=1 | 6746 rep=1 nm=1 snf=1 d=0.000 vet=1 | masked | 13/1 | masked | 13/1
+o105 | 9184,2346 | 9183,2344 | e8 | none | 10054 rep=1 nm=5 snf=1 d=0.000 vet=1 | masked | 65/-153 | masked | 65/-153
+o105 | 2011,2054 | 2008,2056 | e8 | none | 5936 rep=1 nm=5 snf=1 d=0.000 vet=0 | masked | 52/-10 | masked | 52/-10
+o105 | 2827,2062 | 2827,2060 | e8 | none | 25997 rep=1 nm=3 snf=1 d=0.000 vet=1 | masked | 107/-28 | masked | 107/-28
+o105 | 1833,2072 | 1831,2073 | e8 | none | 20993 rep=1 nm=3 snf=1 d=0.000 vet=0 | masked | 105/-5 | masked | 105/-5
+o105 | 9184,2346 | 9183,2344 | e8g | 970 rep=0 nm=5 snf=0 d=0.000 vet=1 | 10054 rep=1 nm=1 snf=1 d=0.000 vet=1 | masked | 18/-145 | masked | 18/-145
+o105 | 2011,2054 | 2008,2056 | e8g | 638 rep=0 nm=5 snf=0 d=0.000 vet=1 | 5936 rep=1 nm=1 snf=1 d=0.000 vet=0 | masked | 22/-11 | masked | 22/-11
+o105 | 2827,2062 | 2827,2060 | e8g | 1294 rep=0 nm=3 snf=0 d=0.000 vet=1 | 25997 rep=1 nm=1 snf=1 d=0.000 vet=1 | masked | 28/-12 | masked | 28/-12
+o105 | 1833,2072 | 1831,2073 | e8g | 1136 rep=0 nm=3 snf=0 d=0.000 vet=1 | 20993 rep=1 nm=1 snf=1 d=0.000 vet=0 | masked | 33/-9 | masked | 33/-9
+o138 | 8408,2688 | 8408,2685 | e8 | none | 4125 rep=1 nm=5 snf=1 d=0.000 vet=1 | masked | 64/-3 | masked | 64/-3
+o138 | 8408,2688 | 8408,2685 | e8g | 822 rep=0 nm=5 snf=0 d=0.000 vet=1 | 4125 rep=1 nm=1 snf=1 d=0.000 vet=1 | masked | 12/-1 | masked | 12/-1

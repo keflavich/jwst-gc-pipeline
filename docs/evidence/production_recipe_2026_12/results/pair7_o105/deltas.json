@@ -1,0 +1,410 @@
+{
+ "onvn_F212N": {
+  "left50": 472,
+  "left100": 49,
+  "left200": 6,
+  "left500": 0,
+  "cr50": 10,
+  "cr100": 0,
+  "cr200": 0,
+  "cr500": 0
+ },
+ "Xvn_F212N": {
+  "left50": 472,
+  "left100": 49,
+  "left200": 6,
+  "left500": 0,
+  "cr50": 10,
+  "cr100": 0,
+  "cr200": 0,
+  "cr500": 0
+ },
+ "Pvn_F212N": {
+  "left50": 461,
+  "left100": 39,
+  "left200": 4,
+  "left500": 0,
+  "cr50": 10,
+  "cr100": 0,
+  "cr200": 0,
+  "cr500": 0
+ },
+ "onvnn_F212N": {
+  "left50": 597,
+  "left100": 113,
+  "left200": 34,
+  "left500": 12,
+  "cr50": 86,
+  "cr100": 79,
+  "cr200": 39,
+  "cr500": 14
+ },
+ "Xvnn_F212N": {
+  "left50": 597,
+  "left100": 113,
+  "left200": 34,
+  "left500": 12,
+  "cr50": 86,
+  "cr100": 79,
+  "cr200": 39,
+  "cr500": 14
+ },
+ "Pvnn_F212N": {
+  "left50": 586,
+  "left100": 103,
+  "left200": 30,
+  "left500": 10,
+  "cr50": 86,
+  "cr100": 79,
+  "cr200": 39,
+  "cr500": 14
+ },
+ "onvf_F480M": {
+  "left50": 49,
+  "left100": 2,
+  "left200": 0,
+  "left500": 0,
+  "cr50": 0,
+  "cr100": 0,
+  "cr200": 0,
+  "cr500": 0
+ },
+ "Xvn_F480M": {
+  "left50": 49,
+  "left100": 2,
+  "left200": 0,
+  "left500": 0,
+  "cr50": 0,
+  "cr100": 0,
+  "cr200": 0,
+  "cr500": 0
+ },
+ "Pvn_F480M": {
+  "left50": 49,
+  "left100": 2,
+  "left200": 0,
+  "left500": 0,
+  "cr50": 0,
+  "cr100": 0,
+  "cr200": 0,
+  "cr500": 0
+ },
+ "onvfn_F480M": {
+  "left50": 199,
+  "left100": 133,
+  "left200": 126,
+  "left500": 99,
+  "cr50": 20,
+  "cr100": 18,
+  "cr200": 12,
+  "cr500": 8
+ },
+ "Xvnn_F480M": {
+  "left50": 199,
+  "left100": 133,
+  "left200": 126,
+  "left500": 99,
+  "cr50": 20,
+  "cr100": 18,
+  "cr200": 12,
+  "cr500": 8
+ },
+ "Pvnn_F480M": {
+  "left50": 199,
+  "left100": 133,
+  "left200": 126,
+  "left500": 99,
+  "cr50": 20,
+  "cr100": 18,
+  "cr200": 12,
+  "cr500": 8
+ },
+ "features_P_vs_X": [
+  {
+   "band": "F212N",
+   "render": "vn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 7994,
+   "y": 573,
+   "value": 66,
+   "other_box": 23,
+   "note": "gained row 751 at 0.1px"
+  },
+  {
+   "band": "F212N",
+   "render": "vn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 6433,
+   "y": 1019,
+   "value": 153,
+   "other_box": 13,
+   "note": "gained row 2032 at 0.6px"
+  },
+  {
+   "band": "F212N",
+   "render": "vn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 11387,
+   "y": 1148,
+   "value": 124,
+   "other_box": 27,
+   "note": "gained row 1607 at 0.4px"
+  },
+  {
+   "band": "F212N",
+   "render": "vn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 10819,
+   "y": 1743,
+   "value": 165,
+   "other_box": 12,
+   "note": "gained row 1981 at 0.4px"
+  },
+  {
+   "band": "F212N",
+   "render": "vn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 10751,
+   "y": 1829,
+   "value": 148,
+   "other_box": 18,
+   "note": "gained row 1552 at 0.3px"
+  },
+  {
+   "band": "F212N",
+   "render": "vn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 8931,
+   "y": 1923,
+   "value": 114,
+   "other_box": 62,
+   "note": "gained row 1367 at 0.5px"
+  },
+  {
+   "band": "F212N",
+   "render": "vn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 3961,
+   "y": 1971,
+   "value": 69,
+   "other_box": 29,
+   "note": "gained row 985 at 1.2px"
+  },
+  {
+   "band": "F212N",
+   "render": "vn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 4405,
+   "y": 3514,
+   "value": 113,
+   "other_box": 30,
+   "note": "gained row 1315 at 0.5px"
+  },
+  {
+   "band": "F212N",
+   "render": "vn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 434,
+   "y": 3684,
+   "value": 358,
+   "other_box": 22,
+   "note": "gained row 4620 at 0.7px; flux>20% row 5882 at 2.9px"
+  },
+  {
+   "band": "F212N",
+   "render": "vn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 3245,
+   "y": 3878,
+   "value": 209,
+   "other_box": 21,
+   "note": "gained row 2853 at 0.8px"
+  },
+  {
+   "band": "F212N",
+   "render": "vn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 10386,
+   "y": 4146,
+   "value": 115,
+   "other_box": 78,
+   "note": "gained row 1485 at 1.1px"
+  },
+  {
+   "band": "F212N",
+   "render": "vnn",
+   "direction": "new_in_P",
+   "kind": "leftover",
+   "x": 9244,
+   "y": 3282,
+   "value": 110,
+   "other_box": 2698,
+   "note": ""
+  },
+  {
+   "band": "F212N",
+   "render": "vnn",
+   "direction": "new_in_P",
+   "kind": "leftover",
+   "x": 9245,
+   "y": 3285,
+   "value": 127,
+   "other_box": 2698,
+   "note": ""
+  },
+  {
+   "band": "F212N",
+   "render": "vnn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 7994,
+   "y": 573,
+   "value": 67,
+   "other_box": 23,
+   "note": "gained row 751 at 0.1px"
+  },
+  {
+   "band": "F212N",
+   "render": "vnn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 6433,
+   "y": 1019,
+   "value": 153,
+   "other_box": 13,
+   "note": "gained row 2032 at 0.6px"
+  },
+  {
+   "band": "F212N",
+   "render": "vnn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 11387,
+   "y": 1148,
+   "value": 124,
+   "other_box": 27,
+   "note": "gained row 1607 at 0.4px"
+  },
+  {
+   "band": "F212N",
+   "render": "vnn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 10819,
+   "y": 1743,
+   "value": 165,
+   "other_box": 12,
+   "note": "gained row 1981 at 0.4px"
+  },
+  {
+   "band": "F212N",
+   "render": "vnn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 10751,
+   "y": 1829,
+   "value": 148,
+   "other_box": 18,
+   "note": "gained row 1552 at 0.3px"
+  },
+  {
+   "band": "F212N",
+   "render": "vnn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 8931,
+   "y": 1923,
+   "value": 114,
+   "other_box": 62,
+   "note": "gained row 1367 at 0.5px"
+  },
+  {
+   "band": "F212N",
+   "render": "vnn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 3960,
+   "y": 1972,
+   "value": 79,
+   "other_box": 29,
+   "note": "gained row 985 at 0.4px"
+  },
+  {
+   "band": "F212N",
+   "render": "vnn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 9470,
+   "y": 2181,
+   "value": 959,
+   "other_box": 20,
+   "note": "gained row 11423 at 0.2px"
+  },
+  {
+   "band": "F212N",
+   "render": "vnn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 9239,
+   "y": 3286,
+   "value": 2690,
+   "other_box": 192,
+   "note": "gained row 33715 at 0.9px"
+  },
+  {
+   "band": "F212N",
+   "render": "vnn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 4405,
+   "y": 3514,
+   "value": 113,
+   "other_box": 30,
+   "note": "gained row 1315 at 0.5px"
+  },
+  {
+   "band": "F212N",
+   "render": "vnn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 434,
+   "y": 3684,
+   "value": 358,
+   "other_box": 22,
+   "note": "gained row 4620 at 0.7px; flux>20% row 5882 at 2.9px"
+  },
+  {
+   "band": "F212N",
+   "render": "vnn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 3245,
+   "y": 3878,
+   "value": 209,
+   "other_box": 21,
+   "note": "gained row 2853 at 0.8px"
+  },
+  {
+   "band": "F212N",
+   "render": "vnn",
+   "direction": "gone_in_P",
+   "kind": "leftover",
+   "x": 10386,
+   "y": 4146,
+   "value": 115,
+   "other_box": 78,
+   "note": "gained row 1485 at 1.1px"
+  }
+ ]
+}

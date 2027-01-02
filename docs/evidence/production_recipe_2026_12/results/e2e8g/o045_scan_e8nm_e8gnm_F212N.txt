@@ -1,0 +1,8 @@
+# o045 F212N: box 13, leftover threshold 100.0, crater threshold 100.0; mosaic (4737, 11440); source e8nm, references ['e8gnm']
+## features of e8nm (n_left 157, n_crater 96) against the e8gnm extremum in the same box (regressions)
+  leftover: 157 features; e8gnm below the threshold and >1.5x lower (regressions): 1; e8gnm >1.5x lower but above the threshold: 0; within 1.5x: 142; e8gnm >1.5x higher: 14
+      ( 2612, 2415) e8nm     139  e8gnm       8  cls=SATSTAR_NEAR d_sat=0.086
+  crater  : 96 features; e8gnm below the threshold and >1.5x lower (regressions): 0; e8gnm >1.5x lower but above the threshold: 0; within 1.5x: 94; e8gnm >1.5x higher: 2
+## features of e8gnm (n_left 156, n_crater 96) against the e8nm extremum in the same box (improvements)
+  leftover: 156 features; e8nm below the threshold and >1.5x lower (improvements): 0; e8nm >1.5x lower but above the threshold: 0; within 1.5x: 142; e8nm >1.5x higher: 14
+  crater  : 96 features; e8nm below the threshold and >1.5x lower (improvements): 0; e8nm >1.5x lower but above the threshold: 0; within 1.5x: 94; e8nm >1.5x higher: 2

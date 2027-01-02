@@ -1,0 +1,102 @@
+{
+ "tile": "o118",
+ "band": "F212N",
+ "vetted": {
+  "n_e8": 298586,
+  "n_e9": 298591,
+  "e9_not_e8_1mas": 8,
+  "e8_not_e9_1mas": 3,
+  "added_005": 5,
+  "lost_005": 0
+ },
+ "raw": {
+  "n_e8": 324401,
+  "n_e9": 324406,
+  "e9_not_e8_1mas": 8,
+  "e8_not_e9_1mas": 3,
+  "added_005": 5,
+  "lost_005": 0
+ },
+ "seed_meta_e8": {
+  "RBSNRMIN": 30.0
+ },
+ "n_bright_seeds_e8": 11,
+ "seed_meta_e9": {
+  "RBSNRMIN": 30.0,
+  "RBFRACMN": 0.7,
+  "RBSATEXC": 3.0
+ },
+ "n_bright_seeds_e9": 16,
+ "sites": {
+  "floor": 5,
+  "excl": 0,
+  "rep_e8_only": 0,
+  "rep_e9_only": 0,
+  "n_rep_e8": 3376,
+  "n_rep_e9": 3376
+ },
+ "added": [
+  {
+   "flux": 642.7,
+   "rep": 0,
+   "ra": 266.6860991,
+   "dec": -28.4711555,
+   "d_floor_px": 0.06,
+   "d_excl_px": Infinity,
+   "d_rep_arcsec": Infinity,
+   "d_satrep9_arcsec": 1.417,
+   "d_e8g_only_arcsec": Infinity,
+   "label": "floor"
+  },
+  {
+   "flux": 993.8,
+   "rep": 0,
+   "ra": 266.6975821,
+   "dec": -28.4763612,
+   "d_floor_px": 0.26,
+   "d_excl_px": Infinity,
+   "d_rep_arcsec": Infinity,
+   "d_satrep9_arcsec": 3.157,
+   "d_e8g_only_arcsec": Infinity,
+   "label": "floor"
+  },
+  {
+   "flux": 759.4,
+   "rep": 0,
+   "ra": 266.7137207,
+   "dec": -28.513496,
+   "d_floor_px": 0.41,
+   "d_excl_px": Infinity,
+   "d_rep_arcsec": Infinity,
+   "d_satrep9_arcsec": 2.04,
+   "d_e8g_only_arcsec": Infinity,
+   "label": "floor"
+  },
+  {
+   "flux": 3402.6,
+   "rep": 0,
+   "ra": 266.7234055,
+   "dec": -28.542184,
+   "d_floor_px": 0.0,
+   "d_excl_px": Infinity,
+   "d_rep_arcsec": Infinity,
+   "d_satrep9_arcsec": 0.859,
+   "d_e8g_only_arcsec": Infinity,
+   "label": "floor"
+  },
+  {
+   "flux": 689.6,
+   "rep": 0,
+   "ra": 266.7016609,
+   "dec": -28.5274074,
+   "d_floor_px": 0.33,
+   "d_excl_px": Infinity,
+   "d_rep_arcsec": Infinity,
+   "d_satrep9_arcsec": 3.363,
+   "d_e8g_only_arcsec": Infinity,
+   "label": "floor"
+  }
+ ],
+ "lost": [],
+ "scan_features": []
+}

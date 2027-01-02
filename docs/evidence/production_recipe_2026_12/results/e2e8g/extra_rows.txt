@@ -1,0 +1,25 @@
+WARNING: FITSFixedWarning: 'datfix' made the change 'Set DATE-BEG to '2026-09-14T03:23:15.082' from MJD-BEG.
+Set DATE-AVG to '2026-09-14T03:36:12.664' from MJD-AVG.
+Set DATE-END to '2026-09-14T03:49:12.006' from MJD-END'. [astropy.wcs.wcs]
+WARNING: FITSFixedWarning: 'obsfix' made the change 'Set OBSGEO-L to   -14.644519 from OBSGEO-[XYZ].
+Set OBSGEO-B to     8.013758 from OBSGEO-[XYZ].
+Set OBSGEO-H to 1208195517.510 from OBSGEO-[XYZ]'. [astropy.wcs.wcs]
+WARNING: FITSFixedWarning: 'datfix' made the change 'Set DATE-BEG to '2026-09-11T10:59:56.844' from MJD-BEG.
+Set DATE-AVG to '2026-09-11T11:12:53.534' from MJD-AVG.
+Set DATE-END to '2026-09-11T11:25:53.768' from MJD-END'. [astropy.wcs.wcs]
+WARNING: FITSFixedWarning: 'obsfix' made the change 'Set OBSGEO-L to   -20.356206 from OBSGEO-[XYZ].
+Set OBSGEO-B to     5.389710 from OBSGEO-[XYZ].
+Set OBSGEO-H to 1212513779.030 from OBSGEO-[XYZ]'. [astropy.wcs.wcs]
+WARNING: FITSFixedWarning: 'datfix' made the change 'Set DATE-BEG to '2026-09-14T03:23:15.082' from MJD-BEG.
+Set DATE-AVG to '2026-09-14T03:36:12.664' from MJD-AVG.
+Set DATE-END to '2026-09-14T03:49:12.006' from MJD-END'. [astropy.wcs.wcs]
+WARNING: FITSFixedWarning: 'obsfix' made the change 'Set OBSGEO-L to   -14.644519 from OBSGEO-[XYZ].
+Set OBSGEO-B to     8.013758 from OBSGEO-[XYZ].
+Set OBSGEO-H to 1208195517.510 from OBSGEO-[XYZ]'. [astropy.wcs.wcs]
+tile | what | D render x,y | S render x,y | run | rows at D (0.03") | rows at S | D box fin | D box nm | S box fin | S box nm
+o105 | pair 9 (D flux 81) | 1966,2406 | 1965,2403 | e8 | none | none | masked | 25/-4 | masked | 25/-4
+o105 | pair 9 (D flux 81) | 1966,2406 | 1965,2403 | e8g | 81 rep=0 nm=5 snf=0 d=0.001 vet=1 | none | masked | 25/-4 | masked | 25/-4
+o138 | pair 10 (D flux 421) | 9347,2538 | 9345,2537 | e8 | none | none | masked | 59/4 | masked | 43/4
+o138 | pair 10 (D flux 421) | 9347,2538 | 9345,2537 | e8g | 421 rep=0 nm=4 snf=0 d=0.002 vet=1 | none | masked | 59/4 | masked | 32/4
+o105 | vetted change (flux 199) | 3555,3109 | 3555,3109 | e8 | 199 rep=0 nm=6 snf=0 d=0.002 vet=1 | 199 rep=0 nm=6 snf=0 d=0.002 vet=1 | 16/3 | 16/3 | 16/3 | 16/3
+o105 | vetted change (flux 199) | 3555,3109 | 3555,3109 | e8g | 199 rep=0 nm=6 snf=0 d=0.002 vet=0 | 199 rep=0 nm=6 snf=0 d=0.002 vet=0 | 24/4 | 24/4 | 24/4 | 24/4

@@ -1,0 +1,26 @@
+o138 F212N: matching radius 3 px of 0.031223 arcsec = 0.094 arcsec; leftovers >= 100 MJy/sr in the pair tables
+
+tag                      L>=50    L>=100   L>=200   L>=500   L>=1000    craters >=50   >=200  >=500
+e8fin                         241       13        1        0        0                 8      0      0
+e8gfin                        241       13        1        0        0                 8      0      0
+e8nm                          326       56       28       20       13                75     23      8
+e8gnm                         325       56       28       20       13                75     23      8
+
+e8fin                    >=200 by class: NOT_IN_M7_CATALOG 1, SATSTAR_NEAR 0, VETTED_BUT_UNSUBTRACTED 0, VETTED_OUT 0
+e8gfin                   >=200 by class: NOT_IN_M7_CATALOG 1, SATSTAR_NEAR 0, VETTED_BUT_UNSUBTRACTED 0, VETTED_OUT 0
+e8nm                     >=200 by class: NOT_IN_M7_CATALOG 3, SATSTAR_NEAR 25, VETTED_BUT_UNSUBTRACTED 0, VETTED_OUT 0
+e8gnm                    >=200 by class: NOT_IN_M7_CATALOG 3, SATSTAR_NEAR 25, VETTED_BUT_UNSUBTRACTED 0, VETTED_OUT 0
+
+=== e8fin -> e8gfin: leftovers >= 100: 13 -> 13; cleared 0, reduced <0.5x 0, unchanged 13, worse >1.5x 0; new (no counterpart in e8fin) 0
+    cleared >= 200: 0 of 1; >= 500: 0 of 0; >= 1000: 0 of 0
+    cleared by class:
+    new by class:
+    big craters: 8 -> 8; gone 0 (>= 200: 0), new 0 (>= 200: 0)
+
+=== e8nm -> e8gnm: leftovers >= 100: 56 -> 56; cleared 0, reduced <0.5x 0, unchanged 56, worse >1.5x 0; new (no counterpart in e8nm) 0
+    cleared >= 200: 0 of 28; >= 500: 0 of 20; >= 1000: 0 of 13
+    cleared by class:
+    new by class:
+    big craters: 75 -> 75; gone 0 (>= 200: 0), new 0 (>= 200: 0)
+
+wrote <scratch>/e2e8g/results/o138_compare_F212N.json

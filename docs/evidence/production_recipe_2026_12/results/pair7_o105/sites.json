@@ -1,0 +1,28 @@
+[
+ {
+  "band": "F212N",
+  "x": 434,
+  "y": 3684,
+  "rows_X": "7359 at 2.48 px (nmatch_good 2)",
+  "rows_P": "5882 at 2.92 px (nmatch_good 2); 4620 at 0.69 px (nmatch_good 2)",
+  "Xvn": 366,
+  "Pvn": 22,
+  "Xvnn": 366,
+  "Pvnn": 22,
+  "onvn": 366,
+  "onvnn": 366
+ },
+ {
+  "band": "F212N",
+  "x": 3245,
+  "y": 3878,
+  "rows_X": "4746 at 2.92 px (nmatch_good 6)",
+  "rows_P": "3884 at 3.32 px (nmatch_good 3); 2853 at 0.78 px (nmatch_good 5)",
+  "Xvn": 217,
+  "Pvn": 21,
+  "Xvnn": 217,
+  "Pvnn": 21,
+  "onvn": 217,
+  "onvnn": 217
+ }
+]
