@@ -294,6 +294,44 @@ def test_resolved_in_band_guard_pairwise_block(tmp_path):
     assert len(_run(tmp_path, _build(rows, pos=pos))) == 1
 
 
+def test_resolved_in_band_guard_keeps_conflicting_component_intact(tmp_path):
+    # A-B and B-C are each within 0.1 mag, A-C is not: the unguarded run leaves
+    # the component intact.  The guard blocks A-B (100 mas apart in f187n); the
+    # rest, B-C, would pass on its own but must stay as it is without the guard
+    rows = [
+        _row(0.0, 0.0, f187n=(15.00, True)),
+        _row(0.0, _mas(40), f187n=(15.06, True)),
+        _row(0.0, _mas(80), f187n=(15.12, True)),
+    ]
+    pos = {(0, 'f187n'): (0.0, 0.0), (1, 'f187n'): (0.0, _mas(100)),
+           (2, 'f187n'): (0.0, _mas(110))}
+    t = _build(rows, pos=pos)
+    assert len(_run(tmp_path, t)) == 3
+    assert len(_run(tmp_path, t, band_resolve_mas=60)) == 3
+
+
+def test_resolved_in_band_guard_keeps_too_large_component_intact(tmp_path, capsys):
+    # five rows of equal brightness form one component, larger than
+    # max_component; the guard cuts it into a group of three and a pair
+    rows = [_row(0.0, _mas(20 * k), f187n=(15.0, True)) for k in range(5)]
+    pos = {(k, 'f187n'): (0.0, _mas(y))
+           for k, y in enumerate((0, 5, 10, 100, 105))}
+    t = _build(rows, pos=pos)
+    assert len(_run(tmp_path, t)) == 5
+    assert len(_run(tmp_path, t, band_resolve_mas=60)) == 5
+    # with room for five rows the unguarded run merges all of them, and the
+    # guard then splits that merge into its two stars
+    assert len(_run(tmp_path, t, max_component=5)) == 1
+    assert sorted(_run(tmp_path, t, max_component=5,
+                       band_resolve_mas=60)['n_merged']) == [2, 3]
+    # the links not used for this reason are reported
+    capsys.readouterr()
+    p, o = tmp_path / 'in.fits', tmp_path / 'out.fits'
+    dc.dedup_merged_catalog(str(p), str(o), band_resolve_mas=60)
+    assert ('(6 blocked only by the resolved-in-band guard); 4 more belong to '
+            'components that are left intact') in capsys.readouterr().out
+
+
 def test_resolved_in_band_guard_threshold_is_strict(tmp_path):
     # a separation just under / over the threshold merges / splits
     for sep, nrows in ((59.0, 1), (61.0, 2)):
