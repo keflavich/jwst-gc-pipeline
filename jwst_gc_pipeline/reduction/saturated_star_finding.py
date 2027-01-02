@@ -1284,6 +1284,10 @@ def satstar_fit_switches(env=None):
     * ``SATSTAR_ERR_BKG_SCATTER`` (default OFF; ``cataloging`` turns it on for
       extended-emission NIRCam): the robust local-background scatter is added
       to the fit errors in quadrature (``bkg_scatter_fit_error``).
+    * ``SATSTAR_MASK_BUFFER_FROM_FIT_MASK`` (default OFF): where the fit mask
+      is the ZEROFRAME deep core, the NIRCam adaptive mask buffer is sized
+      from the source's deep-core pixels, not from its whole saturated
+      component (``satstar_buffer_area``).  Acts only where the anchor runs.
     * ``SATSTAR_ZF_G0_GROUPDQ`` (default: ``NIRCAM_SATSTAR_RECOVERED_CAP``,
       which cataloging turns on for extended-emission NIRCam): first-read
       pixels that the ramp GROUPDQ flags SATURATED (integration 0, group 0)
@@ -1382,6 +1386,8 @@ def satstar_fit_switches(env=None):
         'keep_finite': _env_switch('SATSTAR_ZF_KEEP_FINITE', cap_on, env),
         'obs_pk_from_crf': _env_switch('SATSTAR_OBS_PK_FROM_CRF', False, env),
         'err_bkg_scatter': _env_switch('SATSTAR_ERR_BKG_SCATTER', False, env),
+        'mask_buffer_from_fit_mask': _env_switch(
+            'SATSTAR_MASK_BUFFER_FROM_FIT_MASK', False, env),
         'g0_groupdq': _env_switch('SATSTAR_ZF_G0_GROUPDQ', cap_on, env),
         'first_frame': _env_switch('SATSTAR_ZF_FIRST_FRAME', cap_on, env),
         'rim_badpix': _env_switch('SATSTAR_ZF_RIM_BADPIX', True, env),
@@ -1405,9 +1411,11 @@ def satstar_fit_switches(env=None):
 #: ``SATSTAR_QFIT_LOCAL_R`` goes with the gate: left set, an out-of-scope
 #: band would still compute the ``qfit_local`` column and carry a different
 #: cache key from a run that never exported the gate.
+#: ``SATSTAR_MASK_BUFFER_FROM_FIT_MASK``: fleet-scoped to F480M; no F212N evidence (#1507).
 SATSTAR_OPTIN_ENV = ('SATSTAR_ZF_KEEP_FINITE', 'SATSTAR_OBS_PK_FROM_CRF',
                      'SATSTAR_QFIT_LOCAL_GATE', 'SATSTAR_QFIT_LOCAL_R',
-                     'SATSTAR_DEBLEND_ORDER')
+                     'SATSTAR_DEBLEND_ORDER',
+                     'SATSTAR_MASK_BUFFER_FROM_FIT_MASK')
 _OPTIN_BANDPASS_RE = re.compile(r'^F\d{3,4}(W2|[WMN])$')
 
 
@@ -1879,6 +1887,9 @@ def satstar_fit_switch_signature(filename, *, deblend_with_zeroframe=False,
             zf += 'h'
         if sw['zf_flat']:
             zf += 'p'
+        if sw['mask_buffer_from_fit_mask']:
+            # sizes the buffer from the anchor's deep core: anchor frames only
+            zf += 'm'
         if zf:
             parts.append('zf' + zf)
     if sw['qfit_local_r'] > 0:
@@ -2620,6 +2631,29 @@ ZF_MODE_BLOB = 'blob'             # whole any-group SATURATED blob masked
 def zeroframe_default_provenance():
     """Provenance of a frame fitted without the ZEROFRAME anchor (#681)."""
     return {'mode': ZF_MODE_BLOB, 'n_rim': 0, 'n_deep': 0, 'R': float('nan')}
+
+
+def satstar_buffer_area(sat_area, sources, label, comp_slice, fit_mask, on):
+    """Area that sets a NIRCam source's adaptive mask buffer
+    (``compute_adaptive_mask_buffer``).
+
+    The buffer scales with the square root of the source's saturated area,
+    ``sat_area``: the component of the finder's whole saturated mask.  When
+    the fit masks only part of that component (``fit_mask``: the ZEROFRAME
+    deep core; None when the fit masks the whole component), the other
+    pixels kept a measured rate (the rewritten rim, and under
+    ``SATSTAR_ZF_KEEP_FINITE`` the SATURATED pixels with a finite rate), yet
+    a large component still dilates the small masked core by the full buffer
+    (up to 6 px).  With ``on`` (``SATSTAR_MASK_BUFFER_FROM_FIT_MASK``) and a
+    ``fit_mask``, the area is the source's pixels in ``fit_mask`` within its
+    component slice ``comp_slice``; otherwise ``sat_area``.
+    """
+    if not on or fit_mask is None or sat_area is None:
+        return sat_area
+    if comp_slice is None or comp_slice[0] is None:
+        return sat_area
+    return int(np.count_nonzero(np.asarray(fit_mask)[comp_slice]
+                                & (sources[comp_slice] == label)))
 
 
 def zeroframe_fit_anchor(data, dq, zeroframe, group0_saturated=None,
@@ -4936,7 +4970,10 @@ def get_saturated_stars(fitsdata, path_prefix='/orange/adamginsburg/jwst/w51/psf
                     cap=12, scale=0.8)
             else:
                 effective_buffer = compute_adaptive_mask_buffer(
-                    src_sat_area, mask_buffer_min=mask_buffer)
+                    satstar_buffer_area(
+                        src_sat_area, sources, src_label, _sl, zf_deep_core,
+                        _fit_switches['mask_buffer_from_fit_mask']),
+                    mask_buffer_min=mask_buffer)
         else:
             effective_buffer = mask_buffer
 
