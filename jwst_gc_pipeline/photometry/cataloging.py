@@ -66,6 +66,9 @@ from jwst_gc_pipeline.photometry.residual_background import (
 from jwst_gc_pipeline.photometry.nan_fill import replace_nans
 from jwst_gc_pipeline.photometry.prop_floor_guard import prop_floor_guard_drop
 from jwst_gc_pipeline.photometry.group_qfit import compute_group_qfit
+from jwst_gc_pipeline.photometry.lone_fit_check import (
+    LoneFitError, LoneFitParams, drop_lone_ghosts)
+from jwst_gc_pipeline.photometry.ring_walk import RingWalkParams, refit_ring_walks
 from jwst_gc_pipeline.photometry.psf_fitting import (
     _make_psfphotometry, _make_model_image, _dedup_close_sources,
     forced_psf_photometry,
@@ -1965,6 +1968,34 @@ def _manual_phot_pass(*, data, mask, err, bad, dao_psf_model, init_params,
             print(f"[{label}] prominence reject: {len(_r)} -> {len(_r) - _ndp} "
                   f"({_ndp} fits with core < {miri_prominence_snr:g}*annulus-MAD "
                   f"above local bg; false emission sources)", flush=True)
+
+    # --- fits that walked onto a neighbour's Airy ring (opt-in) ---
+    # Runs before the overshoot QC, so that the QC sees the corrected rows and
+    # a ring fit's light is back in the frame its neighbours are judged on.
+    if mopt(options, 'manual_ring_walk_refit') and len(phot.results):
+        _r = phot.results
+        _excl = bad if mask is None else (bad | mask)
+        _dropr, _rw = refit_ring_walks(
+            _r, data, error=np.where(bad, 1e10, err), excluded=_excl,
+            model_of=lambda keep: _subset_model_image(phot, keep, data.shape),
+            psf_model=dao_psf_model, annulus=(localbkg_inner, localbkg_outer),
+            params=RingWalkParams(
+                min_walk_pix=float(mopt(options, 'manual_ring_walk_min_pix')),
+                max_flux_ratio=float(mopt(options,
+                                          'manual_ring_walk_max_flux_ratio'))))
+        if np.any(_dropr):
+            if (phot.init_params is not None
+                    and len(phot.init_params) == len(_r)):
+                phot.init_params = phot.init_params[~_dropr]
+            phot.results = _r[~_dropr]
+        phot.results.meta['RINGWALK'] = (
+            _rw['n_ring'], 'fits that had moved onto a ring, back at their seed')
+        phot.__dict__.pop('_model_image_params', None)
+        print(f"[{label}] ring walks: {_rw['n_walk']} fits moved more than "
+              f"{float(mopt(options, 'manual_ring_walk_min_pix')):g} px; "
+              f"{_rw['n_ring']} ended on a neighbour's ring: {_rw['n_refit']} "
+              f"refit at their seed, {_rw['n_duplicate']} dropped (their star is "
+              f"another row)", flush=True)
 
     # --- render model, then physical overshoot QC ---
     modsky = _make_model_image(phot, data.shape, psf_shape=(21, 21),
@@ -4531,6 +4562,18 @@ def _truly_lost_fit_products(dqarr, truly_lost, instrument):
     return fit_mask_add, dq_for_satveto
 
 
+def _fit_radii(filtername):
+    """``(FWHM, aperture radius, annulus inner, annulus outer)`` in px of a
+    manual pass's fit in this filter; the annulus is the local background's."""
+    fwhm_tbl = Table.read(_L.fwhm_table_path())
+    row = fwhm_tbl[fwhm_tbl['Filter'] == filtername]
+    fwhm_pix = float(row['PSF FWHM (pixel)'][0])
+    aperture_radius_pix = 2.0 * fwhm_pix
+    localbkg_inner = max(6, int(round(aperture_radius_pix + 0.5 * fwhm_pix)))
+    localbkg_outer = localbkg_inner + max(4, int(round(fwhm_pix)))
+    return fwhm_pix, aperture_radius_pix, localbkg_inner, localbkg_outer
+
+
 def _prepare_frame_for_photometry(options, filtername, module, field, basepath,
                                   filename, proposal_id, *, exposurenumber,
                                   visit_id, vgroup_id, bg_boxsizes, use_webbpsf,
@@ -4556,12 +4599,8 @@ def _prepare_frame_for_photometry(options, filtername, module, field, basepath,
     iteration-label seed inference and diagnostics; the manual path builds its
     own seeds and (for cutouts) PNG diagnostics are suppressed anyway.
     """
-    fwhm_tbl = Table.read(_L.fwhm_table_path())
-    row = fwhm_tbl[fwhm_tbl['Filter'] == filtername]
-    fwhm_pix = float(row['PSF FWHM (pixel)'][0])
-    aperture_radius_pix = 2.0 * fwhm_pix
-    localbkg_inner = max(6, int(round(aperture_radius_pix + 0.5 * fwhm_pix)))
-    localbkg_outer = localbkg_inner + max(4, int(round(fwhm_pix)))
+    fwhm_pix, aperture_radius_pix, localbkg_inner, localbkg_outer = _fit_radii(
+        filtername)
 
     desat = '_unsatstar' if options.desaturated else ''
     bgsub = _bgsub_token(options)
@@ -11659,6 +11698,42 @@ def crossband_merged_path(cut_bp, label, module, proposal_id, field,
             f'{merged_catalog_obs_token(proposal_id, field)}.fits')
 
 
+def _drop_lone_ghosts(vetted, filt, *, cut_bp, basepath, proposal_id, field,
+                      pupil, options, frames, label):
+    """``vetted`` without the rows that rest on one doubtful fit and whose light
+    is missing from the other exposures (``lone_fit_check``).
+
+    When the check cannot be made (no per-exposure files, too few fits to map an
+    exposure), ``vetted`` is returned unchanged, with a warning and ``LONECHK``
+    = -1 in its meta.
+    """
+    from jwst_gc_pipeline.cmz.one_frame_ghosts import OneFrameGhostError
+    params = LoneFitParams(
+        max_flux_ratio=float(mopt(options, 'manual_lone_fit_max_flux_ratio')),
+        n_sigma=float(mopt(options, 'manual_lone_fit_n_sigma')))
+    inst_token = _L._inst_token(filt)
+    try:
+        if not frames:
+            raise LoneFitError('no frame list for this phase')
+        with fits.open(frames[0]) as hdul:
+            obsdate = hdul[0].header['DATE-OBS']
+            instrument = hdul[0].header['INSTRUME']
+        grids = _L._render_psf_grids(filt, proposal_id, field, options, obsdate,
+                                     basepath, instrument)
+        return drop_lone_ghosts(
+            vetted, filt=filt, catalog_dir=os.path.join(cut_bp, filt),
+            stem=lambda detector: (
+                f'{jw_prefix(proposal_id)}-o{field}_t001_{inst_token}_{pupil}-'
+                f'{filt.lower()}-{detector}'),
+            psf_for=grids, annulus=_fit_radii(filt)[2:], params=params,
+            wcs_loader=frame_wcs, log=lambda m: print(f'{label}: {m}', flush=True))
+    except (LoneFitError, OneFrameGhostError, OSError, KeyError) as ex:
+        print(f'{label}: WARNING lone-fit check not made, no row removed '
+              f'({type(ex).__name__}: {ex})', flush=True)
+        vetted.meta['LONECHK'] = (-1, 'lone-fit check could not be made')
+        return vetted
+
+
 def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
                         target, field, basepath, crowdsource_default_kwargs,
                         bg_boxsizes):
@@ -13140,6 +13215,16 @@ def run_manual_pipeline(options, modules, filternames, nvisits, proposal_id,
                     # measured on NIRCam F212N/F480M only
                     satstar_phantom_veto=not _miri_field,
                     label=f'{phase}:{filt}')
+                if (mopt(opts_phase, 'manual_lone_fit_check')
+                        and not _miri_field
+                        and not getattr(options, 'cutout_region', '')
+                        and len(vetted)):
+                    vetted = _drop_lone_ghosts(
+                        vetted, filt, cut_bp=cut_bp, basepath=basepath,
+                        proposal_id=proposal_id, field=field, pupil=pupil,
+                        options=opts_phase,
+                        frames=frame_cache.get((module, filt), []),
+                        label=f'manual [{phase}] {filt}/{module}')
                 vetted.write(vetted_path, overwrite=True)
                 # -> the un-tokened all-obs vetted catalog, which is the final
                 # science catalog and the m7 cross-band seed.

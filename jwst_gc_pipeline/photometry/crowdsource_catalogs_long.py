@@ -5938,6 +5938,55 @@ def main(smoothing_scales={'f182m': 0.25, 'f187n':0.25, 'f212n':0.55,
                             'is in the brightest this-many percent of the sources '
                             'two or more exposures cover (or any saturated '
                             'source); 100 switches the rank cut off.'))
+    parser.add_option('--manual-ring-walk-refit', dest='manual_ring_walk_refit',
+                      default=MANUAL_DEFAULTS['manual_ring_walk_refit'],
+                      action='store_true',
+                      help=('Per exposure: test every fit that moved more than '
+                            '--manual-ring-walk-min-pix from its seed on the '
+                            'frame with the other fitted stars removed; one that '
+                            'has less than --manual-ring-walk-max-flux-ratio of '
+                            'its flux left there sat on a brighter star\'s Airy '
+                            'ring and is refit at its seed, position fixed.  Off '
+                            'by default.'))
+    parser.add_option('--no-manual-ring-walk-refit', dest='manual_ring_walk_refit',
+                      default=MANUAL_DEFAULTS['manual_ring_walk_refit'],
+                      action='store_false',
+                      help='Turn --manual-ring-walk-refit off (the default).')
+    parser.add_option('--manual-ring-walk-min-pix', dest='manual_ring_walk_min_pix',
+                      type='float', default=MANUAL_DEFAULTS['manual_ring_walk_min_pix'],
+                      help='Distance (px) from the seed above which a fit is '
+                           'tested by --manual-ring-walk-refit (default 2).')
+    parser.add_option('--manual-ring-walk-max-flux-ratio',
+                      dest='manual_ring_walk_max_flux_ratio', type='float',
+                      default=MANUAL_DEFAULTS['manual_ring_walk_max_flux_ratio'],
+                      help='Share of the fitted flux that has to be left at the '
+                           'fitted position, once the other stars are removed, '
+                           'for a tested fit to be kept.')
+    parser.add_option('--manual-lone-fit-check', dest='manual_lone_fit_check',
+                      default=MANUAL_DEFAULTS['manual_lone_fit_check'],
+                      action='store_true',
+                      help=('At each phase\'s merge (NIRCam, full frames): remove '
+                            'a row that rests on one fit which moved > 2 px or '
+                            'lies < 6 px from the detector edge, when the other '
+                            'exposures that cover it have no fit there and their '
+                            'residual images do not hold its light.  Acts on the '
+                            'vetted catalog, so also on the model image and the '
+                            'next phase\'s seed.  Off by default.'))
+    parser.add_option('--no-manual-lone-fit-check', dest='manual_lone_fit_check',
+                      default=MANUAL_DEFAULTS['manual_lone_fit_check'],
+                      action='store_false',
+                      help='Turn --manual-lone-fit-check off (the default).')
+    parser.add_option('--manual-lone-fit-max-flux-ratio',
+                      dest='manual_lone_fit_max_flux_ratio', type='float',
+                      default=MANUAL_DEFAULTS['manual_lone_fit_max_flux_ratio'],
+                      help='--manual-lone-fit-check: an exposure whose residual '
+                           'image holds at least this share of the row\'s flux '
+                           'confirms the row.')
+    parser.add_option('--manual-lone-fit-n-sigma',
+                      dest='manual_lone_fit_n_sigma', type='float',
+                      default=MANUAL_DEFAULTS['manual_lone_fit_n_sigma'],
+                      help='--manual-lone-fit-check: noise margin with which one '
+                           'exposure has to exclude that share of the flux.')
     parser.add_option('--bundle-size', dest='bundle_size',
                       default=1, type='int',
                       help='Number of consecutive per-exposure iterations each SLURM array task handles (default 1 = one exposure per task).')

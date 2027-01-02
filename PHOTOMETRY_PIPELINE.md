@@ -473,6 +473,8 @@ still run after m6.
 | `--manual-xexp-audit` / `--no-manual-xexp-audit` | on | on | on | on | cross-exposure audit at the m12 merge: adds `ncover`, `nfound`, `single_exposure` (see Key behaviours); full-frame only |
 | `--manual-xexp-single-snr` | 50.0 | 50 | 50 | 50 | S/N of the merged flux a row needs to count as bright for `single_exposure` (saturated rows always do) |
 | `--manual-xexp-single-top-pct` | 5.0 | 5 | 5 | 5 | and its merged flux must be in the brightest this-many percent of the rows two or more frames cover (100 = no rank cut) |
+| `--manual-ring-walk-refit` (`--manual-ring-walk-min-pix` 2.0, `--manual-ring-walk-max-flux-ratio` 0.5) | off | off | off | off | per exposure: a fit that moved onto a neighbour's Airy ring goes back to its seed (see "One-frame ghosts") |
+| `--manual-lone-fit-check` (`--manual-lone-fit-max-flux-ratio` 0.3, `--manual-lone-fit-n-sigma` 1.0) | off | off | off | (not run) | at the merge: remove a row on one doubtful fit whose light the other exposures do not hold |
 | prominence gate (`miri_prominence_snr`) | 5.0 in `MANUAL_DEFAULTS`/`mopt`; no CLI flag (the `do_photometry_step_manual` signature default of 0.0 applies only to direct callers) | 0 (off — NIRCam leaves it 0) | 0 (off) | **8→3 progressive** (m12:8, m4:5.5, m6:3), scheduled by `miri_tuning` |
 | `--nircam-prom-m1` / `-m2` / `-m3plus` | 0.0 | 0 (off) | 0 (off; opt-in) | n/a |
 | `--group` | off | off (pass `--group`) | | |
@@ -722,6 +724,79 @@ Limits:
   the row is treated as an ordinary member. The option is aimed at NIRCam.
 - Validation (o105 30" cutout m2-m7 replay, flux-ratio bins) has not been run.
 
+### One-frame ghosts (`--manual-ring-walk-refit`, `--manual-lone-fit-check`, default off)
+
+A merged row can rest on a single per-exposure fit although other exposures cover
+the position. In the Treasury catalogs two kinds of such rows are mostly not stars
+(`cmz/one_frame_ghosts.py`): (A) the free-position fit left its seed by more than
+2 px and settled on the Airy ring of a brighter star of another fit group, whose
+light is not subtracted during the fit; (B) the fit lies within 6 px of the
+detector edge. The joint catalog's `one_frame_ghost_<band>` column only flags them.
+These two switches act earlier, so the ghost is also absent from the model image
+and from the next phase's seed list. They act in every phase from m12 to m7, NIRCam
+and MIRI for the first, NIRCam full frames for the second, and can be used apart.
+
+- **Per exposure, after each fit: `--manual-ring-walk-refit`**
+  (`photometry/ring_walk.py`). One exposure cannot know what the others see, but it
+  can test its own fit. For every fit that moved more than
+  `--manual-ring-walk-min-pix` (2.0) the flux is measured again at the end position
+  on the frame with the other fitted stars removed. A real star keeps its flux; ring
+  light goes with the neighbour's model. With less than
+  `--manual-ring-walk-max-flux-ratio` (0.5) of the flux left, the row is refit at its
+  seed with the position fixed, or dropped when another fit already lies within 1 px
+  of that seed. Fits that moved onto a real star, and all fits that did not move
+  that far, are unchanged. Per-exposure columns: `ring_walk_ratio` (share of the flux
+  left, NaN where not tested), `ring_walk_refit`; a refit row also carries
+  `forced_refit`. Header: `RINGWALK` = number of ring fits.
+- **At each phase's merge, after the vetting: `--manual-lone-fit-check`**
+  (`photometry/lone_fit_check.py`). For the rows that rule A or B marks, the residual
+  image of every other exposure that covers the position is measured with forced PSF
+  photometry. The row is removed when no other exposure has a fit within 60 mas (of
+  any flux), no other exposure holds `--manual-lone-fit-max-flux-ratio` (0.3) of the
+  row's flux, and at least one of them excludes that flux with
+  `--manual-lone-fit-n-sigma` (1.0) of noise. A row that no other exposure covers
+  is kept. Header of the vetted catalog: `LONECHK` (rows tested; -1 = the check could
+  not be made and nothing was removed), `LONEDROP` (rows removed).
+
+Limits:
+
+- The merge check reads the residual images of all exposures of the phase; without
+  them (or without the `fn<i>` cards of the merge) it warns and removes nothing.
+- A star that is in one exposure only because it varied or moved more than 60 mas
+  between the exposures of one visit would be removed when its fit is also doubtful
+  by rule A or B. Exposures of one visit are minutes apart.
+- In F480M (63 mas per px) a fit of another exposure 60-80 mas (0.95-1.3 px) from the
+  row is outside the match radius, so it does not protect the row, and its model hides most
+  of the star in that exposure's residual image. With the star at the row's position and
+  the other model d px off, the share of the flux found there is 0.20 at d = 1.0 px and
+  0.40 at 1.5 px in the unit-test scene (0.19 and 0.37 with the F480M PSF); it passes
+  the 0.3 limit at 1.3 px. A real star on whose position two exposures disagree by about
+  1 px can therefore be removed. In the replays named below, 23 of the 1205 F480M rows
+  that the check removed have such a fit in an exposure that spoke against them (o065 7
+  of 327, o063 6 of 266); 3 of them are rows that another tool lists and at least two
+  exposures cover. A merged row within 100 mas stays for 20 of the 23, among them these
+  3. F212N has no such gap: 60 mas is 1.9 px there, where the share is 0.6.
+- A refit row keeps the seed position, so its position is as good as the seed's; its
+  flux comes from a frame with imperfectly subtracted ring light.
+- A refit row's `qfit` is measured at the seed. The overshoot refit keeps the free fit's
+  `qfit`, a value from the ring. The vetting therefore rejects some faint rows near bright
+  stars that it used to keep: 178 of the 276 rows lost in the o065 rerun that another tool
+  lists (their median `qfit` went from 0.20-0.24 to 0.5-1.0). Of all rows that
+  disappeared there without being marked by rule A or B, two thirds (418 of 633) are
+  listed by no other tool.
+- Measured in an o065 m7 rerun with both switches: rows marked by rule A or B that no
+  other tool lists fall by 97%, 91%, 87%, 68% (F212N 16-18, 18-19, 19-20, 20-21) and by
+  89%, 77%, 54% (F480M 15-16, 16-17, 17-19). Rows that another tool lists and at least two
+  exposures cover are lost at 0.01-0.08% (F212N) and 0.01-0.13% (F480M) per bin. Only m7
+  was rerun; the effect through the seeds of m12-m6 has not been measured.
+- The limits were chosen on one Treasury tile (o065, m7) and checked without a rerun on
+  the finished m6 of three others (o063, o105, o129), F212N and F480M: of the rows that
+  rule A or B marks and no other photometry tool lists, 92-95% are removed at F212N
+  16-18, 77-86% at 18-20, 67-72% at 20-21, and 75-86% at F480M 13-17, 43-76% at 17-19
+  (43% in the most crowded tile). Of the rows that another tool lists and at least two
+  exposures cover, 0-0.04% are removed per magnitude bin; most of these are edge fits
+  whose flux the other exposures do not hold.
+
 ## Flags (defaults)
 
 The `--manual-*` flag names are retained for back-compatibility; the path they
@@ -751,6 +826,8 @@ control is the default.
 | `--manual-sky-clean-local-arcsec` | 3.0 | sky-clean tier, LOCAL reference: a source is also clean when its annulus floor is ≤ `--manual-sky-clean-local-max-err` i2d ERR above the 5th percentile of its 3″ tile (smooth bright plateau = clean; filament, PSF-scale emission structure or crowding = not); OR-ed with the global dark-sky test; 0 = global only; needs the i2d ERR plane (skipped with a log line without it) |
 | `--manual-sky-clean-local-max-err` | 2.0 | sky-clean tier, LOCAL reference threshold in i2d ERR (≈ 2.4σ of pixel scatter in the Brick dark cloud, where ERR ≈ 1.2× the scatter); the global test's `--manual-sky-clean-max-sky-snr` is in dark-sky σ |
 | `--manual-ext-group-qfit` / `--manual-ext-group-qfit-min-ratio` | off / 0.1 | group-aware qfit for the members of a jointly fitted group (#1245), see "Group-aware qfit" above; unvalidated, 0.3 is the first ratio to try |
+| `--manual-ring-walk-refit` | off | per exposure, all phases: test fits that moved more than 2 px from their seed and put those on a neighbour's Airy ring back, see "One-frame ghosts" above |
+| `--manual-lone-fit-check` | off | at each phase's merge: remove rows on one doubtful fit whose light the other exposures do not hold, see "One-frame ghosts" above |
 | `--manual-group-min-sep-fwhm` | 2.0 | grouping radius in FWHM (use ~3.0 for blends) |
 | `--group` / `--max-group-size` | off / — | enable joint fitting; cap group size |
 

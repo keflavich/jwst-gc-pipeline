@@ -308,6 +308,22 @@ MANUAL_DEFAULTS = {
     # frames cover (or is_saturated); 100 switches the rank cut off
     'manual_xexp_single_snr': 50.0,
     'manual_xexp_single_top_pct': 5.0,
+    # -- one-frame ghosts, off by default (PHOTOMETRY_PIPELINE.md, "One-frame
+    # ghosts").
+    # Per exposure (photometry/ring_walk.py): a fit that moved more than
+    # `min_pix` px from its seed is tested on the frame with the other fitted
+    # stars removed; with less than `max_flux_ratio` of its flux left there it
+    # sat on a neighbour's Airy ring and is refit at its seed.
+    'manual_ring_walk_refit': False,
+    'manual_ring_walk_min_pix': 2.0,
+    'manual_ring_walk_max_flux_ratio': 0.5,
+    # At the merge (photometry/lone_fit_check.py): a row resting on one doubtful
+    # fit is removed when no other exposure has a fit there, none holds
+    # `max_flux_ratio` of its flux in its residual image, and one of them
+    # excludes that flux with `n_sigma` of noise.
+    'manual_lone_fit_check': False,
+    'manual_lone_fit_max_flux_ratio': 0.3,
+    'manual_lone_fit_n_sigma': 1.0,
     # -- cross-epoch seed (cataloging.xepoch_seed_catalog_path), off by default.
     # With all three set, m7 adds the other epoch's m7 vetted merged catalog
     # (same band, 'merged' module) to the seed with keep_in_fit=True: those rows
