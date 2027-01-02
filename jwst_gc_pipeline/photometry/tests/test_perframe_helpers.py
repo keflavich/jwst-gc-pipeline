@@ -10,8 +10,9 @@ These tests pin the round-trips that make that safe:
   smoothed-bg name (the residual i2d differs only by the ``_smoothed_bg`` infix);
 * ``_reconstruct_prev_merged`` recovers (skycoord, iter_found) from a merged
   catalog on disk;
-* the frame-shard predicate (index %% N == I) partitions every frame exactly once
-  for any N -> any NSHARDS gives full coverage with no double-fit.
+* the frame-shard predicate (key %% N == I) partitions every frame exactly once
+  for any N -> any NSHARDS gives full coverage with no double-fit (the keys
+  themselves are tested in test_frame_shards).
 
 Importing cataloging pulls crowdsource_catalogs_long (webbpsf) -> slow cold.
 """

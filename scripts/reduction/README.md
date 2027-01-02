@@ -167,9 +167,11 @@ each fitting a frame shard) then one **finalize** barrier job, chained
 so they backfill into queue holes too small for a per-filter job. (m8 is the one phase with no fan-out array: it runs inside
 the m7 finalize barrier, same as the monolith.)
 
-`NSHARDS` is only a granularity knob — the shard predicate (`frame_index % N`)
-covers every exposure exactly once for any `N`; the finalize verifies a
-completion marker for every frame and **hard-crashes on any miss**. This required
+`NSHARDS` is only a granularity knob — the shard predicate (`frame_key % N`)
+covers every exposure exactly once for any `N`, and a frame that two passes
+fit (module and merged) gets one key, so one task fits it in both; the
+finalize verifies a completion marker for every frame and **hard-crashes on any
+miss**. This required
 persisting the cross-phase state that used to be in-memory only:
 `resid_i2d_for_next` (deterministic path),
 `satstar_overrides`/`satstar_drops` (new `_satstar_reconciled_m12.fits`),
