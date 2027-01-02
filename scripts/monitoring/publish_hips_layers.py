@@ -332,9 +332,18 @@ LOCK_JOB_GONE_GRACE_S = 600
 HEARTBEAT_S = 300
 #: Time limit for one `squeue` call.
 SQUEUE_TIMEOUT_S = 30
-_JOB_ALIVE = frozenset({'PENDING', 'RUNNING', 'COMPLETING', 'CONFIGURING',
-                        'SUSPENDED', 'REQUEUED', 'RESIZING', 'SIGNALING',
-                        'STAGE_OUT'})
+#: States in which a job can be the holder of the lock: a process that wrote
+#: the lock is executing, so the job that runs it is executing too.
+_JOB_ALIVE = frozenset({'RUNNING', 'COMPLETING', 'CONFIGURING', 'SUSPENDED',
+                        'RESIZING', 'SIGNALING', 'STAGE_OUT'})
+#: States in which a listed job is certainly NOT running the process that
+#: wrote the lock.  scrontab reuses one job id for every run of an entry, and
+#: between runs that id is listed `PENDING` (BeginTime), or `REQUEUED` in
+#: sacct.  Counting those as alive kept the lock of a publisher killed at its
+#: wall for the whole `LOCK_JOB_ALIVE_MAX_S`, and the next run, carrying the
+#: SAME id, waited on a lock no live process held (#1534, 2027-01-01).
+_JOB_NOT_HOLDER = frozenset({'PENDING', 'REQUEUED', 'REQUEUE_HOLD',
+                             'REQUEUE_FED'})
 _JOB_ENDED = frozenset({'COMPLETED', 'CANCELLED', 'FAILED', 'TIMEOUT',
                         'NODE_FAIL', 'OUT_OF_MEMORY', 'PREEMPTED',
                         'BOOT_FAIL', 'DEADLINE'})
@@ -375,9 +384,59 @@ def job_liveness(job_id):
         return 'gone'
     if states & _JOB_ALIVE:
         return 'alive'
-    if states <= _JOB_ENDED:
+    if states <= _JOB_ENDED | _JOB_NOT_HOLDER:
+        if states & _JOB_NOT_HOLDER:
+            print(f'  squeue lists job {job_id} as '
+                  f'{"/".join(sorted(states & _JOB_NOT_HOLDER))}, which '
+                  f'cannot be the holder of a lock; treating it as gone',
+                  file=sys.stderr)
         return 'gone'
     return 'unknown'
+
+
+def holder_pid(text):
+    """The pid in a lock line (`pid iso what job=<id>`), or None."""
+    m = re.match(r'\s*(\d+)\s', text or '')
+    return int(m.group(1)) if m else None
+
+
+def pid_is_running(pid):
+    """Whether ``pid`` is a live process on THIS host; None if it is not a pid
+    that can be asked about."""
+    if pid is None or pid <= 0:
+        return None
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True                        # it exists; it is someone else's
+    except OverflowError:
+        return None
+    return True
+
+
+def own_job_holder_state(job, text):
+    """``'gone'``, ``'alive'`` or None for a lock that names OUR OWN job id.
+
+    scrontab gives every run of an entry the same `SLURM_JOB_ID`, so a lock
+    naming our own id was written either by this process or by an earlier run
+    that died holding it, and `squeue` cannot tell them apart: it lists the id
+    RUNNING because of us.  The holder's pid can.  A pid that is not running
+    here is an earlier run's (``'gone'``); one that is running belongs to this
+    same job (``'alive'``).
+
+    None when the lock is not ours to judge this way: a different job id runs
+    on some other node, where a pid here means nothing, so the pid check is
+    for our own job id ALONE; or there is no pid to ask about.
+    """
+    own = os.environ.get('SLURM_JOB_ID')
+    if not own or str(job) != own:
+        return None
+    running = pid_is_running(holder_pid(text))
+    if running is None:
+        return None
+    return 'alive' if running else 'gone'
 
 
 _UNREAD = object()
@@ -398,9 +457,11 @@ def lock_staleness(path, age, text=_UNREAD):
     A lock naming a SLURM job is judged by that job first: a listed job holds
     it up to `LOCK_JOB_ALIVE_MAX_S`, and an unlisted one releases it after
     `LOCK_JOB_GONE_GRACE_S` however recent the lock is, which recovers a
-    builder killed at its wall without lowering the age threshold.  A lock
-    with no job id, or a `squeue` that cannot answer, falls back to
-    `LOCK_STALE_S`.
+    builder killed at its wall without lowering the age threshold.  A job
+    that is only queued (`PENDING`, `REQUEUED`: scrontab's state between
+    runs) is not a holder, and neither is our OWN job id with a holder pid
+    that is not running here (`own_job_holder_state`).  A lock with no job
+    id, or a `squeue` that cannot answer, falls back to `LOCK_STALE_S`.
 
     ``text`` is the lock's contents as the caller read them (None if they
     could not be read).  `build_lock` passes it so the verdict is about the
@@ -410,7 +471,14 @@ def lock_staleness(path, age, text=_UNREAD):
     if text is _UNREAD:
         text = read_lock(path)
     job = holder_job_id(text) if text is not None else None
-    state = job_liveness(job) if job else 'unknown'
+    gone = f'job {job} has left the queue'
+    state = own_job_holder_state(job, text) if job else None
+    if state == 'gone':
+        gone = (f'job {job} is this run\'s own id and its holder, pid '
+                f'{holder_pid(text)}, is not running here; left over from an '
+                f'earlier run')
+    elif state is None:
+        state = job_liveness(job) if job else 'unknown'
     if state == 'alive':
         if age > max(LOCK_STALE_S, LOCK_JOB_ALIVE_MAX_S):
             return True, (f'{age / 3600:.1f} h old and job {job} is still '
@@ -418,7 +486,7 @@ def lock_staleness(path, age, text=_UNREAD):
                           f' h cap')
         return False, f'job {job} is alive'
     if state == 'gone' and age > LOCK_JOB_GONE_GRACE_S:
-        return True, f'{age / 3600:.1f} h old; job {job} has left the queue'
+        return True, f'{age / 3600:.1f} h old; {gone}'
     if age > LOCK_STALE_S:
         return True, f'{age / 3600:.1f} h old'
     return False, 'held'

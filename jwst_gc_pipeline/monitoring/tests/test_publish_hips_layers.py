@@ -617,7 +617,9 @@ def _cp(rc=0, out='', err=''):
     return ph.subprocess.CompletedProcess(['squeue'], rc, out, err)
 
 
-@pytest.mark.parametrize('state', ['RUNNING', 'PENDING', 'COMPLETING'])
+@pytest.mark.parametrize('state', ['RUNNING', 'COMPLETING', 'CONFIGURING',
+                                   'SUSPENDED', 'RESIZING', 'SIGNALING',
+                                   'STAGE_OUT'])
 def test_job_liveness_reads_a_live_state(monkeypatch, state):
     _fake_squeue(monkeypatch, _cp(0, state + '\n'))
     assert ph.job_liveness('1') == 'alive'
@@ -645,6 +647,197 @@ def test_job_liveness_is_unknown_when_squeue_cannot_say(monkeypatch, capsys,
     """A timeout or an unreachable controller must not release a lock."""
     _fake_squeue(monkeypatch, **kw)
     assert ph.job_liveness('1') == 'unknown'
+
+
+# --- a queued job is not the holder; scrontab reuses one job id (#1534) ------
+#
+# 2027-01-01: publisher run 55412623 (scrontab) was killed at its wall holding
+# the lock.  Between runs scrontab lists the SAME id as `PENDING (BeginTime)`,
+# which counted as alive, so the lock held for the 10 h cap, and the next run
+# (same id, now RUNNING) waited on a lock that no live process held.
+
+_SCRON_LOCK = '{pid} 2027-01-01T22:07:43 publishing zz job={job}\n'
+
+
+def _dead_pid():
+    """The pid of a process that has run and been reaped."""
+    import subprocess
+    import sys
+    child = subprocess.Popen([sys.executable, '-c', 'pass'])
+    child.wait()
+    with pytest.raises(ProcessLookupError):
+        os.kill(child.pid, 0)
+    return child.pid
+
+
+@pytest.mark.parametrize('state', ['PENDING', 'REQUEUED', 'REQUEUE_HOLD',
+                                   'REQUEUE_FED'])
+def test_job_liveness_a_queued_job_is_not_the_holder(monkeypatch, state):
+    """A process that wrote the lock is executing; a job that is only queued
+    cannot be it."""
+    _fake_squeue(monkeypatch, _cp(0, state + '\n'))
+    assert ph.job_liveness('1') == 'gone'
+
+
+def test_job_liveness_a_running_task_keeps_the_job_alive(monkeypatch):
+    """`squeue -j <array id>` lists every task; one running task is a holder."""
+    _fake_squeue(monkeypatch, _cp(0, 'PENDING\nRUNNING\n'))
+    assert ph.job_liveness('1') == 'alive'
+
+
+@pytest.mark.parametrize('state', ['PENDING', 'REQUEUED'])
+def test_a_lock_held_by_a_queued_job_is_stale_after_the_grace(
+        tmp_path, monkeypatch, state):
+    """The 2027-01-01 lock: the killed run's id is listed again, PENDING."""
+    monkeypatch.setenv('SLURM_JOB_ID', '999001')      # some OTHER job
+    _fake_squeue(monkeypatch, _cp(0, state + '\n'))
+    text = _SCRON_LOCK.format(pid=_dead_pid(), job=55412623)
+    lock = _old_lock(tmp_path, monkeypatch, 3600, text)
+    stale, why = ph.lock_staleness(str(lock), 3600, text)
+    assert stale and '55412623' in why
+    stale, why = ph.lock_staleness(str(lock), ph.LOCK_JOB_GONE_GRACE_S - 60,
+                                   text)
+    assert not stale, 'inside the grace the lock is still respected'
+    with ph.build_lock(str(tmp_path / 'zz_layer'), 'publishing',
+                       wait_s=0) as held:
+        assert held, 'a PENDING job kept the lock of a run that was killed'
+
+
+def test_a_lock_held_by_a_running_job_is_not_stale(tmp_path, monkeypatch):
+    monkeypatch.setenv('SLURM_JOB_ID', '999001')
+    _fake_squeue(monkeypatch, _cp(0, 'RUNNING\n'))
+    text = _SCRON_LOCK.format(pid=_dead_pid(), job=55412623)
+    lock = _old_lock(tmp_path, monkeypatch, 3600, text)
+    assert not ph.lock_staleness(str(lock), 3600, text)[0]
+    with ph.build_lock(str(tmp_path / 'zz_layer'), 'publishing',
+                       wait_s=0) as held:
+        assert held is False
+    assert lock.read_text() == text
+
+
+def test_our_own_job_id_with_a_dead_holder_is_left_over(tmp_path, monkeypatch):
+    """The next scrontab run carries the killed run's id, and `squeue` lists
+    it RUNNING -- because it is this process.  The dead pid says the lock is
+    an earlier run's."""
+    monkeypatch.setenv('SLURM_JOB_ID', '55412623')
+    _fake_squeue(monkeypatch, _cp(0, 'RUNNING\n'))
+    text = _SCRON_LOCK.format(pid=_dead_pid(), job=55412623)
+    lock = _old_lock(tmp_path, monkeypatch, 3600, text)
+    stale, why = ph.lock_staleness(str(lock), 3600, text)
+    assert stale and 'earlier run' in why and '55412623' in why
+    with ph.build_lock(str(tmp_path / 'zz_layer'), 'publishing zz',
+                       wait_s=0) as held:
+        assert held
+        assert lock.read_text().split()[0] == str(os.getpid())
+    assert not lock.exists()
+
+
+def test_our_own_job_id_inside_the_grace_is_still_respected(tmp_path,
+                                                            monkeypatch):
+    monkeypatch.setenv('SLURM_JOB_ID', '55412623')
+    _fake_squeue(monkeypatch, _cp(0, 'RUNNING\n'))
+    text = _SCRON_LOCK.format(pid=_dead_pid(), job=55412623)
+    lock = _old_lock(tmp_path, monkeypatch, 60, text)
+    assert not ph.lock_staleness(str(lock), 60, text)[0]
+
+
+@pytest.mark.parametrize('listing', ['RUNNING\n', ''])
+def test_our_own_job_id_with_a_live_holder_is_alive(tmp_path, monkeypatch,
+                                                    listing):
+    """The holder is a process of this job on this host: a live process is
+    positive evidence, whatever `squeue` says at that moment."""
+    monkeypatch.setenv('SLURM_JOB_ID', '55412623')
+    _fake_squeue(monkeypatch, _cp(0, listing))
+    text = _SCRON_LOCK.format(pid=os.getpid(), job=55412623)
+    lock = _old_lock(tmp_path, monkeypatch, 3600, text)
+    stale, why = ph.lock_staleness(str(lock), 3600, text)
+    assert not stale and 'alive' in why
+    with ph.build_lock(str(tmp_path / 'zz_layer'), 'publishing',
+                       wait_s=0) as held:
+        assert held is False
+    assert lock.read_text() == text
+
+
+def test_another_job_id_with_a_dead_pid_is_still_alive(tmp_path, monkeypatch):
+    """Other jobs run on other nodes, so their pid means nothing here: the
+    pid check applies to our own job id only."""
+    monkeypatch.setenv('SLURM_JOB_ID', '999001')
+    _fake_squeue(monkeypatch, _cp(0, 'RUNNING\n'))
+    text = _SCRON_LOCK.format(pid=_dead_pid(), job=55412623)
+    lock = _old_lock(tmp_path, monkeypatch, 3600, text)
+    stale, why = ph.lock_staleness(str(lock), 3600, text)
+    assert not stale and 'alive' in why
+
+
+@pytest.mark.parametrize('line', [
+    'garbage 2027-01-01T22:07:43 publishing zz job=55412623\n',
+    '0 2027-01-01T22:07:43 publishing zz job=55412623\n',     # kill(0, 0)
+    '-1 2027-01-01T22:07:43 publishing zz job=55412623\n',
+])
+def test_our_own_job_id_without_a_usable_pid_is_judged_by_squeue(
+        tmp_path, monkeypatch, line):
+    """No pid to ask about: the pid check has nothing to say, and the verdict
+    comes from `squeue`.  RUNNING keeps the lock; a queued listing releases
+    it."""
+    monkeypatch.setenv('SLURM_JOB_ID', '55412623')
+    assert ph.own_job_holder_state('55412623', line) is None
+    asked = []
+
+    def squeue(listing):
+        def run(cmd, **kw):
+            asked.append(cmd)
+            return _cp(0, listing)
+        monkeypatch.setattr(ph.subprocess, 'run', run)
+
+    squeue('RUNNING\n')
+    stale, why = ph.lock_staleness('unused', 3600, line)
+    assert not stale and 'alive' in why
+    assert [c[3] for c in asked] == ['55412623'], 'squeue was not asked'
+    squeue('PENDING\n')
+    stale, why = ph.lock_staleness('unused', 3600, line)
+    assert stale and 'left the queue' in why
+    assert len(asked) == 2
+
+
+def test_the_holder_pid_is_read_from_the_start_of_the_line_only():
+    """`job=55412623` is a number followed by whitespace at the end of the
+    line; a search rather than a match would read it as the pid."""
+    assert ph.holder_pid('garbage job=55412623\n') is None
+    assert ph.holder_pid('garbage 2027-01-01T22:07:43 publishing zz '
+                         'job=55412623\n') is None
+    assert ph.holder_pid('  4084882 2027-01-01T22:07:43 zz job=1\n') == 4084882
+
+
+def test_outside_slurm_no_job_id_is_ours(tmp_path, monkeypatch):
+    monkeypatch.delenv('SLURM_JOB_ID', raising=False)
+    _fake_squeue(monkeypatch, _cp(0, 'RUNNING\n'))
+    text = _SCRON_LOCK.format(pid=_dead_pid(), job=55412623)
+    lock = _old_lock(tmp_path, monkeypatch, 3600, text)
+    assert not ph.lock_staleness(str(lock), 3600, text)[0]
+
+
+def test_pid_is_running_reads_kill_zero(monkeypatch):
+    assert ph.pid_is_running(os.getpid()) is True
+    assert ph.pid_is_running(_dead_pid()) is False
+    assert ph.pid_is_running(None) is None
+    assert ph.pid_is_running(0) is None        # kill(0, 0) is the whole group
+    assert ph.pid_is_running(-1) is None
+    assert ph.pid_is_running(10 ** 30) is None
+
+    def denied(pid, sig):
+        raise PermissionError(1, 'Operation not permitted')
+
+    monkeypatch.setattr(ph.os, 'kill', denied)
+    assert ph.pid_is_running(4242) is True, 'it exists; it is someone else\'s'
+
+
+def test_holder_pid_reads_the_first_field():
+    assert ph.holder_pid('4084882 2027-01-01T22:07:43 publishing zz '
+                         'job=55412623\n') == 4084882
+    assert ph.holder_pid('999999 old\n') == 999999
+    assert ph.holder_pid('') is None
+    assert ph.holder_pid(None) is None
+    assert ph.holder_pid('not-a-pid x\n') is None
 
 
 def test_the_lock_line_carries_the_slurm_job_id(tmp_path, monkeypatch):
