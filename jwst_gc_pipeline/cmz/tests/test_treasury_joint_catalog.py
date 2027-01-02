@@ -233,6 +233,19 @@ def test_within_tile_pairs_never_merge():
     assert list(also_in) == ['', '']
 
 
+def test_default_radius_keeps_two_stars_resolved_in_both_tiles():
+    """Stars 0.1" apart, both measured in tiles 040 and 041 (positions 10 mas
+    different): two rows, each with the other tile in also_in_tiles."""
+    d = 0.1 / 3600 / np.cos(np.radians(-29.0))
+    mt = _match_table(
+        ra=[266.5, 266.5 + d, 266.5 + 0.1 * d, 266.5 + 1.1 * d], dec=[-29.0] * 4,
+        obsid=['040', '040', '041', '041'],
+        n_bands=[2] * 4, edge_dist=[30.0, 30.0, 3.0, 3.0], f212_err=[0.01] * 4)
+    keep, also_in = TJC.dedup_match_table(mt)
+    assert list(keep) == [True, True, False, False]
+    assert list(also_in) == ['041', '041', '', '']
+
+
 # ---------------------------------------------------------------------------
 # overlap gate refusal (mocked measurement -- do not run the real estimator
 # here, just the refuse/override wiring)
@@ -498,6 +511,8 @@ def test_build_joint_catalog_m8_dedup_keeps_forced_rows_and_records_kind(tmp_pat
     assert 'forced_snr_f480m' in table.colnames
     assert prov['tile_kind'] == 'm8_dedup'
     assert prov['winner_rule'][:2] == ['cmd_default', 'n_filt_independent']
+    assert prov['dedup_radius_arcsec'] == 0.06
+    assert prov['dedup_cluster_rule'].startswith('at most one row per tile')
     assert table.meta['CMZTKIND'] == 'm8_dedup'
 
 
