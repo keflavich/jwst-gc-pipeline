@@ -425,6 +425,20 @@ def test_the_reference_catalog_is_per_instrument():
     assert '/brick/' in nircam and '/cloudc/' in miri
 
 
+@pytest.mark.parametrize('proposal,obsid', [('2221', '002'), ('3958', '003')])
+def test_brick_miri_ties_to_the_gaia_virac2_refcat(proposal, obsid):
+    """Brick MIRI (2221 o002, 3958 o003) registers the Gaia/VIRAC2 refcat the
+    brick NIRCam observation 001 uses, and no longer the NIRCam-f182m-derived
+    catalog.  Pins the registry entry only: whether this refcat is the right
+    one to tie MIRI to rests on a measurement this test does not make."""
+    miri = F.reference_catalog_candidates(proposal, obsid, instrument='miri')
+    assert len(miri) == 1
+    assert '/brick/' in miri[0]
+    assert miri[0].endswith('catalogs/gaia_virac2_refcat_epoch2022.70.fits')
+    nircam = F.reference_catalog_candidates('2221', '001', instrument='nircam')
+    assert miri == nircam
+
+
 def test_miri_registers_candidates_and_nircam_registers_one():
     """MIRI takes the first candidate present on disk; NIRCam has exactly one."""
     assert len(F.reference_catalog_candidates('3958', '001', instrument='miri')) == 2
