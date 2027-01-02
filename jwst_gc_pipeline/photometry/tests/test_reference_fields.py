@@ -196,6 +196,57 @@ def test_matched_filter_renormalised_and_detects():
     assert snr[100, 100] > 10
 
 
+def _bg_case(filt='F480M', amp=10.0):
+    """Sky 50 + one star at (100, 100) + unit noise; a smoothed-bg map that is
+    NaN over a box around the star (the masked map of a variant)."""
+    rng = np.random.default_rng(3)
+    shape = (200, 200)
+    img = 50.0 + rng.normal(0, 1, shape) + _gauss(shape, 100, 100,
+                                                   EV.fwhm_pix(filt), amp)
+    bg = np.full(shape, 50.0)
+    bg[80:120, 80:120] = np.nan
+    return img, bg, np.full(shape, 1.0)
+
+
+def test_subtract_background_falls_back_where_the_map_is_nan():
+    img, bg, err = _bg_case()
+    out = EV.subtract_background(img, bg, 'F480M')
+    # outside the hole: exactly the map
+    assert np.array_equal(out[:60], img[:60] - 50.0)
+    # inside: a local estimate, so the star still scores
+    assert np.all(np.isfinite(out[80:120, 80:120]))
+    snr, _ = EV.matched_filter_snr(out, err, EV.fwhm_pix('F480M'))
+    assert snr[100, 100] > 5
+    # what the plain subtraction gave: NaN -> zero signal at the star
+    snr_old, _ = EV.matched_filter_snr(img - bg, err, EV.fwhm_pix('F480M'))
+    assert abs(snr_old[100, 100]) < 1
+    # no map at all: the median filter everywhere, as before
+    none = EV.subtract_background(img, None, 'F480M')
+    assert abs(np.median(none[:60])) < 0.2
+
+
+def test_companion_and_residual_maps_use_the_fallback(monkeypatch):
+    from astropy.wcs import WCS
+    img, bg, err = _bg_case()
+    w = WCS(naxis=2)
+    w.wcs.ctype = ['RA---TAN', 'DEC--TAN']
+    w.wcs.crval = [266.5, -28.8]
+    w.wcs.crpix = [101.0, 101.0]
+    w.wcs.cdelt = [-0.063 / 3600, 0.063 / 3600]
+    spec = dict(ra=266.5, dec=-28.8, size_arcsec=12.0, inner_margin_arcsec=1.0,
+                filters=['F480M', 'F480M'])
+    prods = dict(data='data', residual='data', smoothed_bg='bg',
+                 catalog='cat', phase='m7')
+    arrays = dict(data=img, bg=bg)
+    monkeypatch.setattr(EV, 'find_products', lambda *a, **k: prods)
+    monkeypatch.setattr(EV, '_image',
+                        lambda path: (arrays[path].copy(), err, w, None))
+    cmap, _ = EV._companion_snr_map('rdir', 'F480M', spec)
+    assert cmap[100, 100] > 5
+    _, _, rmap, _ = EV._residual_snr(spec, prods)
+    assert rmap[100, 100] > 5
+
+
 def test_residual_excess_counts_unsubtracted_not_symmetric():
     rng = np.random.default_rng(2)
     shape = (160, 160)
