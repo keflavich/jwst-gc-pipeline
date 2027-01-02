@@ -1822,12 +1822,21 @@ def merge_catalogs(tbls, catalog_type='crowdsource', module='nrca',
                                 proposal_id=satstar_proposal_id, field=satstar_field,
                                 phase=iteration_label,
                                 frame_variants=_frame_variants)
-            # replace_saturated adds more rows
+            # replace_saturated adds more rows -- unless the per-band merge
+            # already ran it on this table (it carries replaced_saturated).
+            # That call appended every unmatched satstar of the same scope
+            # (proposal, field, phase, frame variants, module); the per-band
+            # dedup and vetting then removed some of those rows on purpose.
+            # Appending again would re-add them: duplicates of the
+            # dedup's kept row or a vetted-out phantom (#1499).  Matched rows
+            # are still overwritten, as before.
+            _per_band_replaced = 'replaced_saturated' in tbl.colnames
             replace_saturated(tbl, filtername=wl, target=target, basepath=basepath,
                               proposal_id=satstar_proposal_id, field=satstar_field,
                               phase=iteration_label,
                               frame_variants=_frame_variants,
-                              module=module)
+                              module=module,
+                              append_unmatched=not _per_band_replaced)
 
             crds = tbl['skycoord']
             matches, sep, _ = basecrds.match_to_catalog_sky(crds, nthneighbor=1)
@@ -5647,7 +5656,8 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
                       fwhm_basepath=None,
                       basepath='/blue/adamginsburg/adamginsburg/jwst/brick/',
                       proposal_id=None, field=None, phase=None,
-                      frame_variants=None, module=None):
+                      frame_variants=None, module=None,
+                      append_unmatched=True):
     # ``basepath`` locates the satstar catalogs (the cutout's own, for cutout
     # runs).  ``fwhm_basepath`` is unused (the fwhm_table.ecsv read it located
     # was dead compute and has been removed); retained for signature
@@ -5661,6 +5671,12 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
     # or one detector) measured only that module's frames, so the whole-field
     # consolidated catalog is cut to their footprint below (#1465).  'merged'
     # and None leave it whole.
+    # ``append_unmatched=False`` overwrites matched rows (and applies the
+    # gray-zone correction) but appends no satstar that matched no row.  The
+    # cross-band merge passes it for a per-band table that already went
+    # through replace_saturated: that call appended every unmatched satstar,
+    # and the per-band dedup and vetting then removed some of them on
+    # purpose -- appending them again here would undo both (#1499).
     satstar_cat = load_satstar_catalog(filtername, target=target, basepath=basepath,
                                        proposal_id=proposal_id, field=field,
                                        phase=phase, frame_variants=frame_variants)
@@ -6021,6 +6037,8 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
         # daophot row -- appending it would duplicate the star with the bad
         # wing-fit flux, so exclude it from the add list as well.
         satstar_not_inc[_vetoed_sat] = False
+        if not append_unmatched:
+            satstar_not_inc[:] = False
         satstar_toadd = satstar_cat[satstar_not_inc]
 
         satstar_toadd.rename_column('flux_fit', 'flux')
@@ -6066,6 +6084,8 @@ def replace_saturated(cat, filtername, radius=None, target='brick',
         # daophot row -- appending it would duplicate the star with the bad
         # wing-fit flux, so exclude it from the add list as well.
         satstar_not_inc[_vetoed_sat] = False
+        if not append_unmatched:
+            satstar_not_inc[:] = False
         satstar_toadd = satstar_cat[satstar_not_inc]
 
         satstar_toadd.rename_column('skycoord_fit', 'skycoord')
