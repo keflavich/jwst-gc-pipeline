@@ -22,7 +22,7 @@ therefore globs ``basic_merged_*_qualcuts_oksep<proposal>.fits`` specifically; s
 ``test_discover_tile_paths_excludes_module_subset_siblings``.
 
 This reuses :mod:`jwst_gc_pipeline.cmz.catalog_assembly` (in particular its
-vectorized, graph-based ``_dedup_cross_field``), but does NOT call
+``_dedup_cross_field``), but does NOT call
 ``catalog_assembly.assemble()`` directly: that function ``vstack``s the FULL
 input tables up front, which at 10678 scale (~4.54M rows x ~101 columns after
 qualcuts, across the 66 ``basic_merged_`` pointings) means holding every column
@@ -37,7 +37,9 @@ Grouping is by TILE (``obsid``), not by named field: each of the 66 10678
 pointings is its own dedup group, so only CROSS-TILE pairs are ever merged and
 a close pair inside one pointing is left exactly as the per-pointing m7
 pipeline resolved it
-(``catalog_assembly._dedup_cross_field(..., field_col='obsid')``).
+(``catalog_assembly._dedup_cross_field(..., field_col='obsid')``).  A duplicate cluster
+holds at most one row of each tile, all within ``DEFAULT_DEDUP_RADIUS_ARCSEC`` of
+each other, so two stars that a tile resolves both stay.
 
 Schema (from inspecting a real tile,
 ``basic_merged_indivexp_photometry_tables_merged_resbgsub_m7_o040_qualcuts_oksep<proposal>.fits``):
@@ -142,9 +144,8 @@ configuration, rows in/out per tile, and ``n_clusters``.  Refuses to overwrite
 an existing output, and refuses to write under
 ``/blue/adamginsburg/adamginsburg/jwst/`` (issue #937).
 
-Memory (~4.54M rows in / ~3.6M rows out x ~101 columns, full 66-pointing run --
-a peer measurement at 0.1" dedup radius read 3,606,678 surviving rows; this
-module defaults to 0.2"):
+Memory (~4.54M rows in / ~3.6M rows out x ~101 columns, full 66-pointing run of
+the quality-cut m7 tables with the 0.1" connected-component dedup used then):
 * match/dedup phase: one lightweight ~8-column float/str/int table for ALL
   66 pointings' rows at once (~4.54M rows x 8 columns x 8 bytes ~= 300 MB) plus
   the ``search_around_sky`` pair lists at the dedup radius (duplicates are a
@@ -192,7 +193,10 @@ OUT_STEM = 'gctreasury10678_joint_nircam'
 # not the data root -- see memory note pipe-root-is-the-repo-not-the-data-root).
 FORBIDDEN_OUTPUT_PREFIX = '/blue/adamginsburg/adamginsburg/jwst/'
 
-DEFAULT_DEDUP_RADIUS_ARCSEC = 0.2
+# 0.83 FWHM of F212N (packaged FWHM table).  Cross-tile pairs of one star lie
+# mostly within 40 mas; beyond that the pair density of the 68 December 2026 tiles
+# is flat (chance pairs of neighbours).
+DEFAULT_DEDUP_RADIUS_ARCSEC = 0.06
 
 # NOTE: the input directory also carries 'basic_nrca_...'/'basic_nrcb_...'
 # per-MODULE subset catalogs alongside the module-combined 'basic_merged_...'
@@ -1318,6 +1322,7 @@ def build_joint_catalog(input_dir, obsids=None,
         pipeline_tag=get_pipeline_tag(),
         bands=bands,
         dedup_radius_arcsec=float(dedup_radius_arcsec),
+        dedup_cluster_rule='at most one row per tile, all within dedup_radius_arcsec of each other',
         tile_kind=tile_kind,
         winner_rule=(
             ['cmd_default', 'n_filt_independent'] if tile_kind == TILE_KIND_M8_DEDUP
