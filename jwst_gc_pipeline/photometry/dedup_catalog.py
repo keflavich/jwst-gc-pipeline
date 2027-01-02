@@ -45,6 +45,7 @@ pre-dedup rows can be identified.
 """
 import os
 import warnings
+from collections import defaultdict
 
 import numpy as np
 from astropy import units as u
@@ -86,12 +87,16 @@ def _arr(t, name, fill=np.nan, dtype=float):
 
 
 def real_bands(tbl):
-    """Real (non-synthetic) photometric bands present, via mag_vega_ columns."""
+    """Real (non-synthetic) photometric bands present, via mag_vega_ columns.
+
+    ``mag_vega_ulim_<band>`` (the limit ``forced_fill`` writes for every fitted
+    row) belongs to ``<band>`` and is not a band of its own.
+    """
     out = []
     for c in tbl.colnames:
         if c.startswith('mag_vega_'):
             b = c[len('mag_vega_'):]
-            if b not in SYNTHETIC:
+            if b not in SYNTHETIC and not b.startswith('ulim_'):
                 out.append(b)
     return out
 
@@ -411,6 +416,36 @@ def _complementary_pairs(sc, bands, det, mags, is_sat, is_sat_any, *,
     return i1, i2, sep, link, n_shared
 
 
+def _linked_components(n, i1, i2):
+    """Connected components of the links ``i1``-``i2`` among ``n`` rows, as
+    sorted lists of row indices (rows without a link are left out)."""
+    uf = _UnionFind(n)
+    for a, b in zip(i1, i2):
+        uf.union(int(a), int(b))
+    comps = defaultdict(list)
+    for idx in np.unique(np.concatenate([i1, i2])):  # ascending
+        comps[uf.find(int(idx))].append(int(idx))
+    return list(comps.values())
+
+
+def _component_conflict(t, members, bands, det, mags, threshold, resolve):
+    """True when a band detects two members of a component as two stars: their
+    magnitudes span ``threshold`` or more, or ``resolve`` has a limit for the
+    band and two of its positions are further apart than that."""
+    for b in bands:
+        dm = members[det[b][members]]
+        if dm.size < 2:
+            continue
+        mv = mags[b][dm]
+        if np.nanmax(mv) - np.nanmin(mv) >= threshold:
+            return True
+        if b in resolve and any(
+                _band_sep_mas(t, b, int(p), int(q)) > resolve[b]
+                for k, p in enumerate(dm) for q in dm[k + 1:]):
+            return True
+    return False
+
+
 def flag_complementary_splits(tbl, radius=0.10 * u.arcsec):
     """Mark close row pairs whose bands are strictly complementary (#1124).
 
@@ -557,7 +592,10 @@ def dedup_merged_catalog(in_path, out_path, *,
         independently with ``skycoord_<band>`` positions further apart than
         this many mas counts as a collision and blocks the link whatever the
         magnitude difference, in the pairwise test and in the whole-component
-        check.  A mapping gives a per-band value and leaves other bands
+        check.  The guard only takes merges away: a component that is left
+        intact without it (too large, or a magnitude conflict) stays intact
+        with it, although the blocked links would cut it into smaller parts
+        that pass.  A mapping gives a per-band value and leaves other bands
         unguarded (the long-wavelength bands, with a PSF FWHM of ~0.16", are
         too coarse for this test).  ``None`` disables the guard.  A value that
         is not a finite number > 0 raises ``ValueError``; a requested band
@@ -615,25 +653,37 @@ def dedup_merged_catalog(in_path, out_path, *,
     # pairs the magnitude test alone would link but a resolved band blocks
     # (independent of the band order)
     n_resolved_blocked = int((link & resolved_any).sum())
+
+    def _threshold(m):
+        return sat_dmag_collision if is_sat_any[m].any() else dmag_collision
+
+    # Without the guard a component that is too large or has a magnitude
+    # conflict is left intact.  The links the guard blocks would cut it into
+    # smaller parts that pass both tests, and the guard would then drop rows
+    # that are kept without it; so these components are settled first.
+    n_left_intact = 0
+    if (link & resolved_any).any():
+        intact = np.zeros(n0, bool)
+        for members in _linked_components(n0, i1[link], i2[link]):
+            m = np.array(members)
+            if len(m) > max_component or _component_conflict(
+                    t, m, bands, det, mags, _threshold(m), {}):
+                intact[m] = True
+        left = link & ~resolved_any & intact[i1]
+        n_left_intact = int(left.sum())
+        link &= ~intact[i1]
     link &= ~resolved_any
     li1, li2 = i1[link], i2[link]
     if verbose:
         print(f"[dedup] {link.sum()} pairs pass the complementary/identical "
               f"test" + (f" ({n_resolved_blocked} blocked only by the "
-                         f"resolved-in-band guard)" if resolve else ""),
+                         f"resolved-in-band guard)" if resolve else "")
+              + (f"; {n_left_intact} more belong to components that are left "
+                 f"intact without the guard" if n_left_intact else ""),
               flush=True)
 
     # --- connected components over linked pairs ---
-    uf = _UnionFind(n0)
-    for a, b in zip(li1, li2):
-        uf.union(int(a), int(b))
-    roots = np.array([uf.find(int(k)) for k in range(n0)])
-    # group members by root, only for involved rows
-    involved = np.unique(np.concatenate([li1, li2])) if len(li1) else np.array([], int)
-    from collections import defaultdict
-    comps = defaultdict(list)
-    for idx in involved:
-        comps[roots[idx]].append(int(idx))
+    comps = _linked_components(n0, li1, li2)
 
     # --- validate components; collect band winners for the safe ones ---
     primaries = []          # surviving primary index per merged component
@@ -649,30 +699,14 @@ def dedup_merged_catalog(in_path, out_path, *,
         ec = f'emag_ab_{b}'
         emag[b] = _arr(t, ec) if ec in t.colnames else np.full(n0, np.nan)
 
-    for root, members in comps.items():
-        members = sorted(members)
+    for members in comps:
         if len(members) > max_component:
             skipped_large += 1
             continue
         m = np.array(members)
         # whole-component safety: any band with >=2 detected members spanning
         # >= dmag_collision is a resolved multiple -> leave intact
-        unsafe = False
-        comp_thresh = (sat_dmag_collision if is_sat_any[m].any()
-                       else dmag_collision)
-        for b in bands:
-            dm = m[det[b][m]]
-            if dm.size >= 2:
-                mv = mags[b][dm]
-                if np.nanmax(mv) - np.nanmin(mv) >= comp_thresh:
-                    unsafe = True
-                    break
-                if b in resolve and any(
-                        _band_sep_mas(t, b, int(p), int(q)) > resolve[b]
-                        for k, p in enumerate(dm) for q in dm[k + 1:]):
-                    unsafe = True
-                    break
-        if unsafe:
+        if _component_conflict(t, m, bands, det, mags, _threshold(m), resolve):
             skipped_binary += 1
             continue
         # primary = most detected bands, tie-break brightest summed flux proxy

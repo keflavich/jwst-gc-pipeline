@@ -65,6 +65,17 @@ def test_n_real_bands():
     assert np.isclose(mm[0], 7.5)
 
 
+def test_n_real_bands_ignores_upper_limit_columns():
+    rows, _, _ = _synthetic(r=[5.0])
+    t = _table(rows)
+    plain = sf.n_real_bands(t)
+    for b in ('f115w', 'f200w', 'f212n'):
+        t[f'mag_vega_ulim_{b}'] = [6.0, 22.0]
+    n, mm = sf.n_real_bands(t)
+    assert list(n) == list(plain[0]) == [3, 1]
+    np.testing.assert_allclose(mm, plain[1])
+
+
 def test_wedge_on_off_spike():
     rows, parent, s0 = _synthetic()
     res = sf.flag_spike_artifacts(_table(rows), [PA_V3])
