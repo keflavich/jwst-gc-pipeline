@@ -254,6 +254,20 @@ def test_dedup_one_star_in_three_tiles_is_one_row():
     assert also_in[0] == 'B,C'
 
 
+def test_dedup_ties_go_to_the_lower_row_indices():
+    # Corners of a 30 mas square, sides listed with one exact separation.  Rows 1
+    # and 3 are one tile, so only one of them can join rows 0 and 2: 0-3 is taken
+    # before 1-2.
+    mas = np.radians(1 / 3.6e6)
+    x, y = np.array([0, 30, 30, 0]) * mas, np.array([0, 30, 0, 30]) * mas
+    xyz = np.column_stack([np.ones(4), x, y])
+    r1, r2 = np.array([1, 0, 2, 0, 0]), np.array([2, 3, 3, 1, 2])
+    sep = np.array([30., 30., 42., 42., 30.])
+    labels = CA._one_row_per_group_labels(r1, r2, sep, np.array(['A', 'C', 'B', 'C']),
+                                          xyz, 60 * mas)
+    assert list(labels) == [0, 1, 0, 0]
+
+
 def test_flag_missing_from_one_field_is_false_in_the_written_fits(tmp_path):
     """#1508: the outer vstack masks a flag one field's table lacks, and FITS
     would store the masked entries as True."""
